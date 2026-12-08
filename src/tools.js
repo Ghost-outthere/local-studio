@@ -1,0 +1,224 @@
+// Tool registry: built-in connectors, user MCP connectors, plugin connectors, and skills loader.
+const fs = require('fs');
+const path = require('path');
+const { spawn } = require('child_process');
+const store = require('./store');
+const mcp = require('./mcp');
+const skills = require('./skills');
+const plugins = require('./plugins');
+
+const clip = (s, n = 20000) => (s.length > n ? s.slice(0, n) + `\n…[truncated ${s.length - n} chars]` : s);
+
+// ---------- built-in connectors ----------
+function stripHtml(html) {
+  return html
+    .replace(/<(script|style|noscript|svg)[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<\/(p|div|h[1-6]|li|tr|br|section|article)>/gi, '\n')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/[ \t]+/g, ' ').replace(/\n\s*\n\s*/g, '\n\n').trim();
+}
+
+function filesRoots() {
+  return (store.getSettings().builtin.files.roots || []).filter(Boolean);
+}
+function safePath(p) {
+  const roots = filesRoots();
+  if (!roots.length) throw new Error('No folder is shared. Add one under Connectors → Files.');
+  const abs = path.resolve(roots[0], p || '.');
+  let real = abs;
+  try { real = fs.realpathSync(abs); } catch { try { real = path.join(fs.realpathSync(path.dirname(abs)), path.basename(abs)); } catch {} }
+  const ok = roots.some((r) => {
+    let rr = path.resolve(r);
+    try { rr = fs.realpathSync(rr); } catch {}
+    const rel = path.relative(rr, real);
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  });
+  if (!ok) throw new Error('Path is outside the shared folders.');
+  return abs;
+}
+
+const BUILTIN = {
+  time: {
+    name: 'Time', icon: '🕒', description: 'Lets the model read the current date and time.',
+    tools: [{
+      name: 'current_datetime', risk: 'read', description: 'Get the current local date, time and timezone.',
+      parameters: { type: 'object', properties: {} },
+      run: async () => `${new Date().toString()} (ISO: ${new Date().toISOString()})`,
+    }],
+  },
+  web: {
+    name: 'Web', icon: '🌐', description: 'Fetch web pages and search the web (DuckDuckGo). Needs internet.',
+    tools: [
+      {
+        name: 'web_fetch', risk: 'act', description: 'Download a web page by URL and return its readable text.',
+        parameters: { type: 'object', properties: { url: { type: 'string', description: 'http(s) URL' } }, required: ['url'] },
+        run: async ({ url }, { signal }) => {
+          if (!/^https?:\/\//i.test(url || '')) throw new Error('URL must start with http:// or https://');
+          const r = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(20000)].filter(Boolean)), headers: { 'user-agent': 'Mozilla/5.0 LocalStudio' } });
+          const ct = r.headers.get('content-type') || '';
+          const raw = (await r.text()).slice(0, 2_000_000);
+          const text = /html/i.test(ct) || /^\s*<(!doctype|html)/i.test(raw) ? stripHtml(raw) : raw;
+          return `HTTP ${r.status} ${ct}\n\n` + clip(text, 14000);
+        },
+      },
+      {
+        name: 'web_search', risk: 'act', description: 'Search the web and return the top results (title, url, snippet).',
+        parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+        run: async ({ query }, { signal }) => {
+          const r = await fetch('https://html.duckduckgo.com/html/', {
+            method: 'POST', signal: AbortSignal.any([signal, AbortSignal.timeout(20000)].filter(Boolean)),
+            headers: { 'content-type': 'application/x-www-form-urlencoded', 'user-agent': 'Mozilla/5.0 LocalStudio' },
+            body: 'q=' + encodeURIComponent(query),
+          });
+          const html = await r.text();
+          const out = [];
+          const re = /<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?(?:class="result__snippet"[^>]*>([\s\S]*?)<\/a>)?/g;
+          let m;
+          while ((m = re.exec(html)) && out.length < 8) {
+            let href = m[1].replace(/&amp;/g, '&');
+            const u = href.match(/uddg=([^&]+)/);
+            if (u) href = decodeURIComponent(u[1]);
+            out.push(`${out.length + 1}. ${stripHtml(m[2])}\n   ${href}\n   ${m[3] ? stripHtml(m[3]) : ''}`);
+          }
+          return out.length ? out.join('\n') : 'No results (the search provider may have blocked the request).';
+        },
+      },
+    ],
+  },
+  files: {
+    name: 'Files', icon: '📁', description: 'Read, list and write files inside folders you choose. Nothing outside them is reachable.',
+    tools: [
+      {
+        name: 'list_dir', risk: 'read', description: 'List files and folders in a directory (relative to the shared folder).',
+        parameters: { type: 'object', properties: { path: { type: 'string', description: 'Directory path, default "."' } } },
+        run: async ({ path: p }) => {
+          const abs = safePath(p);
+          return fs.readdirSync(abs, { withFileTypes: true }).slice(0, 300).map((e) => (e.isDirectory() ? e.name + '/' : e.name)).join('\n') || '(empty)';
+        },
+      },
+      {
+        name: 'read_file', risk: 'read', description: 'Read a text file (first 60 KB).',
+        parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+        run: async ({ path: p }) => {
+          const abs = safePath(p);
+          const fd = fs.openSync(abs, 'r');
+          const buf = Buffer.alloc(60000);
+          const n = fs.readSync(fd, buf, 0, 60000, 0);
+          fs.closeSync(fd);
+          return buf.slice(0, n).toString('utf8');
+        },
+      },
+      {
+        name: 'write_file', risk: 'act', description: 'Create or overwrite a text file.',
+        parameters: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'] },
+        run: async ({ path: p, content }) => {
+          const abs = safePath(p);
+          fs.mkdirSync(path.dirname(abs), { recursive: true });
+          fs.writeFileSync(abs, String(content ?? ''));
+          return `Wrote ${Buffer.byteLength(String(content ?? ''))} bytes to ${abs}`;
+        },
+      },
+    ],
+  },
+  shell: {
+    name: 'Shell', icon: '⌨️', description: 'Run PowerShell commands on this PC. Powerful and risky: every command asks first.',
+    tools: [{
+      name: 'run_command', risk: 'act', description: 'Run a PowerShell command and return its output.',
+      parameters: { type: 'object', properties: { command: { type: 'string' }, cwd: { type: 'string', description: 'Working directory (optional)' } }, required: ['command'] },
+      run: ({ command, cwd }, { signal }) => new Promise((resolve) => {
+        const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { cwd: cwd || process.env.USERPROFILE, windowsHide: true });
+        let out = '';
+        const add = (d) => { out += d.toString(); if (out.length > 60000) out = out.slice(-60000); };
+        ps.stdout.on('data', add); ps.stderr.on('data', add);
+        const kill = () => { try { ps.kill(); } catch {} };
+        const t = setTimeout(() => { kill(); out += '\n[timed out after 60s]'; }, 60000);
+        signal?.addEventListener('abort', kill, { once: true });
+        ps.on('close', (code) => { clearTimeout(t); resolve(clip(out) + `\n[exit ${code}]`); });
+        ps.on('error', (e) => { clearTimeout(t); resolve('Error: ' + e.message); });
+      }),
+    }],
+  },
+};
+
+// ---------- unified connector list (for the UI and the agent) ----------
+function allConnectors() {
+  const s = store.getSettings();
+  const out = [];
+  for (const [id, b] of Object.entries(BUILTIN)) {
+    const st = s.builtin[id] || {};
+    out.push({
+      id, kind: 'builtin', name: b.name, icon: b.icon, description: b.description,
+      enabled: !!st.enabled, approval: st.approval || 'smart', roots: st.roots,
+      tools: b.tools.map((t) => ({ name: t.name, description: t.description, risk: t.risk })),
+    });
+  }
+  for (const c of store.connectors()) out.push({ ...c, kind: 'custom', icon: '🔌', approval: c.approval || 'smart' });
+  for (const pl of plugins.list()) {
+    if (!pl.enabled) continue;
+    for (const c of pl.connectors) {
+      const id = `plugin:${pl.id}:${c.name}`;
+      out.push({ ...c, id, kind: 'plugin', icon: '🧩', plugin: pl.name, enabled: !!s.pluginConnectorsOn[id], approval: s.builtin[id]?.approval || 'smart' });
+    }
+  }
+  return out.map((c) => (c.kind === 'builtin' ? c : { ...c, status: mcp.status(c.id) }));
+}
+
+const safeName = (s) => String(s).replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 30) || 'x';
+
+// Build the tool definitions + dispatch table for one chat.
+async function build({ chat, warn = () => {} }) {
+  const off = new Set(chat.toolsOff || []);
+  const defs = [];
+  const byName = {};
+  const add = (name, def, entry) => {
+    let n = name, i = 1;
+    while (byName[n]) n = name.slice(0, 60) + '_' + ++i;
+    byName[n] = entry;
+    defs.push({ type: 'function', function: { name: n, description: (def.description || '').slice(0, 900), parameters: def.parameters || { type: 'object', properties: {} } } });
+  };
+
+  const conns = allConnectors().filter((c) => c.enabled && !off.has(c.id));
+  await Promise.all(conns.map(async (c) => {
+    if (c.kind === 'builtin') return;
+    try { c._tools = await mcp.tools(c); } catch (e) { warn(`Connector "${c.name}" failed: ${e.message}`); c._tools = []; }
+  }));
+  for (const c of conns) {
+    if (c.kind === 'builtin') {
+      for (const t of BUILTIN[c.id].tools) {
+        add(`${c.id}__${t.name}`, t, { connectorId: c.id, connectorName: c.name, tool: t.name, risk: t.risk, approval: c.approval, run: t.run });
+      }
+    } else {
+      for (const t of c._tools || []) {
+        const ro = t.annotations?.readOnlyHint === true;
+        add(`${safeName(c.name)}__${safeName(t.name)}`, { description: t.description || t.title, parameters: t.inputSchema }, {
+          connectorId: c.id, connectorName: c.name, tool: t.name, risk: ro ? 'read' : 'act', approval: c.approval,
+          run: async (args) => {
+            const r = await mcp.call(c, t.name, args);
+            return r.isError ? 'Error: ' + r.text : r.text;
+          },
+        });
+      }
+    }
+  }
+
+  // skills loader
+  const enabledSkills = skills.list(plugins.list()).filter((s) => s.enabled);
+  if (enabledSkills.length) {
+    add('load_skill', {
+      description: 'Load the full instructions of a skill by name. Use it when a listed skill matches the task.',
+      parameters: { type: 'object', properties: { name: { type: 'string', description: 'Skill name' } }, required: ['name'] },
+    }, {
+      connectorId: 'skills', connectorName: 'Skills', tool: 'load_skill', risk: 'read', approval: 'auto',
+      run: async ({ name }) => {
+        const s = enabledSkills.find((x) => x.name.toLowerCase() === String(name).toLowerCase() || x.id === name);
+        return s ? clip(s.body, 16000) : `No skill named "${name}". Available: ${enabledSkills.map((x) => x.name).join(', ')}`;
+      },
+    });
+  }
+  return { defs, byName, skills: enabledSkills };
+}
+
+module.exports = { build, allConnectors, BUILTIN, clip };

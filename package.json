@@ -1,0 +1,66 @@
+{
+  "name": "local-llm-studio",
+  "productName": "Local Studio",
+  "version": "1.0.0",
+  "description": "Desktop chat app for every Ollama model on this machine, with connectors, skills, plugins and schedules.",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node test/smoke.js",
+    "pack": "npx --yes @electron/packager . LocalStudio --platform=win32 --arch=x64 --out=dist --overwrite",
+    "dist": "electron-builder --win nsis --x64",
+    "predist": "node build/make-icon.js"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.0.0"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11",
+    "mammoth": "^1.13.1",
+    "pdf-parse": "^1.1.1"
+  },
+  "build": {
+    "appId": "local.studio.app",
+    "productName": "Local Studio",
+    "copyright": "MIT",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "package.json",
+      "!**/test/**",
+      "!**/*.md"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "signExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Local Studio",
+      "artifactName": "Local-Studio-Setup-${version}.exe"
+    },
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://updates.invalid/local-studio/"
+      }
+    ]
+  }
+}

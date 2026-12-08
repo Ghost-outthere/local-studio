@@ -1,0 +1,29 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+const INVOKE = new Set([
+  'app:info', 'app:openPath', 'app:openExternal', 'pick:folder',
+  'settings:get', 'settings:set',
+  'models:list', 'models:ps', 'models:unload', 'models:delete', 'models:ping', 'models:pull', 'models:pullCancel',
+  'chats:list', 'chats:get', 'chats:create', 'chats:update', 'chats:delete', 'chats:export',
+  'chat:send', 'chat:stop', 'chat:regenerate', 'chat:truncate', 'chat:running', 'tool:answer',
+  'connectors:list', 'connectors:save', 'connectors:delete', 'connectors:test',
+  'skills:list', 'skills:get', 'skills:save', 'skills:create', 'skills:delete', 'skills:toggle', 'skills:scan', 'skills:import',
+  'plugins:list', 'plugins:install', 'plugins:remove', 'plugins:toggle',
+  'library:list', 'library:create', 'library:rename', 'library:delete', 'library:pick', 'library:addPaths', 'library:removeSource', 'library:reindex', 'library:search', 'library:embedModels',
+  'voice:transcribe', 'update:state', 'update:check', 'update:install',
+  'schedules:list', 'schedules:save', 'schedules:delete', 'schedules:toggle', 'schedules:run',
+]);
+const EVENTS = new Set(['chat:event', 'chats:changed', 'tool:request', 'models:pull', 'schedules:changed', 'library:progress', 'update:state', 'navigate']);
+
+contextBridge.exposeInMainWorld('ls', {
+  call: (channel, arg) => {
+    if (!INVOKE.has(channel)) return Promise.reject(new Error('Blocked channel: ' + channel));
+    return ipcRenderer.invoke(channel, arg);
+  },
+  on: (channel, cb) => {
+    if (!EVENTS.has(channel)) throw new Error('Blocked event: ' + channel);
+    const fn = (_e, payload) => cb(payload);
+    ipcRenderer.on(channel, fn);
+    return () => ipcRenderer.removeListener(channel, fn);
+  },
+});

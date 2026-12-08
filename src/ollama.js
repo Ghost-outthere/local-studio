@@ -1,0 +1,115 @@
+// Thin client for the local Ollama HTTP API.
+const os = require('os');
+const store = require('./store');
+
+let host = 'http://127.0.0.1:11434';
+const setHost = (h) => { host = (h || host).replace(/\/+$/, ''); };
+const getHost = () => host;
+
+async function j(path, opts = {}) {
+  const r = await fetch(host + path, { headers: { 'content-type': 'application/json' }, ...opts });
+  if (!r.ok) {
+    let t = await r.text();
+    try { t = JSON.parse(t).error || t; } catch {}
+    throw new Error(t || `HTTP ${r.status}`);
+  }
+  return r.json();
+}
+const post = (path, body, signal) => j(path, { method: 'POST', body: JSON.stringify(body), signal });
+
+async function* ndjson(path, body, signal) {
+  const r = await fetch(host + path, { method: 'POST', body: JSON.stringify(body), signal, headers: { 'content-type': 'application/json' } });
+  if (!r.ok) {
+    let t = await r.text();
+    try { t = JSON.parse(t).error || t; } catch {}
+    throw new Error(t || `HTTP ${r.status}`);
+  }
+  const reader = r.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i).trim();
+      buf = buf.slice(i + 1);
+      if (!line) continue;
+      const obj = JSON.parse(line);
+      if (obj.error) throw new Error(obj.error);
+      yield obj;
+    }
+  }
+  if (buf.trim()) {
+    const obj = JSON.parse(buf);
+    if (obj.error) throw new Error(obj.error);
+    yield obj;
+  }
+}
+
+const chat = (body, signal) => ndjson('/api/chat', { stream: true, ...body }, signal);
+const pull = (name, signal) => ndjson('/api/pull', { model: name, stream: true }, signal);
+const embed = async (model, input) => (await post('/api/embed', { model, input, truncate: true })).embeddings;
+const ps = () => j('/api/ps');
+const version = () => j('/api/version');
+const remove = (name) => j('/api/delete', { method: 'DELETE', body: JSON.stringify({ model: name }) }).catch((e) => {
+  if (/Unexpected end of JSON/.test(e.message)) return {};
+  throw e;
+});
+const unload = (name) => post('/api/generate', { model: name, keep_alive: 0 });
+
+// ---- model catalogue ----
+let modelsCache = [];
+const GB = 1024 ** 3;
+
+async function pool(items, n, fn) {
+  const q = [...items];
+  await Promise.all(Array.from({ length: n }, async () => {
+    while (q.length) { const it = q.shift(); try { await fn(it); } catch {} }
+  }));
+}
+
+async function listModels() {
+  const t = await j('/api/tags');
+  const cache = store.modelCache();
+  let dirty = false;
+  const missing = [];
+  for (const m of t.models) {
+    if (Array.isArray(m.capabilities)) continue;
+    if (!cache[m.digest]) missing.push(m);
+  }
+  await pool(missing, 6, async (m) => {
+    const s = await post('/api/show', { model: m.name });
+    cache[m.digest] = { caps: s.capabilities || ['completion'], ctx: (s.model_info && Object.entries(s.model_info).find(([k]) => k.endsWith('.context_length'))?.[1]) || 0 };
+    dirty = true;
+  });
+  if (dirty) store.saveModelCache(cache);
+  const ram = os.totalmem();
+  modelsCache = t.models.map((m) => {
+    const caps = Array.isArray(m.capabilities) ? m.capabilities : (cache[m.digest]?.caps || ['completion']);
+    const embedding = caps.includes('embedding') && !caps.includes('completion');
+    const d = m.details || {};
+    const cloud = !!(m.remote_host || m.remote_model);
+    return {
+      name: m.name,
+      display: m.name.replace(/:latest$/, ''),
+      size: m.size, sizeGB: +(m.size / GB).toFixed(1),
+      digest: m.digest, family: d.family || '', params: d.parameter_size || '', quant: d.quantization_level || '',
+      ctx: d.context_length || cache[m.digest]?.ctx || 0,
+      caps, vision: caps.includes('vision'), tools: caps.includes('tools'), thinking: caps.includes('thinking'),
+      embedding, chat: !embedding, cloud,
+      modified: m.modified_at,
+      fit: cloud ? '' : m.size > ram * 0.9 ? 'nofit' : m.size > 24 * GB ? 'heavy' : '',
+    };
+  });
+  return modelsCache;
+}
+async function modelInfo(name) {
+  if (!modelsCache.length) { try { await listModels(); } catch {} }
+  return modelsCache.find((m) => m.name === name) || modelsCache.find((m) => m.name === name + ':latest') || null;
+}
+const markNoTools = (name) => { const m = modelsCache.find((x) => x.name === name); if (m) m.tools = false; };
+const markNoThinking = (name) => { const m = modelsCache.find((x) => x.name === name); if (m) m.thinking = false; };
+
+module.exports = { setHost, getHost, chat, embed, pull, ps, version, remove, unload, listModels, modelInfo, markNoTools, markNoThinking };

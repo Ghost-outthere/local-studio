@@ -1,0 +1,565 @@
+/* Non-chat screens: schedules, connectors, skills, plugins, models, settings. */
+'use strict';
+
+function page(title, lead, actions, ...kids) {
+  const main = clear($('#main'));
+  const el = h('div', { class: 'page' }, h('div', { class: 'page-in' },
+    h('div', { class: 'row' }, h('div', { style: { flex: 1 } }, h('h1', {}, title), lead ? h('p', { class: 'lead' }, lead) : null), actions || null), ...kids));
+  main.append(el);
+  return el;
+}
+const emptyState = (title, text, action) => h('div', { class: 'empty' }, h('h3', {}, title), h('p', {}, text), action || null);
+
+// =============== SCHEDULES ===============
+async function viewSchedules() {
+  const list = await api('schedules:list');
+  const add = h('button', { class: 'btn primary', onclick: () => scheduleForm() }, icon('plus', 15), 'New schedule');
+  const el = page('Schedules', 'Run a prompt automatically — every few minutes, daily, weekly or once. Each run opens as its own separate chat, so results never mix. Local Studio has to be running (it keeps going in the tray when you close the window).', add);
+  const box = $('.page-in', el);
+  if (!list.length) box.append(emptyState('Nothing scheduled yet', 'Try a daily briefing, a weekly summary of a folder, or an hourly check on a web page.', h('button', { class: 'btn primary', onclick: () => scheduleForm() }, 'Create your first schedule')));
+  for (const s of list) {
+    const last = s.history?.[0];
+    const m = modelByName(s.model);
+    const card = h('div', { class: 'card' },
+      h('div', { class: 'top' }, h('div', { class: 'em' }, icon('clock', 20)),
+        h('div', { style: { flex: 1, minWidth: 0 } }, h('div', { class: 'ti' }, s.name), h('div', { class: 'ds' }, `${s.describe} · ${m ? m.display : s.model}`)),
+        toggle(s.enabled, async (v) => { await api('schedules:toggle', { id: s.id, enabled: v }); viewSchedules(); }),
+        h('button', { class: 'btn sm', disabled: s.running, onclick: async () => { await api('schedules:run', { id: s.id }); toast('Started — it will appear as a new chat.'); setTimeout(viewSchedules, 600); } }, icon('play', 12), s.running ? 'Running…' : 'Run now'),
+        h('button', { class: 'icon-btn', title: 'Edit', onclick: () => scheduleForm(s) }, icon('edit', 15)),
+        h('button', { class: 'icon-btn danger', title: 'Delete', onclick: async () => { if (await confirmBox('Delete this schedule?', 'Past result chats are kept.')) { await api('schedules:delete', { id: s.id }); viewSchedules(); } } }, icon('trash', 15))),
+      h('div', { class: 'ds', style: { margin: '8px 0 0 48px', whiteSpace: 'pre-wrap' } }, s.prompt.length > 200 ? s.prompt.slice(0, 200) + '…' : s.prompt),
+      h('div', { class: 'meta', style: { marginLeft: '48px' } },
+        s.enabled && s.nextRun ? h('span', { class: 'pill acc' }, 'Next: ' + when(s.nextRun)) : h('span', { class: 'pill' }, s.enabled ? 'Finished' : 'Paused'),
+        last ? h('span', { class: 'pill ' + (last.ok ? 'ok' : 'err') }, `${last.ok ? 'Last run ok' : 'Last run failed'} · ${ago(last.ts)}`) : h('span', { class: 'pill' }, 'Never run'),
+        s.useTools ? h('span', { class: 'pill' }, icon('plug', 11), s.allowActions ? 'Connectors + actions' : 'Connectors (read-only)') : null,
+        last?.chatId ? h('button', { class: 'mini', onclick: () => openChat(last.chatId) }, 'Open last result') : null,
+        last && !last.ok ? h('span', { class: 'faint', style: { fontSize: '12px' } }, (last.error || '').slice(0, 120)) : null));
+    box.append(card);
+  }
+}
+
+function scheduleForm(s) {
+  const d = { kind: 'daily', everyMin: 60, time: '09:00', days: [1, 2, 3, 4, 5], useTools: false, allowActions: false, catchUp: true, enabled: true, model: S.chat?.model || pickDefaultModel(), ...(s || {}) };
+  const name = h('input', { value: d.name || '', placeholder: 'e.g. Morning briefing' });
+  const prompt = h('textarea', { rows: 5, placeholder: 'What should the model do each time?' });
+  prompt.value = d.prompt || '';
+  let model = d.model;
+  const modelBtnWrap = h('div');
+  const drawModel = () => { clear(modelBtnWrap).append(modelButton(model, () => openModelPicker(modelBtnWrap.firstChild, { current: model, onPick: (m) => { model = m.name; drawModel(); } }))); };
+  drawModel();
+  const kind = h('select', {}, [['daily', 'Every day'], ['weekly', 'Certain weekdays'], ['interval', 'Repeat every…'], ['once', 'Just once']].map(([v, l]) => h('option', { value: v, selected: v === d.kind }, l)));
+  const unit = d.everyMin % 1440 === 0 ? 1440 : d.everyMin % 60 === 0 ? 60 : 1;
+  const every = h('input', { type: 'number', min: 1, value: d.everyMin / unit, style: { width: '90px' } });
+  const unitSel = h('select', { style: { width: '120px' } }, [[1, 'minutes'], [60, 'hours'], [1440, 'days']].map(([v, l]) => h('option', { value: v, selected: v === unit }, l)));
+  const time = h('input', { type: 'time', value: d.time || '09:00', style: { width: '130px' } });
+  const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const days = new Set(d.days || []);
+  const dayChips = h('div', { class: 'chips' }, dayNames.map((n, i) => {
+    const c = h('button', { type: 'button', class: 'chip' + (days.has(i) ? ' on' : ''), onclick: () => { days.has(i) ? days.delete(i) : days.add(i); c.classList.toggle('on'); } }, n);
+    return c;
+  }));
+  const at = h('input', { type: 'datetime-local', value: d.at ? new Date(new Date(d.at) - new Date(d.at).getTimezoneOffset() * 60000).toISOString().slice(0, 16) : '' });
+  const rIntv = h('div', { class: 'row' }, 'Every', every, unitSel);
+  const rTime = field('Time', time);
+  const rDays = field('Days', dayChips);
+  const rAt = field('Date and time', at);
+  const sync = () => {
+    rIntv.style.display = kind.value === 'interval' ? '' : 'none';
+    rTime.style.display = kind.value === 'daily' || kind.value === 'weekly' ? '' : 'none';
+    rDays.style.display = kind.value === 'weekly' ? '' : 'none';
+    rAt.style.display = kind.value === 'once' ? '' : 'none';
+  };
+  kind.onchange = sync; sync();
+  const libs = new Set(d.library || []);
+  const libField = (S.library || []).length ? field('Documents', h('div', { class: 'chips' }, S.library.map((l) => {
+    const c = h('button', { type: 'button', class: 'chip' + (libs.has(l.id) ? ' on' : ''), onclick: () => { libs.has(l.id) ? libs.delete(l.id) : libs.add(l.id); c.classList.toggle('on'); } }, l.name);
+    return c;
+  })), 'Each run can answer from the libraries you pick.') : null;
+  const tools = h('input', { type: 'checkbox', checked: d.useTools });
+  const acts = h('input', { type: 'checkbox', checked: d.allowActions });
+  const catchUp = h('input', { type: 'checkbox', checked: d.catchUp !== false });
+  const chk = (inp, label, hint) => h('label', { class: 'row', style: { alignItems: 'flex-start', margin: '8px 0' } }, inp, h('span', {}, label, hint ? h('div', { class: 'hint' }, hint) : null));
+  modal({
+    title: s ? 'Edit schedule' : 'New schedule', wide: true,
+    body: [field('Name', name), field('Prompt', prompt), field('Model', modelBtnWrap, 'Runs one at a time, so a big model can’t pile up.'),
+      field('When', kind), rIntv, rTime, rDays, rAt, libField,
+      chk(tools, 'Let this schedule use connectors and skills', 'Only works with models that have the wrench badge.'),
+      chk(acts, 'Allow actions without asking (write files, run commands, fetch URLs)', 'Nobody is there to approve, so by default only read-only tools run. Turn this on only for prompts you trust.'),
+      chk(catchUp, 'Run once at startup if a run was missed while the app was closed')],
+    buttons: [{ label: 'Cancel' }, { label: 'Save', primary: true, onclick: async () => {
+      if (!name.value.trim() || !prompt.value.trim()) { toast('Give it a name and a prompt.', 'err'); return false; }
+      if (!model) { toast('Choose a model.', 'err'); return false; }
+      if (kind.value === 'weekly' && !days.size) { toast('Pick at least one weekday.', 'err'); return false; }
+      if (kind.value === 'once' && !at.value) { toast('Pick a date and time.', 'err'); return false; }
+      await api('schedules:save', { schedule: {
+        ...(s ? { id: s.id } : {}), name: name.value.trim(), prompt: prompt.value.trim(), model, kind: kind.value,
+        everyMin: Math.max(1, Math.round(+every.value * +unitSel.value)), time: time.value || '09:00', days: [...days].sort(), at: at.value ? new Date(at.value).toISOString() : null,
+        library: [...libs].filter((id) => (S.library || []).some((l) => l.id === id)),
+        useTools: tools.checked, allowActions: tools.checked && acts.checked, catchUp: catchUp.checked, enabled: s ? s.enabled : true, lastRun: kind.value === 'once' ? null : s?.lastRun,
+      } });
+      viewSchedules();
+    } }],
+  });
+}
+
+// =============== LIBRARY ===============
+const libErr = (e) => String(e && e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '').slice(0, 240);
+const libBase = (p) => String(p || '').split(/[\\/]/).pop();
+
+function drawProg(el, id) {
+  const e = S.libProg?.[id];
+  const lib = (S.library || []).find((l) => l.id === id);
+  const finished = e && (e.phase === 'done' || e.phase === 'error');
+  const busy = (e && (e.phase === 'start' || e.phase === 'embedding')) || (lib && lib.indexing && !finished);
+  el.style.display = busy ? '' : 'none';
+  if (!busy) return;
+  const embedding = e && e.phase === 'embedding';
+  const pct = embedding && e.total ? Math.min(100, Math.round((e.done / e.total) * 100)) : 0;
+  const i = $('.bar > i', el); if (i) i.style.width = pct + '%';
+  const t = $('.ptxt', el); if (t) t.textContent = embedding ? `Reading ${e.file || 'files'} · ${e.done || 0} of ${e.total || '?'}` : 'Indexing…';
+}
+
+async function viewLibrary() {
+  S.library = await api('library:list');
+  S.libProg = S.libProg || {};
+  const em = await api('library:embedModels').catch(() => ({ models: [], picked: '' }));
+  const act = async (fn) => {
+    try { await fn(); } catch (e) { toast(libErr(e), 'err'); }
+    S.library = await api('library:list'); if (S.view === 'library') viewLibrary();
+  };
+  const add = h('button', { class: 'btn primary', onclick: () => {
+    const name = h('input', { placeholder: 'e.g. Work notes' });
+    modal({ title: 'New library', body: [field('Name', name)], buttons: [{ label: 'Cancel' }, { label: 'Create', primary: true, onclick: async () => {
+      if (!name.value.trim()) { toast('Give it a name.', 'err'); return false; }
+      await act(() => api('library:create', { name: name.value.trim() }));
+    } }] });
+  } }, icon('plus', 15), 'New library');
+  const el = page('Library', 'Add documents so any model can answer from them. Files are read and indexed on this PC with an embedding model — nothing leaves your computer.', add);
+  const box = $('.page-in', el);
+
+  const s = S.settings;
+  const sel = h('select', { style: { width: 'auto', minWidth: '200px' }, onchange: async (e) => { S.settings = await api('settings:set', { patch: { embedModel: e.target.value } }); toast('Saved. Use Rebuild on a library to re-index it with this model.'); } },
+    [h('option', { value: '', selected: !s.embedModel }, em.picked ? `Automatic (${em.picked})` : 'Automatic'), ...em.models.map((n) => h('option', { value: n, selected: s.embedModel === n }, n))]);
+  const topK = h('input', { type: 'number', min: 1, max: 12, step: 1, value: s.ragTopK || 4, style: { width: '80px' }, onchange: async (e) => {
+    const v = Math.max(1, Math.min(12, Math.round(+e.target.value || 4))); e.target.value = v;
+    S.settings = await api('settings:set', { patch: { ragTopK: v } }); } });
+  const setRow = (label, hint, control) => h('div', { class: 'setrow' }, h('div', { class: 'l' }, h('b', {}, label), hint ? h('span', {}, hint) : null), h('div', { class: 'c' }, control));
+  box.append(h('div', { class: 'card' },
+    em.models.length
+      ? setRow('Embedding model', 'Turns text into searchable numbers. Changing it re-indexes a library the next time you press Rebuild.', sel)
+      : h('div', {},
+        h('div', { class: 'notice' }, 'No embedding model is installed. Download one such as nomic-embed-text, then come back to index your documents.'),
+        h('div', { style: { marginTop: '10px' } }, h('button', { class: 'btn primary', onclick: () => go('models') }, icon('download', 14), 'Go to Models'))),
+    setRow('Passages per question', 'How many excerpts are given to the model (1–12).', topK)));
+
+  if (!S.library.length) { box.append(emptyState('No libraries yet', 'Create a library, add some files or a folder, and any chat can answer from them.', h('button', { class: 'btn primary', onclick: () => add.click() }, 'Create your first library'))); return; }
+
+  for (const m of S.library) {
+    const files = m.files || {};
+    const bad = Object.entries(files).filter(([, f]) => f && f.error);
+    const nFiles = Object.keys(files).length - bad.length;
+    const prog = h('div', { dataset: { prog: m.id }, style: { margin: '8px 0 0 48px', display: 'none' } }, h('div', { class: 'bar' }, h('i', {})), h('div', { class: 'hint ptxt' }));
+    const results = h('div', { style: { margin: '8px 0 0 48px', display: 'grid', gap: '6px' } });
+    const q = h('input', { placeholder: 'Try a search, e.g. a phrase from one of your files', style: { flex: 1 } });
+    const doSearch = async () => {
+      if (!q.value.trim()) return;
+      clear(results).append(h('div', { class: 'hint' }, 'Searching…'));
+      try {
+        const hits = await api('library:search', { ids: [m.id], query: q.value.trim() });
+        clear(results);
+        if (!hits.length) results.append(h('div', { class: 'hint' }, 'No matching passages found.'));
+        hits.forEach((x) => results.append(h('div', { style: { padding: '8px 10px', border: '1px solid var(--border)', borderRadius: '8px', fontSize: '13px' } },
+          h('div', { class: 'row' }, icon('file', 13), h('b', { style: { flex: 1 } }, x.name), h('span', { class: 'pill' }, Math.round(x.score * 100) + '% match')),
+          h('div', { class: 'muted', style: { marginTop: '4px', whiteSpace: 'pre-wrap' } }, String(x.text || '').slice(0, 240) + (String(x.text || '').length > 240 ? '…' : '')))));
+      } catch (e) { clear(results).append(h('div', { class: 'hint', style: { color: 'var(--danger)' } }, libErr(e))); }
+    };
+    q.addEventListener('keydown', (e) => e.key === 'Enter' && doSearch());
+    const pick = (kind) => act(() => api('library:pick', { id: m.id, kind }));
+    const card = h('div', { class: 'card' },
+      h('div', { class: 'top' }, h('div', { class: 'em' }, icon('book', 20)),
+        h('div', { style: { flex: 1, minWidth: 0 } }, h('div', { class: 'ti' }, m.name),
+          h('div', { class: 'meta', style: { marginTop: '4px' } },
+            h('span', { class: 'pill' }, `${nFiles} file${nFiles === 1 ? '' : 's'}`), h('span', { class: 'pill' }, `${m.chunkCount || 0} passages`),
+            m.embedModel ? h('span', { class: 'pill' }, m.embedModel) : null, m.updated ? h('span', { class: 'pill' }, 'updated ' + ago(m.updated)) : null)),
+        h('button', { class: 'icon-btn', title: 'Rename', onclick: () => {
+          const name = h('input', { value: m.name });
+          modal({ title: 'Rename library', body: [field('Name', name)], buttons: [{ label: 'Cancel' }, { label: 'Save', primary: true, onclick: async () => {
+            if (!name.value.trim()) { toast('Give it a name.', 'err'); return false; }
+            await act(() => api('library:rename', { id: m.id, name: name.value.trim() }));
+          } }] });
+        } }, icon('edit', 15)),
+        h('button', { class: 'icon-btn danger', title: 'Delete', onclick: async () => { if (await confirmBox('Delete this library?', `${m.name} and its index will be removed. Your original files are not touched.`)) await act(() => api('library:delete', { id: m.id })); } }, icon('trash', 15))),
+      h('div', { class: 'meta', style: { marginLeft: '48px' } },
+        h('button', { class: 'btn sm', onclick: () => pick('files') }, icon('plus', 13), 'Add files'),
+        h('button', { class: 'btn sm', onclick: () => pick('folder') }, icon('folder', 13), 'Add folder'),
+        h('button', { class: 'btn sm', title: 'Only read new or changed files', onclick: () => act(() => api('library:reindex', { id: m.id })) }, icon('refresh', 13), 'Re-scan'),
+        h('button', { class: 'btn sm', title: 'Throw away the index and read everything again', onclick: () => act(() => api('library:reindex', { id: m.id, full: true })) }, 'Rebuild')),
+      prog);
+    const srcs = m.sources || [];
+    if (srcs.length) {
+      const list = h('div', { style: { margin: '10px 0 0 48px', display: 'grid', gap: '4px' } });
+      srcs.forEach((src) => { const p = typeof src === 'string' ? src : src.path; list.append(h('div', { class: 'row' }, icon(src.kind === 'file' || (!src.kind && /\.[a-z0-9]{1,5}$/i.test(p)) ? 'file' : 'folder', 14), h('span', { style: { flex: 1, fontSize: '13px', wordBreak: 'break-all' } }, p),
+        h('button', { class: 'icon-btn', title: 'Remove from library', onclick: () => act(() => api('library:removeSource', { id: m.id, p })) }, icon('x', 14)))); });
+      card.append(list);
+    } else card.append(h('div', { class: 'hint', style: { margin: '8px 0 0 48px' } }, 'Nothing added yet. Use “Add files” or “Add folder”.'));
+    if (bad.length) card.append(h('details', { style: { margin: '8px 0 0 48px' } }, h('summary', { class: 'muted' }, `${bad.length} file${bad.length === 1 ? '' : 's'} skipped`),
+      ...bad.map(([p, f]) => h('div', { class: 'hint' }, h('b', {}, libBase(p)), ' — ' + f.error))));
+    card.append(h('div', { class: 'row', style: { margin: '10px 0 0 48px' } }, q, h('button', { class: 'btn sm', onclick: doSearch }, icon('search', 13), 'Search')), results);
+    box.append(card);
+    drawProg(prog, m.id);
+  }
+}
+
+async function onLibraryProgress(e) {
+  if (!e || !e.id) return;
+  S.libProg = S.libProg || {};
+  S.libProg[e.id] = e;
+  if (e.phase === 'embedding') {
+    if (S.view === 'library') { const el = document.querySelector(`[data-prog="${e.id}"]`); if (el) drawProg(el, e.id); }
+    return;
+  }
+  try { S.library = await api('library:list'); } catch {}
+  if (e.phase === 'error') toast('Indexing failed: ' + (e.error || 'unknown error'), 'err');
+  if (e.phase === 'done') toast(`Indexed ${e.chunks ?? 0} passages`);
+  if (S.view === 'library') viewLibrary();
+  if (S.view === 'chat' && typeof C !== 'undefined' && C.docsBtn && typeof syncControls === 'function') syncControls();
+}
+
+// =============== CONNECTORS ===============
+const PRESETS = [
+  { label: 'Filesystem', name: 'Filesystem', command: 'npx', args: '-y @modelcontextprotocol/server-filesystem "C:\\Users\\you\\Documents"', note: 'Change the folder path at the end.' },
+  { label: 'Memory', name: 'Memory', command: 'npx', args: '-y @modelcontextprotocol/server-memory' },
+  { label: 'Sequential thinking', name: 'Sequential thinking', command: 'npx', args: '-y @modelcontextprotocol/server-sequential-thinking' },
+  { label: 'Playwright browser', name: 'Playwright', command: 'npx', args: '-y @playwright/mcp@latest' },
+  { label: 'Fetch (uvx)', name: 'Fetch', command: 'uvx', args: 'mcp-server-fetch' },
+  { label: 'Remote URL', name: 'Remote server', type: 'http', url: 'https://' },
+];
+const splitArgs = (s) => [...String(s || '').matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2] ?? m[3]);
+const joinArgs = (a) => (a || []).map((x) => (/\s/.test(x) ? `"${x}"` : x)).join(' ');
+const approvalLabel = { smart: 'Ask for actions, auto for reading', ask: 'Always ask', auto: 'Never ask' };
+
+async function viewConnectors() {
+  S.connectors = await api('connectors:list');
+  const add = h('button', { class: 'btn primary', onclick: () => connectorForm() }, icon('plus', 15), 'Add connector');
+  const el = page('Connectors', 'Connectors give tool-capable models (the wrench badge) the ability to reach beyond the chat: read your files, fetch web pages, or talk to any MCP server. You approve actions as they happen.', add);
+  const box = $('.page-in', el);
+  const sec = (title, items, emptyText) => {
+    box.append(h('h4', {}, title));
+    if (!items.length) box.append(h('div', { class: 'empty', style: { padding: '22px' } }, emptyText));
+    items.forEach((c) => box.append(connectorCard(c)));
+  };
+  sec('Built in', S.connectors.filter((c) => c.kind === 'builtin'));
+  sec('Your connectors', S.connectors.filter((c) => c.kind === 'custom'), 'Add any MCP server — a local program (npx, uvx, python…) or a remote URL.');
+  const pl = S.connectors.filter((c) => c.kind === 'plugin');
+  if (pl.length) sec('From plugins', pl);
+}
+
+function statusPill(c) {
+  const st = c.status;
+  if (!st || c.kind === 'builtin' || st.state === 'idle') return null;
+  if (st.state === 'connected') return h('span', { class: 'pill ok' }, `Connected · ${st.tools} tools`);
+  if (st.state === 'error') return h('span', { class: 'pill err', title: st.error }, 'Error — ' + (st.error || '').slice(0, 60));
+  return h('span', { class: 'pill' }, 'Connecting…');
+}
+
+function connectorCard(c) {
+  const save = async (patch) => { await api('connectors:save', { connector: { ...c, ...patch } }); S.connectors = await api('connectors:list'); };
+  const approval = h('select', { style: { width: 'auto', padding: '3px 8px', fontSize: '12.5px' }, onchange: (e) => save({ approval: e.target.value }) },
+    Object.entries(approvalLabel).map(([v, l]) => h('option', { value: v, selected: (c.approval || 'smart') === v }, l)));
+  const test = h('button', { class: 'btn sm', onclick: async () => {
+    test.disabled = true; test.textContent = 'Testing…';
+    try { const r = await api('connectors:test', { id: c.id }); toast(`Works — ${r.tools.length} tool(s): ${r.tools.slice(0, 5).join(', ')}${r.tools.length > 5 ? '…' : ''}`); }
+    catch (e) { toast(String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '').slice(0, 220), 'err'); }
+    viewConnectors();
+  } }, 'Test');
+  const top = h('div', { class: 'top' }, h('div', { class: 'em' }, c.icon || '🔌'),
+    h('div', { style: { flex: 1, minWidth: 0 } }, h('div', { class: 'ti' }, c.name), h('div', { class: 'ds' }, c.description || (c.type === 'http' ? c.url : [c.command, ...(c.args || [])].join(' ')))),
+    toggle(c.enabled, async (v) => { await save({ enabled: v }); viewConnectors(); }));
+  const meta = h('div', { class: 'meta', style: { marginLeft: '48px' } }, statusPill(c), c.plugin ? h('span', { class: 'pill' }, 'Plugin: ' + c.plugin) : null, approval, c.kind === 'builtin' ? null : test,
+    c.kind === 'custom' ? h('button', { class: 'btn sm ghost', onclick: () => connectorForm(c) }, icon('edit', 13), 'Edit') : null,
+    c.kind === 'custom' ? h('button', { class: 'btn sm ghost', onclick: async () => { if (await confirmBox('Remove this connector?', c.name)) { await api('connectors:delete', { id: c.id }); viewConnectors(); } } }, icon('trash', 13), 'Remove') : null);
+  const card = h('div', { class: 'card' }, top, meta);
+  if (c.kind === 'builtin') {
+    card.append(h('div', { class: 'meta', style: { marginLeft: '48px' } }, c.tools.map((t) => h('span', { class: 'pill', title: t.description }, icon(t.risk === 'read' ? 'eye' : 'bolt', 11), t.name))));
+    if (c.id === 'files') {
+      const roots = c.roots || [];
+      const row = h('div', { style: { margin: '10px 0 0 48px', display: 'grid', gap: '6px' } }, h('div', { class: 'field-l' }, 'Shared folders (nothing else is reachable)'));
+      roots.forEach((r, i) => row.append(h('div', { class: 'row' }, icon('folder', 14), h('span', { style: { flex: 1, fontSize: '13px' } }, r), h('button', { class: 'icon-btn danger', onclick: async () => { await save({ roots: roots.filter((_, j) => j !== i) }); viewConnectors(); } }, icon('x', 14)))));
+      row.append(h('div', {}, h('button', { class: 'btn sm', onclick: async () => { const p = await api('pick:folder', { title: 'Share a folder with the model' }); if (p) { await save({ roots: [...roots, p], enabled: true }); viewConnectors(); } } }, icon('plus', 13), 'Share a folder')));
+      card.append(row);
+    }
+    if (c.id === 'shell') card.append(h('div', { class: 'notice', style: { margin: '10px 0 0 48px' } }, 'Shell lets a model run commands on this PC. Every command asks first — read each one before allowing it.'));
+    if (c.id === 'web') card.append(h('div', { class: 'hint', style: { margin: '8px 0 0 48px' } }, 'Fetched pages are untrusted text. A page could try to instruct the model, so keep approvals on when combining Web with Files or Shell.'));
+  }
+  return card;
+}
+
+function connectorForm(c, preset) {
+  const d = { type: 'stdio', args: [], env: {}, headers: {}, ...(c || {}), ...(preset || {}) };
+  const name = h('input', { value: d.name || '', placeholder: 'Name' });
+  const type = h('select', {}, [['stdio', 'Local program (stdio)'], ['http', 'Remote URL (HTTP)']].map(([v, l]) => h('option', { value: v, selected: d.type === v }, l)));
+  const cmd = h('input', { value: d.command || '', placeholder: 'npx' });
+  const args = h('input', { value: typeof d.args === 'string' ? d.args : joinArgs(d.args), placeholder: '-y @modelcontextprotocol/server-memory' });
+  const env = h('textarea', { rows: 3, placeholder: 'API_KEY=…  (one per line)' });
+  env.value = Object.entries(d.env || {}).map(([k, v]) => `${k}=${v}`).join('\n');
+  const url = h('input', { value: d.url || '', placeholder: 'https://example.com/mcp' });
+  const headers = h('textarea', { rows: 3, placeholder: 'Authorization: Bearer …  (one per line)' });
+  headers.value = Object.entries(d.headers || {}).map(([k, v]) => `${k}: ${v}`).join('\n');
+  const fL = [field('Command', cmd, 'The program to start. It must already be installed (Node for npx, uv for uvx).'), field('Arguments', args), field('Environment variables', env, 'Stored in plain text on this PC.')];
+  const fR = [field('URL', url), field('Headers', headers, 'Stored in plain text on this PC.')];
+  const sync = () => { fL.forEach((f) => (f.style.display = type.value === 'stdio' ? '' : 'none')); fR.forEach((f) => (f.style.display = type.value === 'http' ? '' : 'none')); };
+  type.onchange = sync; sync();
+  const presetRow = c ? null : h('div', {}, h('div', { class: 'field-l', style: { marginBottom: '6px' } }, 'Start from a template'),
+    h('div', { class: 'chips' }, PRESETS.map((p) => h('button', { class: 'chip', onclick: () => { cur.close(); connectorForm(null, p); if (p.note) toast(p.note); } }, p.label))));
+  const cur = modal({
+    title: c ? 'Edit connector' : 'Add connector', wide: true,
+    body: [presetRow, field('Name', name), field('Type', type), ...fL, ...fR],
+    buttons: [{ label: 'Cancel' }, { label: 'Save', primary: true, onclick: async () => {
+      if (!name.value.trim()) { toast('Give it a name.', 'err'); return false; }
+      const rec = { ...(c ? { id: c.id, kind: 'custom' } : { kind: 'custom' }), name: name.value.trim(), type: type.value, enabled: c ? c.enabled : true, approval: c?.approval || 'smart' };
+      if (type.value === 'stdio') {
+        if (!cmd.value.trim()) { toast('Enter a command.', 'err'); return false; }
+        rec.command = cmd.value.trim(); rec.args = splitArgs(args.value);
+        rec.env = Object.fromEntries(env.value.split('\n').map((l) => l.trim()).filter((l) => l.includes('=')).map((l) => [l.slice(0, l.indexOf('=')).trim(), l.slice(l.indexOf('=') + 1).trim()]));
+      } else {
+        if (!/^https?:\/\//.test(url.value.trim())) { toast('Enter a full http(s) URL.', 'err'); return false; }
+        rec.url = url.value.trim();
+        rec.headers = Object.fromEntries(headers.value.split('\n').map((l) => l.trim()).filter((l) => l.includes(':')).map((l) => [l.slice(0, l.indexOf(':')).trim(), l.slice(l.indexOf(':') + 1).trim()]));
+      }
+      await api('connectors:save', { connector: rec });
+      viewConnectors();
+    } }],
+  });
+}
+
+// =============== SKILLS ===============
+async function viewSkills() {
+  S.skills = await api('skills:list');
+  const actions = h('div', { class: 'row' },
+    h('button', { class: 'btn', onclick: importSkills }, icon('download', 15), 'Import from folder'),
+    h('button', { class: 'btn primary', onclick: () => skillEditor() }, icon('plus', 15), 'New skill'));
+  const el = page('Skills', 'A skill is a reusable set of instructions (a SKILL.md file). Tool-capable models see the list and load a skill when it fits; any model can use one on demand by starting a message with /skill-name.', actions);
+  const box = $('.page-in', el);
+  const on = S.skills.filter((s) => s.enabled).length;
+  box.append(h('div', { class: 'toolbar' }, h('span', { class: 'muted' }, `${S.skills.length} skills · ${on} enabled`), h('div', { class: 'spacer' }),
+    h('button', { class: 'btn sm', onclick: () => api('app:openPath', { p: S.dataDir + '\\skills' }) }, icon('folder', 13), 'Open skills folder')));
+  if (!S.skills.length) box.append(emptyState('No skills yet', 'Create one, or import a folder of existing SKILL.md skills.', h('button', { class: 'btn primary', onclick: importSkills }, 'Import skills')));
+  for (const s of S.skills) {
+    box.append(h('div', { class: 'card' }, h('div', { class: 'top' }, h('div', { class: 'em' }, icon('sparkles', 20)),
+      h('div', { style: { flex: 1, minWidth: 0 } }, h('div', { class: 'ti' }, s.name, ' ', h('span', { class: 'pill' }, s.source)), h('div', { class: 'ds' }, s.description || s.preview.slice(0, 160))),
+      h('button', { class: 'btn sm', onclick: () => skillEditor(s) }, s.source === 'You' ? 'Edit' : 'View'),
+      s.source === 'You' ? h('button', { class: 'icon-btn danger', title: 'Delete', onclick: async () => { if (await confirmBox('Delete this skill?', s.name)) { await api('skills:delete', { id: s.id }); viewSkills(); } } }, icon('trash', 15)) : null,
+      toggle(s.enabled, async (v) => { await api('skills:toggle', { id: s.id, enabled: v }); S.skills = await api('skills:list'); }))));
+  }
+}
+
+async function skillEditor(s) {
+  if (!s) {
+    const name = h('input', { placeholder: 'e.g. release-notes' });
+    const desc = h('input', { placeholder: 'One line: when should the model use this?' });
+    const body = h('textarea', { rows: 10, placeholder: 'Write the instructions in Markdown…' });
+    return modal({ title: 'New skill', wide: true, body: [field('Name', name), field('Description', desc), field('Instructions', body)],
+      buttons: [{ label: 'Cancel' }, { label: 'Create', primary: true, onclick: async () => {
+        if (!name.value.trim() || !body.value.trim()) { toast('Name and instructions are required.', 'err'); return false; }
+        await api('skills:create', { name: name.value.trim(), description: desc.value.trim(), body: body.value });
+        viewSkills();
+      } }] });
+  }
+  const full = await api('skills:get', { id: s.id });
+  const ta = h('textarea', { rows: 18, readOnly: full.readonly });
+  ta.value = full.text;
+  modal({ title: s.name, wide: true, body: [full.readonly ? h('p', { class: 'muted' }, 'This skill comes from a plugin, so it is read-only here.') : null, ta],
+    buttons: full.readonly ? [{ label: 'Close' }] : [{ label: 'Cancel' }, { label: 'Save', primary: true, onclick: async () => { await api('skills:save', { id: s.id, text: ta.value }); S.skills = []; viewSkills(); toast('Saved'); } }] });
+}
+
+async function importSkills() {
+  const r = await api('skills:scan', {});
+  if (!r) return;
+  if (!r.found.length) return toast('No SKILL.md files found in that folder.', 'err');
+  const picked = new Set(r.found.map((f) => f.dir));
+  const rows = r.found.map((f) => {
+    const cb = h('input', { type: 'checkbox', checked: true, onchange: () => (cb.checked ? picked.add(f.dir) : picked.delete(f.dir)) });
+    return h('label', { class: 'row', style: { padding: '6px 0', borderBottom: '1px solid var(--border)', alignItems: 'flex-start' } }, cb, h('div', {}, h('b', {}, f.name), h('div', { class: 'hint' }, (f.description || '').slice(0, 130))));
+  });
+  modal({ title: `Import skills (${r.found.length} found)`, wide: true,
+    body: [h('div', { class: 'row', style: { marginBottom: '8px' } }, h('span', { class: 'muted', style: { flex: 1 } }, r.dir), h('button', { class: 'btn sm', onclick: () => { const all = picked.size === r.found.length; $$('input[type=checkbox]', document.body).forEach((c) => { if (c.closest('.modal')) { c.checked = !all; c.dispatchEvent(new Event('change')); } }); } }, 'Toggle all')), ...rows],
+    buttons: [{ label: 'Cancel' }, { label: 'Import selected', primary: true, onclick: async () => { const n = await api('skills:import', { dirs: [...picked] }); toast(`Imported ${n} skill(s).`); viewSkills(); } }] });
+}
+
+// =============== PLUGINS ===============
+async function viewPlugins() {
+  const list = await api('plugins:list');
+  const add = h('button', { class: 'btn primary', onclick: async () => { try { const id = await api('plugins:install', {}); if (id) { toast('Plugin installed.'); viewPlugins(); } } catch (e) { toast(String(e.message).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 'err'); } } }, icon('plus', 15), 'Install from folder');
+  const el = page('Plugins', 'A plugin bundles skills and connectors into one folder you can share. Local Studio reads its own plugin.json as well as Claude-style plugins (a .claude-plugin/plugin.json, a skills/ folder, and .mcp.json). Plugin connectors start switched off — turn them on under Connectors.', add);
+  const box = $('.page-in', el);
+  if (!list.length) box.append(emptyState('No plugins installed', 'Pick a folder that contains a plugin.json, a skills/ folder or a .mcp.json file.', h('button', { class: 'btn primary', onclick: () => add.click() }, 'Install a plugin')));
+  for (const p of list) {
+    box.append(h('div', { class: 'card' }, h('div', { class: 'top' }, h('div', { class: 'em' }, icon('box', 20)),
+      h('div', { style: { flex: 1, minWidth: 0 } }, h('div', { class: 'ti' }, p.name, p.version ? h('span', { class: 'faint', style: { fontWeight: 400, marginLeft: 8, fontSize: 12 } }, 'v' + p.version) : null), h('div', { class: 'ds' }, p.description || 'No description')),
+      toggle(p.enabled, async (v) => { await api('plugins:toggle', { id: p.id, enabled: v }); viewPlugins(); }),
+      h('button', { class: 'icon-btn danger', title: 'Uninstall', onclick: async () => { if (await confirmBox('Uninstall this plugin?', `${p.name} and its skills/connectors will be removed.`, 'Uninstall')) { await api('plugins:remove', { id: p.id }); viewPlugins(); } } }, icon('trash', 15))),
+      h('div', { class: 'meta', style: { marginLeft: '48px' } },
+        h('span', { class: 'pill' }, icon('sparkles', 11), `${p.skillCount} skill${p.skillCount === 1 ? '' : 's'}`),
+        h('span', { class: 'pill' }, icon('plug', 11), `${p.connectors.length} connector${p.connectors.length === 1 ? '' : 's'}`),
+        p.commands ? h('span', { class: 'pill', title: 'Slash-command files are not used by Local Studio' }, `${p.commands} command file(s) ignored`) : null,
+        p.author ? h('span', { class: 'faint', style: { fontSize: 12 } }, 'by ' + p.author) : null)));
+  }
+}
+
+// =============== MODELS ===============
+let modelsTimer = null;
+async function viewModels() {
+  const loaded = await api('models:ps');
+  const loadedNames = new Set(loaded.map((m) => m.name));
+  const f = S.mf || (S.mf = { q: '', cap: 'all', sort: 'name' });
+  const total = S.models.reduce((n, m) => n + (m.cloud ? 0 : m.size), 0) / 1024 ** 3;
+  const pullIn = h('input', { placeholder: 'Download a model, e.g. llama3.2:3b or qwen3:8b', style: { flex: 1 } });
+  const doPull = () => { const n = pullIn.value.trim(); if (n) { api('models:pull', { name: n }); S.pulls[n] = { status: 'starting…' }; pullIn.value = ''; drawPulls(); } };
+  pullIn.addEventListener('keydown', (e) => e.key === 'Enter' && doPull());
+  const el = page('Models', `${S.models.length} models installed · ${total.toFixed(0)} GB on disk. Browse what Ollama has locally; pick any of them from the dropdown in a chat.`, h('button', { class: 'btn', onclick: async () => { await refreshModels(); viewModels(); toast('Refreshed'); } }, icon('refresh', 15), 'Refresh'));
+  const box = $('.page-in', el);
+  const pulls = h('div');
+  const drawPulls = () => {
+    clear(pulls);
+    for (const [n, p] of Object.entries(S.pulls)) {
+      const pct = p.total ? Math.round((p.completed / p.total) * 100) : 0;
+      pulls.append(h('div', { class: 'card' }, h('div', { class: 'row' }, h('b', { style: { flex: 1 } }, n), h('span', { class: 'muted' }, p.error ? p.error : p.done ? 'Done' : `${p.status}${p.total ? ' · ' + pct + '%' : ''}`),
+        p.done || p.error ? h('button', { class: 'icon-btn', onclick: () => { delete S.pulls[n]; drawPulls(); } }, icon('x', 14)) : h('button', { class: 'btn sm', onclick: () => api('models:pullCancel', { name: n }) }, 'Cancel')),
+        p.total && !p.done ? h('div', { class: 'bar' }, h('i', { style: { width: pct + '%' } })) : null));
+    }
+  };
+  S.drawPulls = drawPulls;
+  box.append(h('div', { class: 'row', style: { margin: '6px 0 4px' } }, pullIn, h('button', { class: 'btn primary', onclick: doPull }, icon('download', 15), 'Download')), pulls);
+  drawPulls();
+  const search = h('input', { placeholder: 'Search models…', value: f.q, style: { maxWidth: '260px' } });
+  const caps = [['all', 'All'], ['chat', 'Chat'], ['vision', 'Vision'], ['tools', 'Tools'], ['thinking', 'Thinking'], ['embedding', 'Embedding'], ['loaded', 'Loaded now']];
+  const capRow = h('div', { class: 'chips' }, caps.map(([v, l]) => h('button', { class: 'chip' + (f.cap === v ? ' on' : ''), onclick: () => { f.cap = v; draw(); $$('.chip', capRow).forEach((c, i) => c.classList.toggle('on', caps[i][0] === v)); } }, l)));
+  const sortSel = h('select', { style: { width: 'auto' }, onchange: () => { f.sort = sortSel.value; draw(); } }, [['name', 'Name'], ['size', 'Largest first'], ['recent', 'Recently added']].map(([v, l]) => h('option', { value: v, selected: f.sort === v }, l)));
+  box.append(h('div', { class: 'toolbar' }, search, capRow, h('div', { class: 'spacer' }), sortSel));
+  const body = h('tbody');
+  box.append(h('table', { class: 't' }, h('thead', {}, h('tr', {}, ['Model', 'Size', 'Context', 'Abilities', ''].map((t) => h('th', {}, t)))), body));
+  const draw = () => {
+    f.q = search.value;
+    const q = f.q.toLowerCase().split(/\s+/).filter(Boolean);
+    let rows = S.models.filter((m) => q.every((t) => (m.display + ' ' + m.family + ' ' + m.params).toLowerCase().includes(t)))
+      .filter((m) => f.cap === 'all' || (f.cap === 'chat' ? m.chat : f.cap === 'loaded' ? loadedNames.has(m.name) : m[f.cap]));
+    rows.sort((a, b) => f.sort === 'size' ? b.size - a.size : f.sort === 'recent' ? new Date(b.modified) - new Date(a.modified) : a.display.localeCompare(b.display));
+    clear(body);
+    if (!rows.length) body.append(h('tr', {}, h('td', { colspan: 5, class: 'muted', style: { textAlign: 'center', padding: '28px' } }, 'No models match.')));
+    for (const m of rows) {
+      body.append(h('tr', {},
+        h('td', {}, h('b', {}, m.display), loadedNames.has(m.name) ? h('span', { class: 'pill ok', style: { marginLeft: 8 } }, 'loaded') : null, h('div', { class: 'faint', style: { fontSize: 12 } }, [m.params, m.quant, m.family].filter(Boolean).join(' · '))),
+        h('td', {}, m.cloud ? 'cloud' : fmtSize(m.sizeGB)), h('td', {}, m.ctx ? Math.round(m.ctx / 1024) + 'K' : '—'), h('td', {}, h('div', { class: 'tags', style: { display: 'flex', gap: 6 } }, badges(m), m.embedding ? h('span', { class: 'pill' }, 'embedding') : null)),
+        h('td', { style: { textAlign: 'right', whiteSpace: 'nowrap' } },
+          loadedNames.has(m.name) ? h('button', { class: 'btn sm', onclick: async () => { await api('models:unload', { name: m.name }); viewModels(); } }, 'Unload') : null, ' ',
+          m.chat ? h('button', { class: 'btn sm primary', onclick: async () => { const c = await api('chats:create', { model: m.name }); await refreshChats(); openChat(c.id); } }, icon('chat', 13), 'Chat') : null, ' ',
+          h('button', { class: 'icon-btn danger', title: 'Delete from disk', onclick: async () => { if (await confirmBox('Delete this model from disk?', `${m.display} (${fmtSize(m.sizeGB)}) will be removed. You can download it again later.`)) { await api('models:delete', { name: m.name }); await refreshModels(); viewModels(); } } }, icon('trash', 15)))));
+    }
+  };
+  search.addEventListener('input', debounce(draw, 120));
+  draw();
+  clearInterval(modelsTimer);
+  modelsTimer = setInterval(() => { if (S.view !== 'models') return clearInterval(modelsTimer); }, 5000);
+}
+
+function onPullEvent(p) {
+  const cur = S.pulls[p.name] || (S.pulls[p.name] = {});
+  Object.assign(cur, p);
+  if (p.done) { refreshModels(); toast(`${p.name} downloaded.`); }
+  if (p.error) toast(`${p.name}: ${p.error}`, 'err');
+  if (S.view === 'models' && S.drawPulls) S.drawPulls();
+}
+
+// =============== SETTINGS ===============
+async function viewSettings() {
+  const s = S.settings;
+  const info = await api('app:info');
+  const set = async (patch) => { S.settings = await api('settings:set', { patch }); applyTheme(); };
+  const row = (label, hint, control) => h('div', { class: 'setrow' }, h('div', { class: 'l' }, h('b', {}, label), hint ? h('span', {}, hint) : null), h('div', { class: 'c' }, control));
+  const num = (key, min, max, step = 1) => h('input', { type: 'number', min, max, step, value: s[key], onchange: (e) => set({ [key]: +e.target.value }) });
+  const host = h('input', { value: s.host, spellcheck: false });
+  const hostMsg = h('span', { class: 'hint' });
+  host.onchange = async () => { await set({ host: host.value.trim() }); await refreshModels(); };
+  const defModel = h('div');
+  const drawDef = () => clear(defModel).append(modelButton(s.defaultModel, () => openModelPicker(defModel.firstChild, { current: s.defaultModel, onPick: async (m) => { await set({ defaultModel: m.name }); drawDef(); } })));
+  drawDef();
+  const sys = h('textarea', { rows: 4, placeholder: 'Applies to every chat…', onchange: (e) => set({ systemPrompt: e.target.value }) });
+  sys.value = s.systemPrompt || '';
+  // ---- Voice ----
+  const audioModels = S.models.filter((m) => m.chat && (m.caps || []).includes('audio'));
+  const engineSel = h('select', { onchange: (e) => set({ voiceEngine: e.target.value }) },
+    [h('option', { value: 'windows', selected: !s.voiceEngine || s.voiceEngine === 'windows' }, 'Windows (offline, fast)'),
+      ...audioModels.map((m) => h('option', { value: m.name, selected: s.voiceEngine === m.name }, `${m.display} (more accurate, uses the model)`))]);
+  const micSel = h('select', { onchange: (e) => set({ micDevice: e.target.value }) }, h('option', { value: '' }, 'System default'));
+  Voice.devices().then((devs) => {
+    devs.forEach((d, i) => micSel.append(h('option', { value: d.deviceId, selected: s.micDevice === d.deviceId }, d.label || `Microphone ${i + 1}`)));
+    if (s.micDevice && !devs.some((d) => d.deviceId === s.micDevice)) micSel.append(h('option', { value: s.micDevice, selected: true }, 'Saved microphone (not connected)'));
+  });
+  const meterI = h('i', {});
+  const meter = h('span', { class: 'meter' }, meterI);
+  const micOut = h('div', { class: 'hint', style: { marginTop: '6px' } });
+  const micBtn = h('button', { class: 'btn', onclick: async () => {
+    micBtn.disabled = true; micOut.style.color = ''; micOut.textContent = 'Listening for 4 seconds — say something…';
+    try {
+      await Voice.start((p) => { meterI.style.width = Math.min(100, Math.round(p * 140)) + '%'; });
+    } catch (e) { micOut.textContent = Voice.explain(e); micOut.style.color = 'var(--danger)'; micBtn.disabled = false; return; }
+    await new Promise((r) => setTimeout(r, 4000));
+    meterI.style.width = '0';
+    try {
+      const rec = await Voice.stop();
+      if (!rec || rec.peak < 0.012) { micOut.textContent = 'Nothing was heard. Check the microphone choice above and that it isn’t muted.'; micOut.style.color = 'var(--danger)'; }
+      else {
+        micOut.textContent = 'Working out what you said…';
+        const r = await api('voice:transcribe', { wav: rec.wav, engine: S.settings.voiceEngine });
+        const text = typeof r === 'string' ? r : (r && r.text) || '';
+        micOut.textContent = text.trim() ? 'Heard: “' + text.trim() + '”' : 'The microphone works, but no words were recognised.';
+      }
+    } catch (e) { micOut.textContent = libErr(e); micOut.style.color = 'var(--danger)'; }
+    micBtn.disabled = false;
+  } }, icon('mic', 15), 'Test microphone');
+  const voiceSel = h('select', { onchange: (e) => set({ ttsVoice: e.target.value }) });
+  const fillVoices = () => {
+    clear(voiceSel).append(h('option', { value: '' }, 'System default'));
+    Speech.voices().forEach((v) => voiceSel.append(h('option', { value: v.name, selected: S.settings.ttsVoice === v.name }, `${v.name} (${v.lang})`)));
+    voiceSel.value = S.settings.ttsVoice || '';
+  };
+  fillVoices();
+  if (typeof speechSynthesis !== 'undefined') speechSynthesis.onvoiceschanged = () => { if (S.view === 'settings') fillVoices(); };
+  const rate = h('input', { type: 'number', min: 0.5, max: 2, step: 0.1, value: s.ttsRate || 1, style: { width: '90px' }, onchange: (e) => { const v = Math.max(0.5, Math.min(2, +e.target.value || 1)); e.target.value = v; set({ ttsRate: v }); } });
+
+  const el = page('Settings', null, null,
+    h('div', { class: 'sect' }, h('h3', {}, 'Ollama'),
+      row('Server address', 'Where Ollama is listening.', h('div', {}, host, hostMsg)),
+      row('Connection', `${S.models.length} models found${S.modelsErr ? ' — ' + S.modelsErr : ''}`, h('button', { class: 'btn', onclick: async () => { const r = await api('models:ping', { host: host.value.trim() }); hostMsg.textContent = r.ok ? `Connected · Ollama ${r.version}` : 'Failed: ' + r.error; hostMsg.style.color = r.ok ? 'var(--ok)' : 'var(--danger)'; } }, 'Test connection'))),
+    h('div', { class: 'sect' }, h('h3', {}, 'Generation'),
+      row('Default model', 'Used for new chats.', defModel),
+      row('Temperature', 'Lower is more focused, higher is more creative.', num('temperature', 0, 2, 0.1)),
+      row('Context length', 'Tokens the model remembers per chat. Higher uses much more memory.', num('numCtx', 512, 262144, 512)),
+      row('Keep model loaded', 'How long Ollama keeps a model in memory after use (e.g. 5m, 1h, -1 = forever).', h('input', { value: s.keepAlive, onchange: (e) => set({ keepAlive: e.target.value.trim() || '10m' }) })),
+      row('Show reasoning', 'For models that think before answering.', toggle(s.think, (v) => set({ think: v }))),
+      h('div', { class: 'field', style: { margin: '10px 0' } }, h('span', { class: 'field-l' }, 'Global system prompt'), sys)),
+    h('div', { class: 'sect' }, h('h3', {}, 'App'),
+      row('Theme', null, h('select', { onchange: (e) => set({ theme: e.target.value }) }, [['dark', 'Dark'], ['light', 'Light'], ['system', 'Match Windows']].map(([v, l]) => h('option', { value: v, selected: s.theme === v }, l)))),
+      row('Keep running in the tray', 'Closing the window keeps schedules running while any are active.', toggle(s.trayMode, (v) => set({ trayMode: v }))),
+      row('Start with Windows', 'Starts hidden in the tray so schedules run after a reboot.', toggle(s.launchAtLogin, (v) => set({ launchAtLogin: v })))),
+    h('div', { class: 'sect' }, h('h3', {}, 'Voice'),
+      row('Speech-to-text engine', 'What turns your voice into text when you use the microphone in a chat.', engineSel),
+      row('Microphone', 'Names appear after microphone access has been granted once (use Test microphone).', micSel),
+      row('Test microphone', 'Records 4 seconds and shows what was understood.', h('div', {}, h('div', { class: 'row' }, micBtn, meter), micOut)),
+      row('Read-aloud voice', 'Used when a reply is read out loud.', voiceSel),
+      row('Speaking speed', '1 is normal.', rate),
+      row('Test voice', null, h('button', { class: 'btn', onclick: () => Speech.speak('This is how replies will sound.') }, icon('play', 13), 'Test voice')),
+      row('Read replies aloud automatically', 'Each new reply is spoken when it finishes.', toggle(s.autoRead, (v) => set({ autoRead: v }))),
+      row('Send right after dictation', 'Sends your message as soon as you stop speaking, without waiting for Enter.', toggle(s.autoSend, (v) => set({ autoSend: v })))),
+    h('div', { class: 'sect' }, h('h3', {}, 'Updates'),
+      row('Version', 'Installed: ' + info.version, h('div', { class: 'row' },
+        h('button', { class: 'btn', onclick: async () => { try { onUpdateState(await api('update:check')); } catch (e) { toast(String(e.message || e), 'err'); } } }, icon('refresh', 14), 'Check now'),
+        h('button', { class: 'btn primary', 'data-update-restart': '', hidden: S.update?.status !== 'ready', onclick: () => api('update:install').catch((e) => toast(String(e.message || e), 'err')) }, 'Restart to update'))),
+      h('div', { class: 'hint', 'data-update-status': '', style: { margin: '0 0 8px' } }, updateText(S.update)),
+      row('Update feed URL', 'An https:// folder holding latest.yml and the installer (a GitHub release folder or any static host). Empty = no update checks, nothing is sent anywhere.', h('input', { value: s.updateUrl || '', placeholder: 'https://example.com/local-studio/', onchange: (e) => set({ updateUrl: e.target.value.trim() }) })),
+      row('Check automatically', 'Looks at startup and every 6 hours, downloads in the background, installs when you restart.', toggle(s.autoUpdate !== false, (v) => set({ autoUpdate: v })))),
+    h('div', { class: 'sect' }, h('h3', {}, 'Your data'),
+      h('dl', { class: 'kv', style: { margin: '10px 0' } }, h('dt', {}, 'Version'), h('dd', {}, info.version), h('dt', {}, 'Stored in'), h('dd', {}, info.dataDir), h('dt', {}, 'Privacy'), h('dd', {}, 'Chats, skills and settings stay on this PC. The only network calls are to your Ollama server, to connectors you turn on, and to your update feed if you set one.')),
+      h('button', { class: 'btn', onclick: () => api('app:openPath', { p: info.dataDir }) }, icon('folder', 15), 'Open data folder')));
+  S.dataDir = info.dataDir;
+}

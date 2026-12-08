@@ -1,0 +1,342 @@
+const { app, session, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, Notification, nativeImage, nativeTheme } = require('electron');
+const path = require('path');
+const fs = require('fs');
+
+const store = require('./store');
+const ollama = require('./ollama');
+const agent = require('./agent');
+const tools = require('./tools');
+const mcp = require('./mcp');
+const skills = require('./skills');
+const plugins = require('./plugins');
+const scheduler = require('./scheduler');
+const icon = require('./icon');
+const rag = require('./rag');
+const voice = require('./voice');
+const updater = require('./updater');
+
+app.setName('Local Studio');
+if (process.env.LS_FAKE_MIC) { app.commandLine.appendSwitch('use-fake-device-for-media-stream'); app.commandLine.appendSwitch('use-fake-ui-for-media-stream'); }
+app.setPath('userData', process.env.LS_DATA || path.join(app.getPath('appData'), 'LocalStudio'));
+if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
+
+let win = null, tray = null, quitting = false;
+const runs = new Map(); // chatId -> { ac }
+const pending = new Map(); // approval id -> { resolve, chatId, key }
+const allowed = new Map(); // chatId -> Set(key) approved "for this chat"
+const pulls = new Map(); // model -> AbortController
+
+const send = (ch, payload) => { if (win && !win.isDestroyed()) win.webContents.send(ch, payload); };
+const appIcon = () => nativeImage.createFromBuffer(icon.png(256));
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1320, height: 860, minWidth: 920, minHeight: 600,
+    backgroundColor: store.getSettings().theme === 'light' ? '#faf9f5' : '#1f1e1b',
+    title: 'Local Studio', icon: appIcon(), show: false, autoHideMenuBar: true,
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  win.setMenu(null);
+  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  win.once('ready-to-show', () => win.show());
+  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/i.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:')) { e.preventDefault(); if (/^https?:/i.test(url)) shell.openExternal(url); } });
+  win.on('close', (e) => {
+    if (!quitting && store.getSettings().trayMode && scheduler.activeCount() > 0) { e.preventDefault(); win.hide(); }
+  });
+  if (process.argv.includes('--dev')) win.webContents.openDevTools({ mode: 'detach' });
+}
+
+function createTray() {
+  tray = new Tray(nativeImage.createFromBuffer(icon.png(32)));
+  tray.setToolTip('Local Studio');
+  const menu = () => Menu.buildFromTemplate([
+    { label: 'Open Local Studio', click: showWin },
+    { label: `${scheduler.activeCount()} active schedule(s)`, enabled: false },
+    { type: 'separator' },
+    { label: 'Quit', click: () => { quitting = true; app.quit(); } },
+  ]);
+  tray.on('click', showWin);
+  tray.on('right-click', () => tray.popUpContextMenu(menu()));
+}
+function showWin() { if (!win || win.isDestroyed()) createWindow(); else { win.show(); win.focus(); } }
+
+// ---------- chat runs ----------
+function startRun(chat) {
+  const ac = new AbortController();
+  runs.set(chat.id, { ac });
+  send('chats:changed');
+  agent.run({
+    chat, signal: ac.signal,
+    emit: (e) => send('chat:event', { chatId: chat.id, ...e }),
+    approve: (req) => askApproval(chat, req, ac.signal),
+  }).finally(() => {
+    runs.delete(chat.id);
+    for (const [id, p] of pending) if (p.chatId === chat.id) { p.resolve('deny'); pending.delete(id); }
+    send('chats:changed');
+  });
+}
+
+function askApproval(chat, req, signal) {
+  if (allowed.get(chat.id)?.has(req.key)) return Promise.resolve('allow');
+  const id = store.uid();
+  return new Promise((resolve) => {
+    pending.set(id, { resolve, chatId: chat.id, key: req.key });
+    signal.addEventListener('abort', () => { pending.delete(id); resolve('deny'); }, { once: true });
+    send('tool:request', { id, chatId: chat.id, ...req });
+    if (win && !win.isVisible()) win.show();
+  });
+}
+
+async function runScheduled(s) {
+  const when = new Date().toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const chat = store.createChat({ model: s.model, title: `${s.name} · ${when}`, scheduleId: s.id, system: s.system || '', library: s.library || [] });
+  chat.messages.push({ id: store.uid(), role: 'user', content: s.prompt, ts: Date.now() });
+  store.saveChat(chat);
+  send('chats:changed');
+  const ac = new AbortController();
+  runs.set(chat.id, { ac });
+  let error;
+  await agent.run({
+    chat, signal: ac.signal, unattended: true, allowActions: !!s.allowActions, useTools: !!s.useTools,
+    emit: (e) => { if (e.type === 'error') error = e.message; send('chat:event', { chatId: chat.id, ...e }); },
+    approve: async () => 'deny',
+  });
+  runs.delete(chat.id);
+  send('chats:changed');
+  try {
+    const last = [...chat.messages].reverse().find((m) => m.role === 'assistant' && m.content);
+    if (Notification.isSupported()) {
+      const n = new Notification({ title: error ? `${s.name} failed` : s.name, body: error || (last?.content || 'Finished').replace(/\s+/g, ' ').slice(0, 160), icon: appIcon() });
+      n.on('click', () => { showWin(); send('navigate', { chat: chat.id }); });
+      n.show();
+    }
+  } catch {}
+  return { chatId: chat.id, error };
+}
+
+// ---------- IPC ----------
+const handle = (name, fn) => ipcMain.handle(name, async (_e, arg) => fn(arg || {}));
+
+handle('app:info', () => ({ version: app.getVersion(), dataDir: store.dataDir(), host: ollama.getHost(), platform: process.platform }));
+handle('update:state', () => updater.getState());
+handle('update:check', () => updater.check());
+handle('update:install', () => updater.install(() => { quitting = true; }));
+handle('app:openPath', ({ p }) => shell.openPath(p || store.dataDir()));
+handle('app:openExternal', ({ url }) => { if (/^https?:\/\//i.test(url)) shell.openExternal(url); });
+handle('pick:folder', async ({ title }) => {
+  const r = await dialog.showOpenDialog(win, { title: title || 'Choose a folder', properties: ['openDirectory'] });
+  return r.canceled ? null : r.filePaths[0];
+});
+
+handle('settings:get', () => store.getSettings());
+handle('settings:set', ({ patch }) => {
+  const s = store.setSettings(patch);
+  if (patch.host) ollama.setHost(s.host);
+  if (patch.theme) nativeTheme.themeSource = s.theme === 'light' ? 'light' : 'dark';
+  if ('launchAtLogin' in patch) app.setLoginItemSettings({ openAtLogin: !!s.launchAtLogin, args: ['--hidden'] });
+  return s;
+});
+
+// models
+handle('models:list', async () => {
+  try { return { models: await ollama.listModels(), error: null }; } catch (e) { return { models: [], error: String(e.message || e) }; }
+});
+handle('models:ps', async () => { try { return (await ollama.ps()).models || []; } catch { return []; } });
+handle('models:unload', ({ name }) => ollama.unload(name));
+handle('models:delete', ({ name }) => ollama.remove(name));
+handle('models:ping', async ({ host }) => {
+  const old = ollama.getHost();
+  try { if (host) ollama.setHost(host); const v = await ollama.version(); return { ok: true, version: v.version }; }
+  catch (e) { return { ok: false, error: String(e.message || e) }; }
+  finally { ollama.setHost(old); }
+});
+handle('models:pull', async ({ name }) => {
+  if (pulls.has(name)) return;
+  const ac = new AbortController();
+  pulls.set(name, ac);
+  try {
+    for await (const p of ollama.pull(name, ac.signal)) send('models:pull', { name, status: p.status, completed: p.completed, total: p.total });
+    send('models:pull', { name, done: true });
+  } catch (e) {
+    send('models:pull', { name, error: ac.signal.aborted ? 'Cancelled' : String(e.message || e) });
+  } finally { pulls.delete(name); }
+});
+handle('models:pullCancel', ({ name }) => pulls.get(name)?.abort());
+
+// chats
+handle('chats:list', () => store.listChats());
+handle('chats:get', ({ id }) => store.getChat(id));
+handle('chats:create', ({ model }) => { const c = store.createChat({ model }); send('chats:changed'); return c; });
+handle('chats:update', ({ id, patch }) => {
+  const c = store.getChat(id);
+  if (!c) return null;
+  for (const k of ['title', 'model', 'system', 'pinned', 'toolsOff', 'think', 'library']) if (k in patch) c[k] = patch[k];
+  store.saveChat(c);
+  if (patch.model) { const r = store.getSettings().recentModels.filter((m) => m !== patch.model); store.setSettings({ recentModels: [patch.model, ...r].slice(0, 8) }); }
+  send('chats:changed');
+  return c;
+});
+handle('chats:delete', ({ id }) => { runs.get(id)?.ac.abort(); store.deleteChat(id); allowed.delete(id); send('chats:changed'); });
+handle('chats:export', async ({ id }) => {
+  const c = store.getChat(id);
+  if (!c) return false;
+  const r = await dialog.showSaveDialog(win, { defaultPath: `${c.title.replace(/[\\/:*?"<>|]+/g, ' ')}.md`, filters: [{ name: 'Markdown', extensions: ['md'] }] });
+  if (r.canceled) return false;
+  const md = [`# ${c.title}`, `_Model: ${c.model}_`, ''];
+  for (const m of c.messages) {
+    if (m.role === 'user') md.push(`## You\n\n${m.content}\n`);
+    else if (m.role === 'assistant' && m.content) md.push(`## ${m.model || 'Assistant'}\n\n${m.content}\n`);
+    else if (m.role === 'tool') md.push(`> Tool \`${m.name}\`: ${(m.content || '').slice(0, 300).replace(/\n/g, ' ')}\n`);
+  }
+  fs.writeFileSync(r.filePath, md.join('\n'));
+  return true;
+});
+
+handle('chat:send', ({ chatId, text, images, model, skills: sk }) => {
+  const chat = store.getChat(chatId);
+  if (!chat) throw new Error('Chat not found');
+  if (runs.has(chatId)) throw new Error('This chat is already generating.');
+  if (model) chat.model = model;
+  if (!chat.model) throw new Error('Pick a model first.');
+  chat.messages.push({ id: store.uid(), role: 'user', content: text || '', images: images?.length ? images : undefined, skills: sk?.length ? sk : undefined, ts: Date.now() });
+  store.saveChat(chat);
+  const r = store.getSettings().recentModels.filter((m) => m !== chat.model);
+  store.setSettings({ recentModels: [chat.model, ...r].slice(0, 8) });
+  startRun(chat);
+  return true;
+});
+handle('chat:stop', ({ chatId }) => runs.get(chatId)?.ac.abort());
+handle('chat:regenerate', ({ chatId }) => {
+  const chat = store.getChat(chatId);
+  if (!chat || runs.has(chatId)) return false;
+  let i = chat.messages.length;
+  while (i > 0 && chat.messages[i - 1].role !== 'user') i--;
+  if (!i) return false;
+  chat.messages.length = i;
+  store.saveChat(chat);
+  startRun(chat);
+  return true;
+});
+handle('chat:truncate', ({ chatId, index }) => {
+  const chat = store.getChat(chatId);
+  if (!chat || runs.has(chatId)) return false;
+  chat.messages.length = Math.max(0, Math.min(index, chat.messages.length));
+  store.saveChat(chat);
+  send('chats:changed');
+  return true;
+});
+handle('chat:running', () => [...runs.keys()]);
+handle('tool:answer', ({ id, decision }) => {
+  const p = pending.get(id);
+  if (!p) return;
+  pending.delete(id);
+  if (decision === 'always') { if (!allowed.has(p.chatId)) allowed.set(p.chatId, new Set()); allowed.get(p.chatId).add(p.key); }
+  p.resolve(decision === 'deny' ? 'deny' : 'allow');
+});
+
+// connectors
+handle('connectors:list', () => tools.allConnectors());
+handle('connectors:save', ({ connector }) => {
+  const c = connector;
+  const s = store.getSettings();
+  if (!c.id || c.kind === 'custom' || (!c.kind && !tools.BUILTIN[c.id] && !String(c.id).startsWith('plugin:'))) {
+    const all = store.connectors();
+    const id = c.id || store.uid();
+    const rec = { id, name: c.name, type: c.type || 'stdio', command: c.command, args: c.args || [], env: c.env || {}, url: c.url, headers: c.headers || {}, enabled: c.enabled !== false, approval: c.approval || 'smart' };
+    const i = all.findIndex((x) => x.id === id);
+    i >= 0 ? (all[i] = rec) : all.push(rec);
+    store.saveConnectors(all);
+    mcp.drop(id);
+    return rec;
+  }
+  if (tools.BUILTIN[c.id]) {
+    const cur = s.builtin[c.id] || {};
+    store.setSettings({ builtin: { [c.id]: { enabled: c.enabled ?? cur.enabled, approval: c.approval || cur.approval, ...(c.roots ? { roots: c.roots } : {}) } } });
+  } else {
+    store.setSettings({ pluginConnectorsOn: { [c.id]: !!c.enabled }, builtin: { [c.id]: { approval: c.approval || 'smart' } } });
+  }
+  return true;
+});
+handle('connectors:delete', ({ id }) => { store.saveConnectors(store.connectors().filter((c) => c.id !== id)); mcp.drop(id); });
+handle('connectors:test', async ({ id }) => {
+  const c = tools.allConnectors().find((x) => x.id === id);
+  if (!c) throw new Error('Unknown connector');
+  if (c.kind === 'builtin') return { tools: c.tools.map((t) => t.name) };
+  mcp.drop(id);
+  const list = await mcp.tools(c);
+  return { tools: list.map((t) => t.name) };
+});
+
+// skills & plugins
+handle('skills:list', () => skills.list(plugins.list()).map(({ body, dir, ...s }) => ({ ...s, preview: body.slice(0, 300) })));
+handle('skills:get', ({ id }) => {
+  const s = skills.list(plugins.list()).find((x) => x.id === id);
+  if (!s) return null;
+  const f = path.join(s.dir, 'SKILL.md');
+  return { id: s.id, name: s.name, text: fs.readFileSync(f, 'utf8'), readonly: s.source !== 'You' };
+});
+handle('skills:save', ({ id, text }) => skills.save(id, text));
+handle('skills:create', ({ name, description, body }) => skills.create(name, description, body));
+handle('skills:delete', ({ id }) => skills.remove(id));
+handle('skills:toggle', ({ id, enabled }) => skills.setEnabled(id, enabled));
+handle('skills:scan', async ({ dir }) => {
+  const d = dir || (await dialog.showOpenDialog(win, { title: 'Choose a folder that contains skills (SKILL.md)', properties: ['openDirectory'] })).filePaths?.[0];
+  return d ? { dir: d, found: skills.scan(d) } : null;
+});
+handle('skills:import', ({ dirs }) => skills.importDirs(dirs));
+handle('plugins:list', () => plugins.list().map(({ skillList, dir, ...p }) => ({ ...p, skills: skillList.map((s) => s.name) })));
+handle('plugins:install', async ({ dir }) => {
+  const d = dir || (await dialog.showOpenDialog(win, { title: 'Choose a plugin folder', properties: ['openDirectory'] })).filePaths?.[0];
+  return d ? plugins.install(d) : null;
+});
+handle('plugins:remove', ({ id }) => plugins.remove(id));
+handle('plugins:toggle', ({ id, enabled }) => plugins.setEnabled(id, enabled));
+
+// document library (RAG)
+handle('library:list', () => rag.list());
+handle('library:create', ({ name }) => rag.create(name));
+handle('library:rename', ({ id, name }) => rag.rename(id, name));
+handle('library:delete', ({ id }) => rag.remove(id));
+handle('library:pick', async ({ id, kind }) => {
+  const r = await dialog.showOpenDialog(win, kind === 'folder'
+    ? { title: 'Choose a folder of documents', properties: ['openDirectory'] }
+    : { title: 'Choose documents', properties: ['openFile', 'multiSelections'], filters: [{ name: 'Documents', extensions: ['pdf', 'docx', 'txt', 'md', 'csv', 'json', 'html', 'js', 'py', 'ts', 'log', 'xml', 'yaml', 'yml'] }, { name: 'All files', extensions: ['*'] }] });
+  if (r.canceled || !r.filePaths.length) return false;
+  return rag.addSources(id, r.filePaths);
+});
+handle('library:addPaths', ({ id, paths }) => rag.addSources(id, paths));
+handle('library:removeSource', ({ id, p }) => rag.removeSource(id, p));
+handle('library:reindex', ({ id, full }) => rag.reindex(id, { full }));
+handle('library:search', ({ ids, query }) => rag.search(ids, query));
+handle('library:embedModels', async () => { try { return { models: (await ollama.listModels()).filter((m) => m.embedding).map((m) => m.name), picked: await rag.pickEmbedModel().catch(() => '') }; } catch { return { models: [], picked: '' }; } });
+
+// voice
+handle('voice:transcribe', ({ wav, engine }) => voice.transcribe({ wav, engine }));
+
+// schedules
+handle('schedules:list', () => scheduler.list());
+handle('schedules:save', ({ schedule }) => scheduler.save(schedule));
+handle('schedules:delete', ({ id }) => scheduler.remove(id));
+handle('schedules:toggle', ({ id, enabled }) => scheduler.setEnabled(id, enabled));
+handle('schedules:run', ({ id }) => { scheduler.execute(id, true); return true; });
+
+// ---------- lifecycle ----------
+app.on('second-instance', showWin);
+app.whenReady().then(() => {
+  store.init(app.getPath('userData'));
+  const s = store.getSettings();
+  ollama.setHost(s.host);
+  nativeTheme.themeSource = s.theme === 'light' ? 'light' : 'dark';
+  rag.setNotifier((e) => send('library:progress', e));
+  session.defaultSession.setPermissionRequestHandler((wc, perm, cb) => cb(perm === 'media' && !!win && wc === win.webContents));
+  session.defaultSession.setPermissionCheckHandler((wc, perm) => perm === 'media' && !!win && wc === win.webContents);
+  createTray();
+  createWindow();
+  if (process.argv.includes('--hidden')) win.once('ready-to-show', () => win.hide());
+  updater.init(send);
+  scheduler.start({ runJob: runScheduled, onChange: () => send('schedules:changed') });
+  if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs });
+});
+app.on('before-quit', () => { quitting = true; scheduler.stop(); mcp.closeAll(); for (const r of runs.values()) r.ac.abort(); });
+app.on('window-all-closed', () => { if (quitting || scheduler.activeCount() === 0 || !store.getSettings().trayMode) app.quit(); });

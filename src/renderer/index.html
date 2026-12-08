@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:;">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Local Studio</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body data-theme="dark">
+  <div id="app">
+    <aside id="sidebar">
+      <div class="brand"><span class="logo"></span><span>Local Studio</span></div>
+      <button id="newChat" class="btn primary wide"></button>
+      <div class="search"><span id="searchIcon"></span><input id="chatSearch" placeholder="Search chats" autocomplete="off" spellcheck="false"></div>
+      <div id="chatList" class="chat-list"></div>
+      <div id="updateBar"></div>
+      <nav id="nav"></nav>
+    </aside>
+    <main id="main"></main>
+  </div>
+  <div id="layer"></div>
+  <script src="util.js"></script>
+  <script src="voice.js"></script>
+  <script src="chat.js"></script>
+  <script src="views.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

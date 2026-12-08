@@ -1,0 +1,201 @@
+// One "turn" of a chat: stream the model, run tool calls (with approval), loop until a final answer.
+const store = require('./store');
+const ollama = require('./ollama');
+const tools = require('./tools');
+const rag = require('./rag');
+
+const MAX_STEPS = 10;
+const estTokens = (s) => Math.ceil((s || '').length / 3.4);
+
+function systemPrompt(chat, settings, reg, canTools, sources) {
+  const parts = [];
+  if (settings.systemPrompt) parts.push(settings.systemPrompt);
+  if (chat.system) parts.push(chat.system);
+  parts.push(`Current date and time: ${new Date().toString()}.`);
+  const last = [...chat.messages].reverse().find((m) => m.role === 'user');
+  const forced = new Set(last?.skills || []);
+  const all = reg.skills || [];
+  const inline = all.filter((s) => forced.has(s.name));
+  if (canTools) {
+    const rest = all.filter((s) => !forced.has(s.name));
+    if (rest.length) {
+      parts.push('You have skills — specialised instructions you can load with the load_skill tool when a task matches one:\n' +
+        rest.slice(0, 60).map((s) => `- ${s.name}: ${s.description}`.slice(0, 240)).join('\n'));
+    }
+  }
+  if (sources?.length) {
+    parts.push('The user attached documents. Excerpts most relevant to their latest message are below. Answer from them directly and cite them like [1]; do not use web or other tools for what the excerpts already answer. If the answer is not in the excerpts, say so instead of guessing.' + '\n\n' +
+      sources.map((s, i) => `[${i + 1}] ${s.name}\n${s.text}`).join('\n\n---\n\n'));
+  }
+  for (const s of inline) parts.push(`# Skill: ${s.name}\n${tools.clip(s.body, 12000)}`);
+  return parts.join('\n\n');
+}
+
+function toWire(chat) {
+  const out = [];
+  for (const m of chat.messages) {
+    if (m.role === 'user') out.push({ role: 'user', content: m.content || '', ...(m.images?.length ? { images: m.images } : {}) });
+    else if (m.role === 'assistant') {
+      const o = { role: 'assistant', content: m.content || '' };
+      if (m.tool_calls?.length) o.tool_calls = m.tool_calls.map((t) => ({ function: { name: t.name, arguments: t.args || {} } }));
+      if (o.content || o.tool_calls) out.push(o);
+    } else if (m.role === 'tool') out.push({ role: 'tool', tool_name: m.name, content: m.content || '' });
+  }
+  return out;
+}
+
+// Drop the oldest messages until the conversation fits the context window.
+function fit(wire, sys, numCtx) {
+  const budget = Math.floor(numCtx * 0.85);
+  let total = estTokens(sys) + wire.reduce((n, m) => n + estTokens(m.content) + (m.images?.length || 0) * 600 + estTokens(JSON.stringify(m.tool_calls || '')), 0);
+  let dropped = 0;
+  while (total > budget && wire.length > 1) {
+    const m = wire.shift();
+    total -= estTokens(m.content) + (m.images?.length || 0) * 600;
+    dropped++;
+    // never start with an orphan tool result
+    while (wire.length > 1 && wire[0].role === 'tool') { total -= estTokens(wire[0].content); wire.shift(); dropped++; }
+  }
+  return dropped;
+}
+
+async function run({ chat, signal, emit, approve, unattended = false, allowActions = false, useTools = true }) {
+  const settings = store.getSettings();
+  const info = await ollama.modelInfo(chat.model);
+  const noop = () => {};
+  let canTools = useTools && (info ? info.tools : true);
+  let useThink = info?.thinking ? (chat.think ?? settings.think) : undefined;
+  let reg = { defs: [], byName: {}, skills: [] };
+  emit({ type: 'start', model: chat.model });
+
+  const buildReg = async () => {
+    reg = await tools.build({ chat, warn: (text) => emit({ type: 'notice', text }) });
+  };
+  let partial = null;
+  let sources = [];
+
+  try {
+    await buildReg();
+    if (chat.library?.length) {
+      const lastUser = [...chat.messages].reverse().find((m) => m.role === 'user');
+      try { sources = await rag.search(chat.library, lastUser?.content || ''); }
+      catch (e) { emit({ type: 'notice', text: 'Document search failed: ' + (e.message || e) }); }
+      if (sources.length) emit({ type: 'sources', sources: sources.map((s) => ({ name: s.name, score: s.score })) });
+    }
+    for (let step = 0; step < MAX_STEPS; step++) {
+      const sys = systemPrompt(chat, settings, reg, canTools, sources);
+      const wire = toWire(chat);
+      const numCtx = Math.min(settings.numCtx || 8192, info?.ctx || 1e9);
+      const dropped = fit(wire, sys, numCtx);
+      if (dropped) emit({ type: 'notice', text: `Conversation is longer than the ${numCtx}-token context window; ${dropped} oldest message(s) were left out of this reply. Raise the context length in Settings if you need more.` });
+      const body = {
+        model: chat.model,
+        messages: [{ role: 'system', content: sys }, ...wire],
+        options: { temperature: settings.temperature, num_ctx: numCtx },
+        keep_alive: settings.keepAlive || '10m',
+      };
+      if (canTools && reg.defs.length) body.tools = reg.defs;
+      if (useThink !== undefined) body.think = useThink;
+
+      partial = { content: '', thinking: '', calls: [], final: null, t0: Date.now(), tFirst: 0 };
+      try {
+        for await (const part of ollama.chat(body, signal)) {
+          const m = part.message || {};
+          if (!partial.tFirst && (m.content || m.thinking || m.tool_calls)) partial.tFirst = Date.now();
+          if (m.thinking) { partial.thinking += m.thinking; emit({ type: 'delta', thinking: m.thinking }); }
+          if (m.content) { partial.content += m.content; emit({ type: 'delta', content: m.content }); }
+          if (m.tool_calls?.length) partial.calls.push(...m.tool_calls);
+          if (part.done) partial.final = part;
+        }
+      } catch (err) {
+        if (signal.aborted) throw err;
+        const msg = String(err.message || err);
+        if (body.tools && /does not support tools|tools? .*not supported/i.test(msg)) {
+          canTools = false; ollama.markNoTools(chat.model); emit({ type: 'notice', text: `${chat.model} doesn't support tools — continuing without connectors.` });
+          step--; continue;
+        }
+        if (body.think !== undefined && /does not support thinking|think.*not supported/i.test(msg)) {
+          useThink = undefined; ollama.markNoThinking(chat.model); step--; continue;
+        }
+        throw err;
+      }
+
+      const f = partial.final || {};
+      const genMs = (f.eval_duration || 0) / 1e6;
+      const asst = {
+        id: store.uid(), role: 'assistant', content: partial.content, thinking: partial.thinking || undefined,
+        model: chat.model, ts: Date.now(),
+        stats: {
+          tokens: f.eval_count || 0, promptTokens: f.prompt_eval_count || 0,
+          tps: genMs > 0 ? +((f.eval_count || 0) / (genMs / 1000)).toFixed(1) : 0,
+          totalMs: Date.now() - partial.t0, loadMs: Math.round((f.load_duration || 0) / 1e6), thinkingMs: partial.thinking && partial.tFirst ? undefined : undefined,
+        },
+      };
+      if (sources.length && asst.content) asst.sources = sources.map((s) => ({ name: s.name, file: s.file, score: s.score, text: s.text.slice(0, 600) }));
+      if (partial.calls.length) asst.tool_calls = partial.calls.map((c) => ({ id: store.uid(), name: c.function?.name || '', args: c.function?.arguments || {} }));
+      chat.messages.push(asst);
+      store.saveChat(chat);
+      emit({ type: 'assistant', message: asst });
+      partial = null;
+      if (!asst.tool_calls) break;
+
+      for (const tc of asst.tool_calls) {
+        const t = reg.byName[tc.name];
+        let result, status = 'done';
+        if (!t) { result = `Error: no tool named "${tc.name}" is available.`; status = 'error'; }
+        else {
+          const needsOk = t.approval === 'ask' || (t.approval === 'smart' && t.risk !== 'read');
+          let decision = 'allow';
+          if (needsOk) {
+            if (unattended) decision = allowActions ? 'allow' : 'deny';
+            else decision = await approve({ callId: tc.id, name: tc.name, connector: t.connectorName, tool: t.tool, args: tc.args, risk: t.risk, key: `${t.connectorId}:${t.tool}` });
+          }
+          if (decision === 'deny') { result = unattended ? 'Denied: this scheduled run is not allowed to take actions.' : 'The user denied this tool call.'; status = 'denied'; }
+          else {
+            emit({ type: 'toolRunning', callId: tc.id });
+            try { result = tools.clip(String(await t.run(tc.args || {}, { signal, chat })), 24000); }
+            catch (e) { if (signal.aborted) throw e; result = 'Error: ' + (e.message || e); status = 'error'; }
+          }
+        }
+        const tm = { id: store.uid(), role: 'tool', callId: tc.id, name: tc.name, content: result, status, ts: Date.now() };
+        chat.messages.push(tm);
+        store.saveChat(chat);
+        emit({ type: 'tool', message: tm });
+      }
+      if (step === MAX_STEPS - 1) emit({ type: 'notice', text: 'Stopped after the maximum number of tool steps.' });
+    }
+    autoTitle(chat);
+    emit({ type: 'done' });
+  } catch (err) {
+    if (partial && (partial.content || partial.thinking)) {
+      chat.messages.push({ id: store.uid(), role: 'assistant', content: partial.content, thinking: partial.thinking || undefined, model: chat.model, ts: Date.now(), stopped: true });
+      store.saveChat(chat);
+    }
+    if (signal.aborted) emit({ type: 'stopped' });
+    else {
+      const msg = friendly(String(err.message || err), chat.model);
+      chat.messages.push({ id: store.uid(), role: 'error', content: msg, ts: Date.now() });
+      store.saveChat(chat);
+      emit({ type: 'error', message: msg });
+    }
+    emit({ type: 'done' });
+  }
+}
+
+function friendly(msg, model) {
+  if (/fetch failed|ECONNREFUSED/i.test(msg)) return `Can't reach Ollama at ${ollama.getHost()}. Is it running? (${msg})`;
+  if (/not found/i.test(msg) && /model/i.test(msg)) return `Model "${model}" isn't installed. ${msg}`;
+  if (/requires more system memory|out of memory|not enough memory/i.test(msg)) return `"${model}" is too large for this PC's free memory. Pick a smaller model. (${msg})`;
+  return msg;
+}
+
+function autoTitle(chat) {
+  if (chat.title && chat.title !== 'New chat') return;
+  const first = chat.messages.find((m) => m.role === 'user');
+  if (!first) return;
+  const t = (first.content || (first.images?.length ? 'Image chat' : '')).replace(/\s+/g, ' ').trim();
+  chat.title = t.length > 52 ? t.slice(0, 50).trimEnd() + '…' : t || 'New chat';
+  store.saveChat(chat);
+}
+
+module.exports = { run };
