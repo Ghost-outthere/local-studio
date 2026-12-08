@@ -59,8 +59,15 @@
     "publish": [
       {
         "provider": "generic",
-        "url": "https://updates.invalid/local-studio/"
+        "url": "https://github.com/Ghost-outthere/local-studio/releases/latest/download/"
       }
     ]
-  }
+  },
+  "updateFeed": "https://github.com/Ghost-outthere/local-studio/releases/latest/download/",
+  "homepage": "https://github.com/Ghost-outthere/local-studio",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Ghost-outthere/local-studio.git"
+  },
+  "author": "Ghost-outthere"
 }
