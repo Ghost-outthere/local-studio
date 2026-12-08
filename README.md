@@ -27,3 +27,26 @@ Build the installer: `npm run dist` â†’ `dist/Local-Studio-Setup-<version>.
 Installed copies pick up the newest non-prerelease release. The Update feed URL in Settings overrides the default (empty = use the default). Installed copies check at startup and every 6 hours, download in the background, and show **Restart to update** in the sidebar; the update also installs when the app is closed. Only the installed app can update (not `npm start`).
 
 Note: the installer is not code-signed, so integrity relies on GitHub and https. Use a code-signing certificate and `publisherName` in the build config for stronger guarantees.
+
+## Code signing
+
+`npm run dist` builds an unsigned installer (fine for development). `npm run dist:signed` signs the installer, the app exe and the uninstaller with a SHA-256 signature plus a trusted timestamp.
+
+Certificate is taken from the environment:
+
+| Variable | Meaning |
+|---|---|
+| `CSC_LINK` | path (or https URL / base64) of a `.pfx`/`.p12` code-signing certificate |
+| `CSC_KEY_PASSWORD` | its password |
+| `LS_PUBLISHER_NAME` | optional: exact certificate subject CN to pin; installed copies then only accept updates signed by that publisher |
+
+With nothing set, `dist:signed` uses a **self-signed test certificate** from `%USERPROFILE%\.local-studio-signing\` (created locally, never in the repo). It proves the pipeline and detects tampering, but Windows does not trust it, so SmartScreen still warns and `Get-AuthenticodeSignature` reports `UnknownError`. Do not publish builds signed this way with `LS_PUBLISHER_NAME` set: updates would fail to verify on other PCs.
+
+To remove the SmartScreen warning, get a certificate from a trusted authority and run, for example:
+
+```powershell
+$env:CSC_LINK = "C:\path\to\cert.pfx"; $env:CSC_KEY_PASSWORD = "…"; $env:LS_PUBLISHER_NAME = "Your Name or Company"
+npm run dist:signed
+```
+
+Options: an OV/EV code-signing certificate from a CA; Azure Trusted Signing; or SignPath Foundation (free for open-source projects, applied for separately). Keep the certificate and password out of the repo (use a local secret store or CI secrets).

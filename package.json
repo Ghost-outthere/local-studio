@@ -9,7 +9,8 @@
     "test": "node test/smoke.js",
     "pack": "npx --yes @electron/packager . LocalStudio --platform=win32 --arch=x64 --out=dist --overwrite",
     "dist": "electron-builder --win nsis --x64",
-    "predist": "node build/make-icon.js"
+    "predist": "node build/make-icon.js",
+    "dist:signed": "node build/make-icon.js && node build/dist-signed.js"
   },
   "license": "MIT",
   "devDependencies": {
@@ -44,8 +45,7 @@
           ]
         }
       ],
-      "icon": "build/icon.ico",
-      "signExecutable": false
+      "icon": "build/icon.ico"
     },
     "nsis": {
       "oneClick": false,
