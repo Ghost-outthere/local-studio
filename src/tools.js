@@ -155,7 +155,7 @@ function allConnectors() {
       tools: b.tools.map((t) => ({ name: t.name, description: t.description, risk: t.risk })),
     });
   }
-  for (const c of store.connectors()) out.push({ ...c, kind: 'custom', icon: '🔌', approval: c.approval || 'smart' });
+  for (const c of store.connectors()) out.push({ ...c, kind: 'custom', icon: c.icon || '🔌', approval: c.approval || 'smart' });
   for (const pl of plugins.list()) {
     if (!pl.enabled) continue;
     for (const c of pl.connectors) {

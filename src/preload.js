@@ -6,7 +6,7 @@ const INVOKE = new Set([
   'models:list', 'models:ps', 'models:unload', 'models:delete', 'models:ping', 'models:pull', 'models:pullCancel',
   'chats:list', 'chats:get', 'chats:create', 'chats:update', 'chats:delete', 'chats:export',
   'chat:send', 'chat:stop', 'chat:regenerate', 'chat:truncate', 'chat:running', 'tool:answer',
-  'connectors:list', 'connectors:save', 'connectors:delete', 'connectors:test',
+  'connectors:list', 'connectors:save', 'connectors:delete', 'connectors:test', 'connectors:check', 'connectors:catalog', 'connectors:addFromCatalog', 'connectors:parse', 'connectors:addMany',
   'skills:list', 'skills:get', 'skills:save', 'skills:create', 'skills:delete', 'skills:toggle', 'skills:scan', 'skills:import',
   'plugins:list', 'plugins:install', 'plugins:remove', 'plugins:toggle',
   'library:list', 'library:create', 'library:rename', 'library:delete', 'library:pick', 'library:addPaths', 'library:removeSource', 'library:reindex', 'library:search', 'library:embedModels',

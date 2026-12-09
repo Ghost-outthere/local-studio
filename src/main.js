@@ -14,6 +14,9 @@ const icon = require('./icon');
 const rag = require('./rag');
 const voice = require('./voice');
 const updater = require('./updater');
+const catalog = require('./catalog');
+const mcpImport = require('./mcp-import');
+const { spawnSync } = require('child_process');
 
 app.setName('Local Studio');
 if (process.env.LS_FAKE_MIC) { app.commandLine.appendSwitch('use-fake-device-for-media-stream'); app.commandLine.appendSwitch('use-fake-ui-for-media-stream'); }
@@ -255,14 +258,7 @@ handle('connectors:save', ({ connector }) => {
   const c = connector;
   const s = store.getSettings();
   if (!c.id || c.kind === 'custom' || (!c.kind && !tools.BUILTIN[c.id] && !String(c.id).startsWith('plugin:'))) {
-    const all = store.connectors();
-    const id = c.id || store.uid();
-    const rec = { id, name: c.name, type: c.type || 'stdio', command: c.command, args: c.args || [], env: c.env || {}, url: c.url, headers: c.headers || {}, enabled: c.enabled !== false, approval: c.approval || 'smart' };
-    const i = all.findIndex((x) => x.id === id);
-    i >= 0 ? (all[i] = rec) : all.push(rec);
-    store.saveConnectors(all);
-    mcp.drop(id);
-    return rec;
+    return saveCustom(c);
   }
   if (tools.BUILTIN[c.id]) {
     const cur = s.builtin[c.id] || {};
@@ -273,13 +269,77 @@ handle('connectors:save', ({ connector }) => {
   return true;
 });
 handle('connectors:delete', ({ id }) => { store.saveConnectors(store.connectors().filter((c) => c.id !== id)); mcp.drop(id); });
-handle('connectors:test', async ({ id }) => {
+// ---- easier connector setup: directory, paste-to-add, prerequisite checks, readable errors ----
+const NEEDS = {
+  node: { label: 'Node.js', cmds: ['npx', 'node', 'npm'], url: 'https://nodejs.org/en/download', winget: 'OpenJS.NodeJS.LTS' },
+  uv: { label: 'uv (Python tool runner)', cmds: ['uvx', 'uv'], url: 'https://docs.astral.sh/uv/getting-started/installation/', winget: 'astral-sh.uv' },
+  docker: { label: 'Docker Desktop', cmds: ['docker'], url: 'https://www.docker.com/products/docker-desktop/' },
+  python: { label: 'Python', cmds: ['python', 'python3', 'py', 'pip', 'pipx'], url: 'https://www.python.org/downloads/' },
+};
+const needOf = (command) => { const b = path.basename(String(command || '')).replace(/\.(exe|cmd|bat)$/i, '').toLowerCase(); return Object.entries(NEEDS).find(([, n]) => n.cmds.includes(b))?.[0] || null; };
+function commandFound(command) {
+  if (!command) return false;
+  if (/[\\/]/.test(command)) return fs.existsSync(command);
+  const r = spawnSync(process.platform === 'win32' ? 'where' : 'which', [command], { windowsHide: true });
+  return r.status === 0;
+}
+function friendlyError(err, c) {
+  const raw = String(err?.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+  const need = c?.type !== 'http' ? needOf(c?.command) : null;
+  if (/not recognized|ENOENT|is not recognized|command not found|exited \(9009\)|exited \(127\)/i.test(raw) && c?.type !== 'http') {
+    const n = need && NEEDS[need];
+    return n ? `${n.label} isn’t installed (or isn’t on PATH) — “${c.command}” wasn’t found. Install ${n.label}, restart Local Studio, then try again.` : `The command “${c?.command}” wasn’t found on this PC. Install it (or give its full path), then try again.`;
+  }
+  if (/401|403|unauthori[sz]ed|forbidden|invalid.*(token|key)|bad credentials/i.test(raw)) return 'The server rejected the credentials — check the API key or token.';
+  if (/E404|404 Not Found|npm error 404|No matching distribution|package .* not found/i.test(raw) && c?.type !== 'http') return 'That package wasn’t found. Check the spelling of the package name.';
+  if (/ENOTFOUND|ECONNREFUSED|fetch failed|getaddrinfo|network/i.test(raw)) return c?.type === 'http' ? 'Couldn’t reach that URL. Check the address and your internet connection.' : 'Couldn’t download or reach the server. Check your internet connection.';
+  if (/Timed out/i.test(raw)) return 'The server didn’t answer in time. The first run can take a minute while packages download — press Test to try again. ' + raw.replace(/^Timed out: \w+\/?\w*\s*—?\s*/, '').slice(0, 160);
+  return raw.slice(0, 300);
+}
+function saveCustom(c) {
+  const all = store.connectors();
+  const id = c.id || store.uid();
+  const i = all.findIndex((x) => x.id === id);
+  const prev = i >= 0 ? all[i] : {};
+  const rec = { id, name: c.name, type: c.type || 'stdio', command: c.command, args: c.args || [], env: c.env || {}, url: c.url, headers: c.headers || {}, enabled: c.enabled !== false, approval: c.approval || 'smart', catalogId: c.catalogId ?? prev.catalogId, icon: c.icon ?? prev.icon, description: c.description ?? prev.description };
+  i >= 0 ? (all[i] = rec) : all.push(rec);
+  store.saveConnectors(all);
+  mcp.drop(id);
+  return rec;
+}
+async function testConnector(id) {
   const c = tools.allConnectors().find((x) => x.id === id);
   if (!c) throw new Error('Unknown connector');
   if (c.kind === 'builtin') return { tools: c.tools.map((t) => t.name) };
   mcp.drop(id);
-  const list = await mcp.tools(c);
-  return { tools: list.map((t) => t.name) };
+  try { return { tools: (await mcp.tools(c)).map((t) => t.name) }; } catch (e) { throw new Error(friendlyError(e, c)); }
+}
+handle('connectors:test', ({ id }) => testConnector(id));
+handle('connectors:check', ({ command }) => { const need = needOf(command); return { found: commandFound(command), need, ...(need ? { label: NEEDS[need].label, url: NEEDS[need].url } : {}) }; });
+handle('connectors:catalog', () => {
+  const have = new Set(store.connectors().map((c) => c.catalogId).filter(Boolean));
+  const avail = Object.fromEntries(Object.entries(NEEDS).map(([k, n]) => [k, n.cmds.some(commandFound)]));
+  return catalog.publicList().map((c) => ({ ...c, added: have.has(c.id), missing: c.needs && !avail[c.needs] ? { label: NEEDS[c.needs].label, url: NEEDS[c.needs].url } : null }));
+});
+handle('connectors:addFromCatalog', async ({ id, values }) => {
+  const item = catalog.get(id);
+  if (!item) throw new Error('Unknown directory entry');
+  for (const f of item.fields) if (!String(values?.[f.key] || '').trim()) throw new Error(`${f.label} is required.`);
+  const cfg = item.build(Object.fromEntries(Object.entries(values || {}).map(([k, v]) => [k, String(v).trim()])));
+  const rec = saveCustom({ ...cfg, name: item.name, catalogId: id, icon: item.icon, description: item.description });
+  try { const r = await testConnector(rec.id); return { id: rec.id, ok: true, tools: r.tools }; } catch (e) { return { id: rec.id, ok: false, error: e.message }; }
+});
+handle('connectors:parse', ({ text }) => {
+  const items = mcpImport.parse(text);
+  return items.map((c) => ({ ...c, check: c.type === 'stdio' ? { found: commandFound(c.command), need: needOf(c.command), label: NEEDS[needOf(c.command)]?.label, url: NEEDS[needOf(c.command)]?.url } : null }));
+});
+handle('connectors:addMany', async ({ items }) => {
+  const out = [];
+  for (const it of items) {
+    const rec = saveCustom({ name: String(it.name || 'Connector').slice(0, 60), type: it.type, command: it.command, args: it.args, env: it.env, url: it.url, headers: it.headers });
+    try { const r = await testConnector(rec.id); out.push({ id: rec.id, name: rec.name, ok: true, tools: r.tools }); } catch (e) { out.push({ id: rec.id, name: rec.name, ok: false, error: e.message }); }
+  }
+  return out;
 });
 
 // skills & plugins

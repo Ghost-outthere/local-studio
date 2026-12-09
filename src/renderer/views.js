@@ -238,18 +238,108 @@ const splitArgs = (s) => [...String(s || '').matchAll(/"([^"]*)"|'([^']*)'|(\S+)
 const joinArgs = (a) => (a || []).map((x) => (/\s/.test(x) ? `"${x}"` : x)).join(' ');
 const approvalLabel = { smart: 'Ask for actions, auto for reading', ask: 'Always ask', auto: 'Never ask' };
 
+const cleanErr = (e) => String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+const openLink = (url) => api('app:openExternal', { url });
+const cmdLine = (c) => c.type === 'http' ? c.url : [c.command, ...(c.args || []).map((a) => (/\s/.test(a) ? `"${a}"` : a))].join(' ');
+
+// Report the outcome of adding connectors (each is tested right away).
+function reportAdded(results) {
+  for (const r of results) {
+    if (r.ok) toast(`${r.name ? r.name + ': ' : ''}connected — ${r.tools.length} tool${r.tools.length === 1 ? '' : 's'} ready`);
+    else toast(`${r.name ? r.name + ': ' : ''}${r.error}`, 'err');
+  }
+}
+
+// Paste anything from a README → preview exactly what will run → add + test.
+async function pasteConnector(text) {
+  let items;
+  try { items = await api('connectors:parse', { text }); } catch (e) { toast(cleanErr(e), 'err'); return false; }
+  const names = items.map((c) => h('input', { value: c.name }));
+  const rows = items.map((c, k) => h('div', { class: 'card', style: { marginBottom: '8px' } },
+    field('Name', names[k]),
+    h('div', { class: 'field-l' }, c.type === 'http' ? 'Remote server — will connect to' : 'Will run this program on your PC'),
+    h('pre', { class: 'cmdbox' }, cmdLine(c)),
+    c.env && Object.keys(c.env).length ? h('div', { class: 'hint' }, 'With settings: ' + Object.keys(c.env).join(', ')) : null,
+    c.headers && Object.keys(c.headers).length ? h('div', { class: 'hint' }, 'With headers: ' + Object.keys(c.headers).join(', ')) : null,
+    c.check && !c.check.found ? h('div', { class: 'notice' }, c.check.label ? `${c.check.label} doesn’t seem to be installed, so this won’t start yet. ` : `“${c.command}” wasn’t found on this PC. `,
+      c.check.url ? h('a', { href: '#', onclick: (e) => { e.preventDefault(); openLink(c.check.url); } }, 'Download it') : null) : null));
+  modal({
+    title: items.length > 1 ? `Add ${items.length} connectors` : 'Add connector', wide: true,
+    body: [...rows, h('div', { class: 'hint' }, 'Connectors run with your user’s permissions. Only add servers from sources you trust. Actions still ask for approval.')],
+    buttons: [{ label: 'Cancel' }, { label: 'Add and test', primary: true, onclick: async () => {
+      const res = await api('connectors:addMany', { items: items.map((c, k) => ({ ...c, name: names[k].value.trim() || c.name })) });
+      reportAdded(res); viewConnectors();
+    } }],
+  });
+  return true;
+}
+
+// Directory entry → ask only for what's needed → add + test.
+function addFromDirectory(item) {
+  const run = async (values) => {
+    const r = await api('connectors:addFromCatalog', { id: item.id, values });
+    if (r.ok) toast(`${item.name} connected — ${r.tools.length} tool${r.tools.length === 1 ? '' : 's'} ready`); else toast(`${item.name}: ${r.error}`, 'err');
+    viewConnectors();
+  };
+  if (!item.fields.length) { toast(`Adding ${item.name}…`); return run({}).catch((e) => toast(cleanErr(e), 'err')); }
+  const values = {};
+  const controls = item.fields.map((f) => {
+    if (f.kind === 'folder') {
+      const lab = h('span', { class: 'muted', style: { fontSize: '13px' } }, 'No folder chosen');
+      const btn = h('button', { class: 'btn', onclick: async () => { const pth = await api('pick:folder', { title: f.label }); if (pth) { values[f.key] = pth; lab.textContent = pth; } } }, icon('folder', 14), 'Choose folder…');
+      return field(f.label, h('div', { class: 'row' }, btn, lab), f.hint);
+    }
+    const inp = h('input', { type: f.kind === 'secret' ? 'password' : 'text', placeholder: f.label, autocomplete: 'off', spellcheck: 'false', oninput: (e) => (values[f.key] = e.target.value) });
+    return field(f.label, h('div', { class: 'row' }, inp, f.link ? h('button', { class: 'btn sm', onclick: () => openLink(f.link) }, 'Get one') : null), f.hint);
+  });
+  modal({
+    title: `Add ${item.name}`, wide: false,
+    body: [h('p', { class: 'muted', style: { margin: '0 0 10px' } }, item.description), ...controls],
+    buttons: [{ label: 'Cancel' }, { label: 'Add and test', primary: true, onclick: async () => {
+      for (const f of item.fields) if (!String(values[f.key] || '').trim()) { toast(`${f.label} is required.`, 'err'); return false; }
+      await run(values);
+    } }],
+  });
+}
+
 async function viewConnectors() {
   S.connectors = await api('connectors:list');
-  const add = h('button', { class: 'btn primary', onclick: () => connectorForm() }, icon('plus', 15), 'Add connector');
-  const el = page('Connectors', 'Connectors give tool-capable models (the wrench badge) the ability to reach beyond the chat: read your files, fetch web pages, or talk to any MCP server. You approve actions as they happen.', add);
+  const adv = h('button', { class: 'btn', onclick: () => connectorForm() }, icon('gear', 15), 'Advanced setup');
+  const el = page('Connectors', 'Connectors give tool-capable models (the wrench badge) the ability to reach beyond the chat: read your files, fetch web pages, or talk to any MCP server. You approve actions as they happen.', adv);
   const box = $('.page-in', el);
+
+  // 1) paste box
+  const paste = h('input', { placeholder: 'Paste a command, web address or config from a README — e.g. npx -y @modelcontextprotocol/server-memory', spellcheck: 'false', style: { flex: 1 } });
+  const go = async () => { if (!paste.value.trim()) return; if (await pasteConnector(paste.value)) paste.value = ''; };
+  paste.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
+  box.append(h('div', { class: 'card addbox' },
+    h('div', { class: 'ti' }, 'Add from anywhere'),
+    h('div', { class: 'ds', style: { marginBottom: '8px' } }, 'Paste what the connector’s page tells you to run — an npx/uvx command, a “claude mcp add” line, a URL, or Claude Desktop’s JSON config.'),
+    h('div', { class: 'row' }, paste, h('button', { class: 'btn primary', onclick: go }, icon('plus', 15), 'Add'))));
+
+  // 2) directory
+  box.append(h('h4', {}, 'Directory'));
+  const grid = h('div', { class: 'gallery' }, h('div', { class: 'muted' }, 'Loading…'));
+  box.append(grid);
+  api('connectors:catalog').then((list) => {
+    clear(grid);
+    for (const it of list) {
+      grid.append(h('div', { class: 'gcard' },
+        h('div', { class: 'gtop' }, h('div', { class: 'em' }, it.icon), h('div', { style: { minWidth: 0 } }, h('div', { class: 'ti' }, it.name), h('div', { class: 'muted', style: { fontSize: '11.5px' } }, it.category))),
+        h('div', { class: 'ds gdesc' }, it.description),
+        it.missing ? h('div', { class: 'hint' }, `Needs ${it.missing.label} — `, h('a', { href: '#', onclick: (e) => { e.preventDefault(); openLink(it.missing.url); } }, 'download')) : null,
+        it.added ? h('span', { class: 'pill ok' }, 'Added') : h('button', { class: 'btn sm primary', onclick: () => addFromDirectory(it) }, icon('plus', 13), 'Add')));
+    }
+  }).catch((e) => { clear(grid); grid.append(h('div', { class: 'muted' }, cleanErr(e))); });
+
+  // 3) what's installed
   const sec = (title, items, emptyText) => {
     box.append(h('h4', {}, title));
     if (!items.length) box.append(h('div', { class: 'empty', style: { padding: '22px' } }, emptyText));
     items.forEach((c) => box.append(connectorCard(c)));
   };
   sec('Built in', S.connectors.filter((c) => c.kind === 'builtin'));
-  sec('Your connectors', S.connectors.filter((c) => c.kind === 'custom'), 'Add any MCP server — a local program (npx, uvx, python…) or a remote URL.');
+  sec('Your connectors', S.connectors.filter((c) => c.kind === 'custom'), 'Nothing added yet. Pick one from the directory above, or paste a command.');
   const pl = S.connectors.filter((c) => c.kind === 'plugin');
   if (pl.length) sec('From plugins', pl);
 }
@@ -269,7 +359,7 @@ function connectorCard(c) {
   const test = h('button', { class: 'btn sm', onclick: async () => {
     test.disabled = true; test.textContent = 'Testing…';
     try { const r = await api('connectors:test', { id: c.id }); toast(`Works — ${r.tools.length} tool(s): ${r.tools.slice(0, 5).join(', ')}${r.tools.length > 5 ? '…' : ''}`); }
-    catch (e) { toast(String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '').slice(0, 220), 'err'); }
+    catch (e) { toast(cleanErr(e).slice(0, 300), 'err'); }
     viewConnectors();
   } }, 'Test');
   const top = h('div', { class: 'top' }, h('div', { class: 'em' }, c.icon || '🔌'),
