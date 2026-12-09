@@ -36,7 +36,21 @@ function createWindow() {
     title: 'Local Studio', icon: appIcon(), show: false, autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
-  win.setMenu(null);
+  // Keep an (auto-hidden) menu: Electron only wires Ctrl+C/V/X/A/Z through menu roles.
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { label: 'Edit', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'pasteAndMatchStyle', visible: false }, { role: 'selectAll' }] },
+    { label: 'View', submenu: [{ role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }] },
+  ]));
+  win.setMenuBarVisibility(false);
+  win.webContents.on('context-menu', (e, p) => {
+    const items = [];
+    if (p.misspelledWord) for (const sug of p.dictionarySuggestions.slice(0, 4)) items.push({ label: sug, click: () => win.webContents.replaceMisspelling(sug) });
+    if (items.length) items.push({ type: 'separator' });
+    if (p.isEditable) items.push({ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' });
+    else if (p.selectionText) items.push({ role: 'copy' }, { role: 'selectAll' });
+    else items.push({ role: 'selectAll' });
+    Menu.buildFromTemplate(items).popup({ window: win });
+  });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   win.once('ready-to-show', () => win.show());
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/i.test(url)) shell.openExternal(url); return { action: 'deny' }; });
