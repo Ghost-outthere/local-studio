@@ -192,6 +192,8 @@ async function stop() {
   const inst = installInfo();
   if (!inst.installed) throw new Error('Colibri isn’t installed.');
   const r = await run(inst.cmd, ['stop']);
+  // `coli stop` can return before the server has gone: wait until it stops answering
+  for (let i = 0; i < 30; i++) { if (!(await status()).running) break; await new Promise((x) => setTimeout(x, 1000)); }
   cache = [];
   return { code: r.code, output: r.out.slice(-300) };
 }
