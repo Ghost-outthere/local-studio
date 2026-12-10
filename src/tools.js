@@ -209,7 +209,8 @@ const BUILTIN = {
           if (!model || !task) throw new Error('Both model and task are required.');
           const all = await chatModelNames();
           const want = String(model).toLowerCase();
-          const pick = all.find((n) => n.toLowerCase() === want) || all.find((n) => n.toLowerCase().startsWith(want)) || all.find((n) => n.toLowerCase().includes(want));
+          const base = (n) => n.toLowerCase().split(':')[0];
+          const pick = all.find((n) => n.toLowerCase() === want) || all.find((n) => n.toLowerCase() === want + ':latest') || all.find((n) => base(n) === want) || all.find((n) => n.toLowerCase().startsWith(want)) || all.find((n) => n.toLowerCase().includes(want));
           if (!pick) throw new Error(`No model matches "${model}". Available: ${all.slice(0, 40).join(', ')}`);
           const st = store.getSettings();
           const body = { model: pick, stream: false, messages: [...(role ? [{ role: 'system', content: String(role) }] : []), { role: 'user', content: String(task) }], options: { temperature: st.temperature }, keep_alive: st.keepAlive || '10m' };
