@@ -31,10 +31,18 @@ function systemPrompt(chat, settings, reg, canTools, sources) {
   return parts.join('\n\n');
 }
 
+// Attached files are shown to the model as fenced blocks after the user's own words.
+function userText(m) {
+  const ok = (m.files || []).filter((f) => f.text);
+  if (!ok.length) return m.content || '';
+  const blocks = ok.map((f) => `--- File: ${f.name}${f.truncated ? ' (truncated)' : ''} ---\n${f.text}\n--- End of ${f.name} ---`).join('\n\n');
+  return (m.content ? m.content + '\n\n' : 'The user attached these files:\n\n') + blocks;
+}
+
 function toWire(chat) {
   const out = [];
   for (const m of chat.messages) {
-    if (m.role === 'user') out.push({ role: 'user', content: m.content || '', ...(m.images?.length ? { images: m.images } : {}) });
+    if (m.role === 'user') out.push({ role: 'user', content: userText(m), ...(m.images?.length ? { images: m.images } : {}) });
     else if (m.role === 'assistant') {
       const o = { role: 'assistant', content: m.content || '' };
       if (m.tool_calls?.length) o.tool_calls = m.tool_calls.map((t) => ({ function: { name: t.name, arguments: t.args || {} } }));

@@ -277,3 +277,7 @@ input.title-edit:focus { border-color: var(--accent); background: var(--bg); }
 .gcard .gtop { display: flex; gap: 10px; align-items: center; }
 .gcard .gdesc { flex: 1; font-size: 12.5px; line-height: 1.45; }
 .cmdbox { margin: 4px 0 8px; padding: 8px 10px; background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; white-space: pre-wrap; word-break: break-all; }
+
+.att.filechip { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 26px 0 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--hover); font-size: 12.5px; max-width: 280px; }
+.att.filechip .fn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.att.filechip button { top: -6px; right: -6px; }

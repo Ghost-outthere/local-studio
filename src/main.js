@@ -217,13 +217,52 @@ handle('chats:export', async ({ id }) => {
   return true;
 });
 
-handle('chat:send', ({ chatId, text, images, model, skills: sk }) => {
+
+// ---- composer attachments: files and folders become text the model can read ----
+const ATT_FILE_CHARS = 60000, ATT_TOTAL_CHARS = 150000, ATT_MAX_FILES = 40;
+const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '__pycache__', '.venv', 'venv', '.next', 'out', 'target']);
+function walkFolder(dir, out = []) {
+  let ents = []; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return out; }
+  ents.sort((a, b) => a.name.localeCompare(b.name));
+  for (const e of ents) {
+    if (out.length >= ATT_MAX_FILES * 3) break;
+    if (e.name.startsWith('.') && e.isDirectory()) continue;
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) { if (!SKIP_DIRS.has(e.name)) walkFolder(p, out); }
+    else { const x = path.extname(e.name).toLowerCase(); if (rag.TEXT_EXT.has(x) || rag.RICH_EXT.has(x)) out.push(p); }
+  }
+  return out;
+}
+handle('files:pick', async ({ kind }) => {
+  const r = await dialog.showOpenDialog(win, kind === 'folder'
+    ? { title: 'Choose a folder to share with the model', properties: ['openDirectory'] }
+    : { title: 'Choose files to share with the model', properties: ['openFile', 'multiSelections'] });
+  if (r.canceled || !r.filePaths.length) return null;
+  let paths = r.filePaths, root = '';
+  if (kind === 'folder') { root = r.filePaths[0]; paths = walkFolder(root); }
+  const files = []; let total = 0, skipped = 0;
+  for (const f of paths) {
+    const name = root ? path.relative(root, f).replace(/\\/g, '/') : path.basename(f);
+    if (files.length >= ATT_MAX_FILES || total >= ATT_TOTAL_CHARS) { skipped++; continue; }
+    try {
+      let text = (await rag.extract(f)).replace(/\r\n/g, '\n');
+      let truncated = false;
+      const room = Math.min(ATT_FILE_CHARS, ATT_TOTAL_CHARS - total);
+      if (text.length > room) { text = text.slice(0, room); truncated = true; }
+      total += text.length;
+      files.push({ name, text, chars: text.length, truncated });
+    } catch (e) { files.push({ name, text: '', chars: 0, error: String(e.message || e) }); }
+  }
+  return { files, skipped, folder: root ? path.basename(root) : '' };
+});
+
+handle('chat:send', ({ chatId, text, images, files, model, skills: sk }) => {
   const chat = store.getChat(chatId);
   if (!chat) throw new Error('Chat not found');
   if (runs.has(chatId)) throw new Error('This chat is already generating.');
   if (model) chat.model = model;
   if (!chat.model) throw new Error('Pick a model first.');
-  chat.messages.push({ id: store.uid(), role: 'user', content: text || '', images: images?.length ? images : undefined, skills: sk?.length ? sk : undefined, ts: Date.now() });
+  chat.messages.push({ id: store.uid(), role: 'user', content: text || '', images: images?.length ? images : undefined, files: files?.length ? files : undefined, skills: sk?.length ? sk : undefined, ts: Date.now() });
   store.saveChat(chat);
   const r = store.getSettings().recentModels.filter((m) => m !== chat.model);
   store.setSettings({ recentModels: [chat.model, ...r].slice(0, 8) });

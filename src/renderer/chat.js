@@ -4,7 +4,7 @@
 const S = {
   models: [], modelsErr: null, chats: [], settings: {}, connectors: [], skills: [], library: [], libProg: {},
   view: 'chat', chatId: null, chat: null,
-  running: new Set(), live: {}, drafts: {}, approvals: [], attach: [], search: '', pulls: {},
+  running: new Set(), live: {}, drafts: {}, approvals: [], attach: [], files: [], search: '', pulls: {},
 };
 let C = {}; // refs to the current chat view's elements
 
@@ -101,7 +101,7 @@ async function openChat(id) {
   S.chatId = id;
   S.chat = await api('chats:get', { id });
   if (!S.chat) { S.chatId = null; return newChat(); }
-  S.attach = [];
+  S.attach = []; S.files = [];
   renderChat();
   renderSidebar();
   renderNav();
@@ -142,13 +142,13 @@ function renderChat() {
   C.stick = true;
   C.scroller.addEventListener('scroll', () => { C.stick = C.scroller.scrollTop + C.scroller.clientHeight >= C.scroller.scrollHeight - 90; });
 
-  C.ta = h('textarea', { rows: 1, placeholder: 'Message your local model…   (Enter to send, Shift+Enter for a new line, / for skills)', spellcheck: true });
+  C.ta = h('textarea', { rows: 1, placeholder: 'Message your local model…   (Enter to send, Shift+Enter for a new line, / for commands, + to add files)', spellcheck: true });
   C.ta.addEventListener('input', () => { autosize(); slashCheck(); });
   C.ta.addEventListener('keydown', onComposerKey);
   C.ta.addEventListener('paste', (e) => { for (const it of e.clipboardData?.items || []) if (it.type.startsWith('image/')) { addImage(it.getAsFile()); e.preventDefault(); } });
   C.ta.value = S.drafts[chat.id] || '';
   C.att = h('div', { class: 'attachments' });
-  C.attachBtn = h('button', { class: 'icon-btn', title: 'Attach image (vision models)', onclick: pickImages }, icon('clip', 18));
+  C.attachBtn = h('button', { class: 'icon-btn', title: 'Add files, folders, photos, commands or plugins', onclick: openAddMenu }, icon('plus', 18));
   C.micBtn = h('button', { class: 'icon-btn', title: 'Dictate with your microphone', onclick: toggleMic }, icon('mic', 18));
   C.micStatus = h('span', { class: 'mic-status' });
   C.thinkBtn = h('button', { class: 'tool-chip', onclick: toggleThink });
@@ -190,8 +190,7 @@ function syncControls() {
   const th = chat.think ?? S.settings.think;
   clear(C.thinkBtn).append(icon('bulb', 14), th ? 'Thinking on' : 'Thinking off');
   C.thinkBtn.classList.toggle('on', !!th);
-  C.attachBtn.style.opacity = m && !m.vision ? '.4' : '';
-  C.info.textContent = m && m.cloud ? '' : m ? `${m.display} · ${m.sizeLabel || fmtSize(m.sizeGB)}` : '';
+    C.info.textContent = m && m.cloud ? '' : m ? `${m.display} · ${m.sizeLabel || fmtSize(m.sizeGB)}` : '';
   clear(C.modelBtn).append(...modelButton(chat.model, () => {}).childNodes);
 }
 
@@ -305,6 +304,49 @@ async function stopMic() {
   }
 }
 
+// ---------- add menu (+) ----------
+function openAddMenu() {
+  const item = (ic, label, sub, fn, extra) => h('button', { class: 'pick', onclick: () => { closePopover(); fn(); } },
+    h('div', { style: { width: '22px', display: 'flex', justifyContent: 'center', color: 'var(--muted)' } }, icon(ic, 17)),
+    h('div', { class: 'main' }, h('div', { class: 'nm' }, label), sub ? h('div', { class: 'sub' }, sub) : null), extra || null);
+  const m = modelByName(S.chat.model);
+  const list = h('div', { class: 'picker-list', style: { width: '300px' } },
+    item('file', 'Add files', 'Text, code, PDF, Word…', () => pickFiles('files')),
+    item('folder', 'Add folder', 'Reads the text files inside', () => pickFiles('folder')),
+    item('image', 'Add photos', m && !m.vision ? `${m.display} can’t see images` : 'Images for vision models', pickImages),
+    h('div', { style: { height: '1px', background: 'var(--border)', margin: '4px 0' } }),
+    item('slash', 'Slash commands', 'Skills you can run with /name', () => { C.ta.value = '/'; autosize(); C.ta.focus(); slashCheck(); }),
+    item('plug', 'Plugins', 'Turn plugins on or off', () => openPluginsMenu()));
+  popover(C.attachBtn, list, { up: true });
+}
+async function openPluginsMenu() {
+  let plugins = [];
+  try { plugins = await api('plugins:list'); } catch {}
+  const list = h('div', { class: 'picker-list', style: { width: '340px' } });
+  if (!plugins.length) list.append(h('div', { class: 'muted', style: { padding: '12px', fontSize: '13px' } }, 'No plugins installed yet.'));
+  for (const p of plugins) {
+    const cb = h('input', { type: 'checkbox', checked: !!p.enabled, onclick: async (e) => { e.stopPropagation(); await api('plugins:toggle', { id: p.id, enabled: cb.checked }); S.skills = []; toast(`${p.name} ${cb.checked ? 'on' : 'off'}`); } });
+    list.append(h('label', { class: 'pick', style: { cursor: 'pointer' } }, cb,
+      h('div', { class: 'main' }, h('div', { class: 'nm' }, p.name), h('div', { class: 'sub' }, `${(p.skills || []).length} skill(s)${p.description ? ' · ' + p.description.slice(0, 60) : ''}`))));
+  }
+  list.append(h('button', { class: 'pick', onclick: () => { closePopover(); go('plugins'); } }, h('div', { class: 'main' }, h('div', { class: 'nm' }, 'Manage plugins…'))));
+  popover(C.attachBtn, list, { up: true });
+}
+
+// ---------- files & folders ----------
+async function pickFiles(kind) {
+  let r;
+  try { r = await api('files:pick', { kind }); }
+  catch (e) { return toast(String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 'err'); }
+  if (!r) return;
+  const good = r.files.filter((f) => f.text), bad = r.files.filter((f) => f.error);
+  S.files.push(...good.map(({ name, text, chars, truncated }) => ({ name, text, chars, truncated })));
+  if (kind === 'folder' && r.files.length === 0) toast('No readable text files in that folder.', 'err');
+  else if (bad.length) toast(`Couldn’t read ${bad.length} file(s): ${bad.slice(0, 2).map((f) => f.name + ' (' + f.error + ')').join(', ')}`, 'err');
+  if (r.skipped) toast(`Added the first ${good.length} files; ${r.skipped} more were left out to keep the message a sensible size.`);
+  renderAttachments();
+}
+
 // ---------- images ----------
 function pickImages() {
   const i = h('input', { type: 'file', accept: 'image/*', multiple: true });
@@ -324,7 +366,10 @@ function renderAttachments() {
   if (!C.att) return;
   clear(C.att);
   S.attach.forEach((a, i) => C.att.append(h('div', { class: 'att' }, h('img', { src: a.url }), h('button', { onclick: () => { S.attach.splice(i, 1); renderAttachments(); }, title: 'Remove' }, '×'))));
-  C.att.style.display = S.attach.length ? 'flex' : 'none';
+  S.files.forEach((f, i) => C.att.append(h('div', { class: 'att filechip', title: f.name + (f.truncated ? ' (truncated to fit)' : '') }, icon('file', 14),
+    h('span', { class: 'fn' }, f.name), h('span', { class: 'faint' }, f.truncated ? 'truncated' : Math.max(1, Math.round(f.chars / 1000)) + 'k chars'),
+    h('button', { onclick: () => { S.files.splice(i, 1); renderAttachments(); }, title: 'Remove' }, '×'))));
+  C.att.style.display = S.attach.length || S.files.length ? 'flex' : 'none';
 }
 
 // ---------- slash skills ----------
@@ -365,7 +410,7 @@ const stopChat = () => api('chat:stop', { chatId: S.chat.id });
 async function sendMessage() {
   const chat = S.chat;
   let text = C.ta.value.trim();
-  if (!text && !S.attach.length) return;
+  if (!text && !S.attach.length && !S.files.length) return;
   if (!chat.model) { toast('Choose a model first.', 'err'); return openModelPicker(C.modelBtn, { current: '', onPick: setModel }); }
   if (!modelByName(chat.model) && S.models.length) { toast(chat.model.startsWith('colibri::') ? `Colibri isn't running (or doesn't serve "${chat.model.slice(9)}"). Start it from the Models screen, or choose another model.` : `"${chat.model}" isn't installed. Choose another model.`, 'err'); return openModelPicker(C.modelBtn, { current: '', onPick: setModel }); }
   // leading /skill-name tokens force-load that skill
@@ -379,14 +424,15 @@ async function sendMessage() {
   }
   const images = S.attach.map((a) => a.b64);
   const shown = S.attach.map((a) => a.url);
-  C.ta.value = ''; S.drafts[chat.id] = ''; S.attach = [];
+  const files = S.files;
+  C.ta.value = ''; S.drafts[chat.id] = ''; S.attach = []; S.files = [];
   autosize(); renderAttachments(); closePopover();
-  chat.messages.push({ id: 'tmp' + Date.now(), role: 'user', content: text, images: images.length ? images : undefined, _shown: shown, skills: skills.length ? skills : undefined, ts: Date.now() });
+  chat.messages.push({ id: 'tmp' + Date.now(), role: 'user', content: text, images: images.length ? images : undefined, files: files.length ? files : undefined, _shown: shown, skills: skills.length ? skills : undefined, ts: Date.now() });
   S.running.add(chat.id);
   S.live[chat.id] = { content: '', thinking: '', t0: Date.now(), notices: [] };
   C.stick = true;
   renderThread(); syncControls(); renderSidebar();
-  try { await api('chat:send', { chatId: chat.id, text, images, model: chat.model, skills }); }
+  try { await api('chat:send', { chatId: chat.id, text, images, files, model: chat.model, skills }); }
   catch (e) {
     toast(String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 'err');
     S.running.delete(chat.id); delete S.live[chat.id];
@@ -422,6 +468,7 @@ function renderMsg(m, i, results, isLastAsst) {
     const shown = m._shown || (m.images || []).map((b) => 'data:image/png;base64,' + b);
     const el = h('div', { class: 'msg user' },
       shown.length ? h('div', { class: 'imgs' }, shown.map((u) => h('img', { src: u }))) : null,
+      m.files?.length ? h('div', { class: 'chips', style: { justifyContent: 'flex-end', marginBottom: '4px' } }, m.files.map((f) => h('span', { class: 'pill', title: f.name }, icon('file', 11), f.name))) : null,
       m.skills?.length ? h('div', { class: 'chips', style: { justifyContent: 'flex-end', marginBottom: '4px' } }, m.skills.map((s) => h('span', { class: 'pill acc' }, icon('sparkles', 11), s))) : null,
       m.content ? h('div', { class: 'bubble' }, m.content) : null,
       h('div', { class: 'acts' },
@@ -538,7 +585,7 @@ async function editFrom(i) {
   if (i < S.chat.messages.length - 1 && !(await confirmBox('Edit this message?', 'Everything after it will be removed so you can resend an edited version.', 'Edit', false))) return;
   await api('chat:truncate', { chatId: S.chat.id, index: i });
   S.chat = await api('chats:get', { id: S.chat.id });
-  S.attach = [];
+  S.attach = []; S.files = [];
   renderThread(true);
   C.ta.value = m.content || ''; autosize(); C.ta.focus();
 }

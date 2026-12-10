@@ -233,4 +233,4 @@ async function search(ids, query, k) {
   return hits.filter((h) => h.score >= 0.35 && h.score >= top * 0.6).slice(0, k);
 }
 
-module.exports = { list, get, create, remove, rename, addSources, removeSource, reindex, search, setNotifier, pickEmbedModel, chunkText, TEXT_EXT };
+module.exports = { list, get, create, remove, rename, addSources, removeSource, reindex, search, setNotifier, pickEmbedModel, chunkText, TEXT_EXT, extract, RICH_EXT };
