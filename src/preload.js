@@ -8,12 +8,12 @@ const INVOKE = new Set([
   'chat:send', 'chat:stop', 'chat:regenerate', 'chat:truncate', 'chat:running', 'tool:answer',
   'connectors:list', 'connectors:save', 'connectors:delete', 'connectors:test', 'connectors:check', 'connectors:catalog', 'connectors:addFromCatalog', 'connectors:parse', 'connectors:addMany',
   'skills:list', 'skills:get', 'skills:save', 'skills:create', 'skills:delete', 'skills:toggle', 'skills:scan', 'skills:import',
-  'memory:list', 'memory:add', 'memory:update', 'memory:remove', 'prompts:list', 'prompts:save', 'prompts:remove', 'chats:searchText', 'chats:branch', 'chat:star', 'code:save', 'files:pick', 'files:read', 'plugins:list', 'plugins:install', 'plugins:remove', 'plugins:toggle',
+  'memory:list', 'memory:add', 'memory:update', 'memory:remove', 'prompts:list', 'prompts:save', 'prompts:remove', 'chats:searchText', 'chats:branch', 'chat:star', 'code:save', 'compare:run', 'compare:stop', 'chats:fromCompare', 'files:pick', 'files:read', 'plugins:list', 'plugins:install', 'plugins:remove', 'plugins:toggle',
   'library:list', 'library:create', 'library:rename', 'library:delete', 'library:pick', 'library:addPaths', 'library:removeSource', 'library:reindex', 'library:search', 'library:embedModels',
   'voice:transcribe', 'colibri:status', 'colibri:start', 'colibri:stop', 'update:state', 'update:check', 'update:install',
   'schedules:list', 'schedules:save', 'schedules:delete', 'schedules:toggle', 'schedules:run',
 ]);
-const EVENTS = new Set(['chat:event', 'chats:changed', 'tool:request', 'models:pull', 'schedules:changed', 'library:progress', 'update:state', 'navigate']);
+const EVENTS = new Set(['compare:event', 'chat:event', 'chats:changed', 'tool:request', 'models:pull', 'schedules:changed', 'library:progress', 'update:state', 'navigate']);
 
 contextBridge.exposeInMainWorld('ls', {
   pathForFile: (f) => { try { return webUtils.getPathForFile(f); } catch { return ''; } },

@@ -71,6 +71,7 @@ function renderSidebar() {
 }
 
 const NAV = [
+  ['compare', 'branch', 'Compare', () => ''],
   ['notes', 'bulb', 'Memory', () => ''],
   ['schedules', 'clock', 'Schedules', () => S.activeSchedules || ''],
   ['library', 'book', 'Library', () => S.library.length || ''],
@@ -89,7 +90,7 @@ function renderNav() {
   }
 }
 
-const VIEWS = { notes: () => viewNotes(), schedules: () => viewSchedules(), library: () => viewLibrary(), connectors: () => viewConnectors(), skills: () => viewSkills(), plugins: () => viewPlugins(), models: () => viewModels(), settings: () => viewSettings() };
+const VIEWS = { compare: () => viewCompare(), notes: () => viewNotes(), schedules: () => viewSchedules(), library: () => viewLibrary(), connectors: () => viewConnectors(), skills: () => viewSkills(), plugins: () => viewPlugins(), models: () => viewModels(), settings: () => viewSettings() };
 async function openFromSearch(id, q) {
   await openChat(id);
   setTimeout(() => { try { window.getSelection().removeAllRanges(); window.find(q, false, false, true); } catch {} }, 250);
@@ -126,6 +127,7 @@ async function go(view) {
   (await api('chat:running')).forEach((id) => S.running.add(id));
 
   window.ls.on('chat:event', onChatEvent);
+  window.ls.on('compare:event', onCompareEvent);
   window.ls.on('tool:request', onToolRequest);
   window.ls.on('models:pull', onPullEvent);
   window.ls.on('library:progress', (e) => onLibraryProgress(e));

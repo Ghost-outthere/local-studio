@@ -146,6 +146,41 @@ handle('prompts:list', () => notes.prompts.list());
 handle('prompts:save', (p) => notes.prompts.save(p));
 handle('prompts:remove', ({ id }) => notes.prompts.remove(id));
 handle('chats:searchText', ({ q }) => notes.search(q));
+// ---- side-by-side comparison: one prompt, several models, no tools ----
+const compareRuns = new Map();
+handle('compare:run', ({ runId, prompt, models }) => {
+  const ac = new AbortController();
+  compareRuns.set(runId, ac);
+  const settings = store.getSettings();
+  let left = models.length;
+  models.forEach(async (model, i) => {
+    const t0 = Date.now(); let tFirst = 0, final = null, content = '';
+    try {
+      if (backends.owns(model)) await backends.ensureRunning((text) => send('compare:event', { runId, i, type: 'notice', text }));
+      const info = await ollama.modelInfo(model);
+      const body = { model, messages: [...(settings.systemPrompt ? [{ role: 'system', content: settings.systemPrompt }] : []), { role: 'user', content: prompt }], options: { temperature: settings.temperature, num_ctx: backends.owns(model) ? undefined : Math.min(settings.numCtx || 8192, info?.ctx || 1e9) }, keep_alive: settings.keepAlive || '10m' };
+      for await (const part of ollama.chat(body, ac.signal)) {
+        const m = part.message || {};
+        if (!tFirst && (m.content || m.thinking)) tFirst = Date.now();
+        if (m.thinking) send('compare:event', { runId, i, type: 'thinking', text: m.thinking });
+        if (m.content) { content += m.content; send('compare:event', { runId, i, type: 'delta', text: m.content }); }
+        if (part.done) final = part;
+      }
+      const genMs = (final?.eval_duration || 0) / 1e6;
+      send('compare:event', { runId, i, type: 'done', content, stats: { tokens: final?.eval_count || 0, tps: genMs > 0 ? +((final.eval_count || 0) / (genMs / 1000)).toFixed(1) : 0, firstMs: tFirst ? tFirst - t0 : 0, totalMs: Date.now() - t0 } });
+    } catch (e) {
+      send('compare:event', { runId, i, type: ac.signal.aborted ? 'stopped' : 'error', text: String(e.message || e) });
+    } finally { if (--left === 0) compareRuns.delete(runId); }
+  });
+  return true;
+});
+handle('compare:stop', ({ runId }) => compareRuns.get(runId)?.abort());
+handle('chats:fromCompare', ({ model, prompt, answer }) => {
+  const now = Date.now();
+  const c = store.createChat({ model, title: prompt.replace(/\s+/g, ' ').slice(0, 50) || 'Comparison', messages: [{ id: store.uid(), role: 'user', content: prompt, ts: now }, { id: store.uid(), role: 'assistant', content: answer, model, ts: now }] });
+  send('chats:changed');
+  return c;
+});
 handle('colibri:status', () => backends.status());
 handle('colibri:start', () => backends.start());
 handle('colibri:stop', () => backends.stop());

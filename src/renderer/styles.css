@@ -291,3 +291,5 @@ input.title-edit:focus { border-color: var(--accent); background: var(--bg); }
 .msg.starred .bubble, .msg.starred .prose { box-shadow: -3px 0 0 #e7b416; }
 .msg.flash { animation: flashmsg 1.4s; }
 @keyframes flashmsg { 0%,60% { background: color-mix(in srgb, #e7b416 22%, transparent); } 100% { background: transparent; } }
+
+.cmpcol { min-width: 0; } .cmpcol .prose { max-height: 56vh; overflow: auto; }

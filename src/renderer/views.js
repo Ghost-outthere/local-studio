@@ -61,6 +61,70 @@ async function viewNotes() {
   drawP();
 }
 
+// =============== COMPARE ===============
+const uid = () => Math.random().toString(36).slice(2) + Date.now().toString(36);
+const Compare = { runId: '', cols: [], prompt: '', running: false };
+function onCompareEvent(e) {
+  if (e.runId !== Compare.runId) return;
+  const c = Compare.cols[e.i];
+  if (!c) return;
+  if (e.type === 'delta') { c.text += e.text; if (!c.first) c.first = Date.now(); }
+  else if (e.type === 'thinking') c.think += e.text;
+  else if (e.type === 'notice') c.note = e.text;
+  else if (e.type === 'done') { c.state = 'done'; c.stats = e.stats; if (!c.text) c.text = e.content || ''; }
+  else if (e.type === 'error') { c.state = 'error'; c.err = e.text; }
+  else if (e.type === 'stopped') { c.state = 'stopped'; }
+  Compare.running = Compare.cols.some((x) => x.state === 'run');
+  if (S.view === 'compare') drawCompare();
+}
+function drawCompare() {
+  const wrap = $('#cmpCols'); if (!wrap) return;
+  clear(wrap);
+  wrap.style.gridTemplateColumns = `repeat(${Compare.cols.length}, minmax(0, 1fr))`;
+  Compare.cols.forEach((c, i) => {
+    const btn = modelButton(c.model, () => openModelPicker(btn, { current: c.model, onPick: (m) => { c.model = m.name; drawCompare(); } }));
+    const st = c.stats ? `${c.stats.tps ? c.stats.tps + ' tok/s · ' : ''}${c.stats.tokens} tokens · first token ${(c.stats.firstMs / 1000).toFixed(1)}s · total ${(c.stats.totalMs / 1000).toFixed(1)}s` : c.state === 'run' ? 'Generating…' : '';
+    wrap.append(h('div', { class: 'card cmpcol' },
+      h('div', { class: 'row', style: { marginBottom: '8px' } }, btn, h('div', { class: 'spacer' }),
+        Compare.cols.length > 2 ? h('button', { class: 'icon-btn', title: 'Remove this column', disabled: Compare.running, onclick: () => { Compare.cols.splice(i, 1); drawCompare(); } }, icon('x', 14)) : null),
+      c.note && c.state === 'run' && !c.text ? h('div', { class: 'faint', style: { marginBottom: '6px' } }, c.note) : null,
+      c.think ? h('details', { class: 'think' }, h('summary', {}, icon('bulb', 14), 'Reasoning'), h('div', { class: 'tb' }, c.think)) : null,
+      c.state === 'error' ? h('div', { class: 'errbox' }, c.err) : h('div', { class: 'prose', html: c.text ? md(c.text) : (c.state === 'idle' ? '<span class="faint">The answer will appear here.</span>' : '') }),
+      h('div', { class: 'row', style: { marginTop: '8px' } }, h('span', { class: 'faint', style: { fontSize: '12px', flex: 1 } }, st),
+        c.state === 'done' && c.text ? h('button', { class: 'btn sm', onclick: async () => { const ch = await api('chats:fromCompare', { model: c.model, prompt: Compare.prompt, answer: c.text }); await refreshChats(); openChat(ch.id); } }, 'Continue in a chat') : null)));
+  });
+  const run = $('#cmpRun');
+  if (run) { clear(run).append(Compare.running ? 'Stop' : 'Compare'); run.classList.toggle('danger', Compare.running); }
+}
+async function viewCompare() {
+  const chat = chatModels();
+  if (!Compare.cols.length) {
+    const rec = (S.settings.recentModels || []).filter((n) => modelByName(n));
+    const picks = [...new Set([...rec, ...chat.map((m) => m.name)])].slice(0, 2);
+    Compare.cols = picks.map((model) => ({ model, text: '', think: '', state: 'idle' }));
+    while (Compare.cols.length < 2) Compare.cols.push({ model: '', text: '', think: '', state: 'idle' });
+  }
+  const ta = h('textarea', { rows: 3, placeholder: 'Ask the same question to each model…  (Ctrl+Enter to run)', style: { width: '100%' } });
+  ta.value = Compare.prompt;
+  const start = async () => {
+    if (Compare.running) { api('compare:stop', { runId: Compare.runId }); return; }
+    const prompt = ta.value.trim();
+    if (!prompt) return toast('Type a prompt first.', 'err');
+    if (Compare.cols.some((c) => !c.model)) return toast('Choose a model for every column.', 'err');
+    Compare.prompt = prompt; Compare.runId = uid(); Compare.running = true;
+    Compare.cols.forEach((c) => Object.assign(c, { text: '', think: '', state: 'run', stats: null, err: '', note: '', first: 0 }));
+    drawCompare();
+    try { await api('compare:run', { runId: Compare.runId, prompt, models: Compare.cols.map((c) => c.model) }); } catch (e) { toast(cleanErr(e), 'err'); Compare.running = false; drawCompare(); }
+  };
+  ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); start(); } });
+  const el = page('Compare models', 'Send one prompt to several models and read the answers side by side — handy for picking the right model.',
+    h('button', { class: 'btn', onclick: () => { if (Compare.cols.length < 3) { Compare.cols.push({ model: '', text: '', think: '', state: 'idle' }); drawCompare(); } else toast('Three columns is the maximum.'); } }, icon('plus', 14), 'Add column'));
+  $('.page-in', el).append(ta, h('div', { class: 'row', style: { margin: '8px 0 14px' } }, h('button', { id: 'cmpRun', class: 'btn primary', onclick: start }, 'Compare'),
+    h('span', { class: 'faint', style: { fontSize: '12px' } }, 'No tools or memory are used here, so the comparison is fair. Colibri models take about a minute to load and answer one at a time.')),
+    h('div', { id: 'cmpCols', style: { display: 'grid', gap: '12px', alignItems: 'start' } }));
+  drawCompare();
+}
+
 // =============== SCHEDULES ===============
 async function viewSchedules() {
   const list = await api('schedules:list');
