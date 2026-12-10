@@ -14,6 +14,18 @@ Desktop chat app for every model in your local Ollama install.
 Run: double-click `Local Studio.vbs`, or `npm start`. Test: see `test/e2e.js`
 (`LS_TEST=test/e2e.js LS_DATA=<tmp> electron .`). Data lives in `%APPDATA%\LocalStudio`.
 
+## Everyday features
+
+- **+ menu** in the chat box: files, folders, photos, saved prompts, slash commands, plugins. You can also drag files, folders and photos onto the window.
+- **Context meter** next to the model name; when a chat outgrows the model's context, older messages are summarised instead of dropped.
+- **Memory & prompts** (left bar): facts every chat should know, and prompts you reuse. Click the bulb under a message to remember it.
+- **Search**: the sidebar search looks inside messages; **Ctrl+F** finds text in the open chat; **Ctrl+K** opens a command palette for chats, models, prompts and screens.
+- **Star** messages and jump between them, or **branch** a chat from any message. Code blocks have Copy and Save.
+- **Compare**: send one prompt to up to three models and read the answers side by side, with speed numbers.
+- **Usage**: replies, tokens and average speed per model, from your own chats.
+- **Backup / restore** in Settings, and a **starter skills** browser on the Skills screen.
+- Colibri models start automatically when you pick one while Colibri is stopped.
+
 ## Colibri (very large models)
 
 [Colibri](https://github.com/JustVugg/colibri) runs very large open models from disk through its own engine. Local Studio talks to its OpenAI-compatible server (default `http://127.0.0.1:8000`), so Colibri's models appear in the model menu next to your Ollama ones, with streaming, reasoning, tool calling (connectors/skills) and image input where the loaded model supports them.
