@@ -530,6 +530,7 @@ function connectorCard(c) {
       card.append(row);
     }
     if (c.id === 'shell') card.append(h('div', { class: 'notice', style: { margin: '10px 0 0 48px' } }, 'Shell lets a model run commands on this PC. Every command asks first — read each one before allowing it.'));
+    if (c.id === 'agents') card.append(h('div', { class: 'hint', style: { margin: '8px 0 0 48px' } }, 'Try: “Ask the qwen model to review this code, then summarise its answer” or “Set up a daily 8:30 schedule that summarises AI news.” Helpers have no tools, and creating a schedule or skill asks first. Small models can be unreliable at delegating, so a larger tool-capable model works best.'));
     if (c.id === 'web') card.append(h('div', { class: 'hint', style: { margin: '8px 0 0 48px' } }, 'Fetched pages are untrusted text. A page could try to instruct the model, so keep approvals on when combining Web with Files or Shell.'));
   }
   return card;

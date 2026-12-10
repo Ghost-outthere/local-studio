@@ -35,6 +35,7 @@ const DEFAULTS = {
     files: { enabled: false, approval: 'smart', roots: [] },
     shell: { enabled: false, approval: 'ask' },
     image: { enabled: false, approval: 'smart' },
+    agents: { enabled: false, approval: 'smart' },
   },
 };
 

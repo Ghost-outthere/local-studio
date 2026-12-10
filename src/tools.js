@@ -41,6 +41,12 @@ function safePath(p, chat) {
   return abs;
 }
 
+async function chatModelNames() {
+  const a = await require('./ollama').listModels().catch(() => []);
+  const b = await require('./backends').listModels().catch(() => []);
+  return [...a, ...b].filter((m) => m.chat !== false && !m.embedding).map((m) => m.name);
+}
+
 const BUILTIN = {
   time: {
     name: 'Time', icon: '🕒', description: 'Lets the model read the current date and time.',
@@ -179,6 +185,62 @@ const BUILTIN = {
           if (n > 1) throw new Error(`old_text appears ${n} times; add more surrounding lines so it matches once.`);
           fs.writeFileSync(abs, cur.replace(old_text, () => String(new_text ?? '')));
           return `Edited ${abs}`;
+        },
+      },
+    ],
+  },
+  agents: {
+    name: 'Agents', icon: '🤖', description: 'Lets the model hand a task to another local model, and set up schedules or skills for you. Creating anything asks first.',
+    tools: [
+      {
+        name: 'list_models', risk: 'read', description: 'List the local models that can be given a task with delegate_task.',
+        parameters: { type: 'object', properties: {} },
+        run: async () => {
+          const names = await chatModelNames();
+          return names.length ? names.join('\n') : 'No models found.';
+        },
+      },
+      {
+        name: 'delegate_task', risk: 'act',
+        description: 'Give a self-contained task to another local model (a helper agent) and get its answer back. Write the task with all the context it needs, because it cannot see this conversation. The helper has no tools. Use list_models to see the model names; pick a different one when a specialist fits (coding, writing, vision).',
+        parameters: { type: 'object', properties: { model: { type: 'string', description: 'Model name, e.g. qwen2.5-coder:7b' }, task: { type: 'string', description: 'The full task, with all needed context' }, role: { type: 'string', description: 'Optional role for the helper, e.g. "You are a careful code reviewer."' } }, required: ['model', 'task'] },
+        run: async ({ model, task, role }, { signal }) => {
+          const ollama = require('./ollama'), backends = require('./backends');
+          if (!model || !task) throw new Error('Both model and task are required.');
+          const all = await chatModelNames();
+          const want = String(model).toLowerCase();
+          const pick = all.find((n) => n.toLowerCase() === want) || all.find((n) => n.toLowerCase().startsWith(want)) || all.find((n) => n.toLowerCase().includes(want));
+          if (!pick) throw new Error(`No model matches "${model}". Available: ${all.slice(0, 40).join(', ')}`);
+          const st = store.getSettings();
+          const body = { model: pick, stream: false, messages: [...(role ? [{ role: 'system', content: String(role) }] : []), { role: 'user', content: String(task) }], options: { temperature: st.temperature }, keep_alive: st.keepAlive || '10m' };
+          if (!backends.owns(pick)) body.think = false;
+          let text = '';
+          for await (const part of ollama.chat(body, signal)) if (part.message?.content) text += part.message.content;
+          return `Answer from ${pick}:\n\n${text.trim() || '(the helper returned nothing)'}`;
+        },
+      },
+      {
+        name: 'create_schedule', risk: 'act',
+        description: 'Create a schedule that runs a prompt automatically and saves each run as its own chat. The scheduled run has no tools and cannot take actions. Use kind "daily" with time "HH:MM", "weekly" with time and days (0=Sunday), "interval" with every_minutes, or "once" with at (ISO date-time).',
+        parameters: { type: 'object', properties: { name: { type: 'string' }, prompt: { type: 'string', description: 'What the model should do each run' }, model: { type: 'string', description: 'Model name (optional, defaults to this chat\'s model)' }, kind: { type: 'string', enum: ['daily', 'weekly', 'interval', 'once'] }, time: { type: 'string', description: 'HH:MM, 24-hour' }, days: { type: 'array', items: { type: 'number' }, description: 'Weekdays 0-6 for weekly' }, every_minutes: { type: 'number' }, at: { type: 'string', description: 'ISO date-time for once' } }, required: ['name', 'prompt', 'kind'] },
+        run: async (a, { chat }) => {
+          const kind = a.kind;
+          if (!['daily', 'weekly', 'interval', 'once'].includes(kind)) throw new Error('kind must be daily, weekly, interval or once.');
+          if (!a.name || !a.prompt) throw new Error('name and prompt are required.');
+          const rec = { name: String(a.name).slice(0, 80), prompt: String(a.prompt), model: a.model || chat?.model || store.getSettings().defaultModel, kind, useTools: false, allowActions: false, catchUp: true, enabled: true, time: /^\d{1,2}:\d{2}$/.test(a.time || '') ? a.time : '09:00', days: kind === 'weekly' ? ((a.days || []).filter((d) => d >= 0 && d <= 6).length ? a.days.filter((d) => d >= 0 && d <= 6) : [1, 2, 3, 4, 5]) : [1, 2, 3, 4, 5], everyMin: Math.max(1, Math.round(+a.every_minutes || 60)) };
+          if (kind === 'once') { const d = new Date(a.at); if (isNaN(d)) throw new Error('For kind "once", give at as an ISO date-time.'); rec.at = d.toISOString(); }
+          const r = require('./scheduler').save(rec);
+          return `Schedule "${r.name}" created: ${require('./scheduler').list().find((x) => x.id === r.id)?.describe || kind}. Next run: ${r.nextRun || 'none'}. The user can edit or delete it on the Schedules screen.`;
+        },
+      },
+      {
+        name: 'create_skill', risk: 'act',
+        description: 'Save a reusable skill (a named set of instructions) that can be loaded later or called with /name. Write clear, step-by-step instructions.',
+        parameters: { type: 'object', properties: { name: { type: 'string' }, description: { type: 'string', description: 'One line: when to use it' }, instructions: { type: 'string', description: 'The full instructions' } }, required: ['name', 'description', 'instructions'] },
+        run: async ({ name, description, instructions }) => {
+          if (!name || !instructions) throw new Error('name and instructions are required.');
+          const id = skills.create(String(name).slice(0, 60), String(description || '').replace(/\s+/g, ' ').slice(0, 200), String(instructions));
+          return `Skill "${name}" saved (id ${id}). The user can edit or delete it on the Skills screen.`;
         },
       },
     ],
