@@ -88,6 +88,18 @@ const BUILTIN = {
       },
     ],
   },
+  image: {
+    name: 'Images (ComfyUI)', icon: '🎨', description: 'Lets the model make pictures with your local ComfyUI. Heavy on the GPU, so it asks first.',
+    tools: [{
+      name: 'generate_image', risk: 'act',
+      description: 'Generate an image from a detailed text description using the local ComfyUI. The image is shown to the user automatically; do not try to display it yourself. Write a vivid prompt: subject, style, lighting, composition.',
+      parameters: { type: 'object', properties: { prompt: { type: 'string', description: 'What to draw, in detail' }, negative_prompt: { type: 'string', description: 'What to avoid (optional)' }, width: { type: 'number', description: 'Pixels, multiple of 8 (optional)' }, height: { type: 'number', description: 'Pixels, multiple of 8 (optional)' } }, required: ['prompt'] },
+      run: async ({ prompt, negative_prompt, width, height }, { signal }) => {
+        const img = await require('./comfy').generate({ prompt, negative: negative_prompt || '', width, height }, { signal });
+        return { text: `Image generated and shown to the user (${img.width}x${img.height}, ${Math.round(img.ms / 1000)}s). Briefly say what you made.`, gen: [img] };
+      },
+    }],
+  },
   files: {
     name: 'Files', icon: '📁', description: 'Read, list and write files inside folders you choose. Nothing outside them is reachable.',
     tools: [

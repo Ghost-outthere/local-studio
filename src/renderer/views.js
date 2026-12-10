@@ -708,6 +708,27 @@ async function viewModels() {
   };
   drawColibri();
 
+  // ComfyUI (image generation)
+  const comfyCard = h('div', { class: 'card', style: { marginTop: '10px' } }, h('div', { class: 'muted' }, 'Checking ComfyUI…'));
+  box.append(comfyCard);
+  const drawComfy = async () => {
+    let st; try { st = await api('comfy:status'); } catch (e) { st = { error: cleanErr(e) }; }
+    clear(comfyCard);
+    const pill = !st.enabled ? h('span', { class: 'pill' }, 'Off in Settings') : st.running ? h('span', { class: 'pill ok' }, 'Running') : st.installed ? h('span', { class: 'pill warn' }, 'Not running') : h('span', { class: 'pill' }, 'Not set up');
+    const detail = !st.enabled ? 'Turned off. Enable it in Settings → ComfyUI.'
+      : st.running ? `${st.checkpoints.length} image model${st.checkpoints.length === 1 ? '' : 's'}${st.gpu ? ' · ' + st.gpu.name : ''} · type /image and a description in any chat`
+      : st.installed ? 'ComfyUI is set up. Start it, or just use /image in a chat — it starts automatically.'
+      : 'Draw pictures from any chat with ComfyUI. Choose your ComfyUI folder in Settings → ComfyUI.';
+    comfyCard.append(h('div', { class: 'top' }, h('div', { class: 'em' }, '🎨'),
+      h('div', { style: { flex: 1, minWidth: 0 } }, h('div', { class: 'ti' }, 'ComfyUI ', pill), h('div', { class: 'ds' }, detail)),
+      h('div', { class: 'row' },
+        st.enabled && st.installed && !st.running ? h('button', { class: 'btn primary', onclick: async (e) => { e.target.disabled = true; e.target.textContent = 'Starting…'; try { await api('comfy:start'); toast('ComfyUI is running.'); } catch (err) { toast(cleanErr(err), 'err'); } viewModels(); } }, icon('play', 13), 'Start') : null,
+        st.running ? h('button', { class: 'btn', onclick: () => openLink(st.url) }, 'Open ComfyUI') : null,
+        st.running ? h('button', { class: 'btn', onclick: async () => { const r = await api('comfy:stop'); toast(r.stopped ? 'ComfyUI stopped.' : r.note); viewModels(); } }, 'Stop') : null,
+        !st.installed && st.enabled && !st.running ? h('button', { class: 'btn', onclick: () => go('settings') }, 'Set up') : null)));
+  };
+  drawComfy();
+
   box.append(h('div', { class: 'row', style: { margin: '6px 0 4px' } }, pullIn, h('button', { class: 'btn primary', onclick: doPull }, icon('download', 15), 'Download')), pulls);
   drawPulls();
   const search = h('input', { placeholder: 'Search models…', value: f.q, style: { maxWidth: '260px' } });
@@ -821,6 +842,19 @@ async function viewSettings() {
       row('Theme', null, h('select', { onchange: (e) => set({ theme: e.target.value }) }, [['dark', 'Dark'], ['light', 'Light'], ['system', 'Match Windows']].map(([v, l]) => h('option', { value: v, selected: s.theme === v }, l)))),
       row('Keep running in the tray', 'Closing the window keeps schedules running while any are active.', toggle(s.trayMode, (v) => set({ trayMode: v }))),
       row('Start with Windows', 'Starts hidden in the tray so schedules run after a reboot.', toggle(s.launchAtLogin, (v) => set({ launchAtLogin: v })))),
+    h('div', { class: 'sect' }, h('h3', {}, 'ComfyUI (images)'),
+      row('Use ComfyUI', 'Lets you draw pictures with /image in any chat, and lets tool-capable models do it for you once “Images (ComfyUI)” is switched on under Connectors.', toggle(s.comfyEnabled !== false, (v) => set({ comfyEnabled: v }))),
+      row('Address', 'Where ComfyUI listens. The default is ComfyUI’s own.', h('input', { value: s.comfyUrl || 'http://127.0.0.1:8188', onchange: (e) => set({ comfyUrl: e.target.value.trim() || 'http://127.0.0.1:8188' }) })),
+      row('ComfyUI folder', 'The portable install folder (the one with run_nvidia_gpu.bat). Lets Local Studio start ComfyUI for you.', h('div', { class: 'row' },
+        h('input', { value: s.comfyDir || '', placeholder: 'not set', readonly: true, style: { flex: 1 } }),
+        h('button', { class: 'btn', onclick: async () => { try { const d = await api('comfy:browse'); if (d) { await set({ comfyDir: d }); viewSettings(); } } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Browse…'),
+        h('button', { class: 'btn', onclick: async (e) => { const b = e.currentTarget; b.disabled = true; b.textContent = 'Searching…'; const found = await api('comfy:find'); b.disabled = false; b.textContent = 'Find'; if (!found.length) return toast('No ComfyUI install found nearby. Use Browse.', 'err');
+          if (found.length === 1 || await confirmBox('Use this ComfyUI?', found[0] + (found.length > 1 ? `\n(${found.length - 1} more found — use Browse to pick another)` : ''), 'Use it', false)) { await set({ comfyDir: found[0] }); viewSettings(); } } }, 'Find'))),
+      row('Default model', 'Which image model to use. Leave on automatic to use the first one ComfyUI has.', h('div', { class: 'row' },
+        (() => { const sel = h('select', { style: { minWidth: '220px' }, onchange: () => set({ comfyCheckpoint: sel.value }) }, h('option', { value: '' }, 'Automatic')); (S.comfyCks || []).forEach((c) => sel.append(h('option', { value: c, selected: c === s.comfyCheckpoint }, c))); if (s.comfyCheckpoint && !(S.comfyCks || []).includes(s.comfyCheckpoint)) sel.append(h('option', { value: s.comfyCheckpoint, selected: true }, s.comfyCheckpoint)); return sel; })(),
+        h('button', { class: 'btn', onclick: async (e) => { const b = e.currentTarget; b.disabled = true; try { const st = await api('comfy:status'); S.comfyCks = st.checkpoints || []; toast(st.running ? `Connected — ${S.comfyCks.length} image model(s).` : st.installed ? 'ComfyUI is set up but not running; start it on the Models screen.' : 'Not reachable at ' + st.url); viewSettings(); } catch (err) { toast(cleanErr(err), 'err'); } b.disabled = false; } }, icon('refresh', 14), 'Test'))),
+      row('Image size', 'Width and height of new images, in pixels.', (() => { const sel = h('select', { onchange: () => set({ comfySize: +sel.value }) }); [512, 768, 1024, 1280].forEach((n) => sel.append(h('option', { value: n, selected: n === (s.comfySize || 1024) }, `${n} × ${n}`))); return sel; })()),
+      row('Free GPU memory', 'Unloads language models before drawing, and ComfyUI’s model afterwards, so a graphics card with limited memory can do both.', toggle(s.comfyFree !== false, (v) => set({ comfyFree: v })))),
     h('div', { class: 'sect' }, h('h3', {}, 'Backup'),
       row('Export a backup', 'Saves your chats, memory, prompts, connectors, schedules and skills to one file. It contains your connector keys, so keep it private. Library indexes and plugins are not included.', h('button', { class: 'btn', onclick: async () => { try { const r = await api('backup:export'); if (r) toast(`Saved ${r.chats} chats, ${r.skills} skills and ${r.connectors} connectors.`); } catch (e) { toast(cleanErr(e), 'err'); } } }, icon('download', 14), 'Export…')),
       row('Restore from a backup', 'Adds what is missing; nothing you already have is overwritten or deleted.', h('button', { class: 'btn', onclick: async () => {

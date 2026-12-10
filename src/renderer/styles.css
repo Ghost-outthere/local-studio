@@ -297,3 +297,7 @@ input.title-edit:focus { border-color: var(--accent); background: var(--bg); }
 .palette { width: min(620px, 92vw); background: var(--panel); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 18px 60px rgba(0,0,0,.45); overflow: hidden; }
 .palette > input { width: 100%; padding: 14px 16px; border: 0; border-bottom: 1px solid var(--border); background: transparent; outline: none; font-size: 15px; }
 .pal-list { max-height: 52vh; overflow: auto; padding: 6px; }
+
+.genimgs { display: grid; gap: 10px; margin: 8px 0; }
+.gen { max-width: 520px; } .genimg { display: block; width: 100%; border-radius: 12px; border: 1px solid var(--border); background: var(--hover); min-height: 120px; }
+.gen .cap { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 12px; flex-wrap: wrap; }

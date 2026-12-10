@@ -48,7 +48,7 @@ function toWire(chat) {
   for (const m of chat.messages) {
     if (m.role === 'user') out.push({ role: 'user', content: userText(m), ...(m.images?.length ? { images: m.images } : {}) });
     else if (m.role === 'assistant') {
-      const o = { role: 'assistant', content: m.content || '' };
+      const o = { role: 'assistant', content: m.content || (m.gen?.length ? `[Generated an image from the prompt: "${m.gen[0].prompt}"]` : '') };
       if (m.tool_calls?.length) o.tool_calls = m.tool_calls.map((t) => ({ function: { name: t.name, arguments: t.args || {} } }));
       if (o.content || o.tool_calls) out.push(o);
     } else if (m.role === 'tool') out.push({ role: 'tool', tool_name: m.name, content: m.content || '' });
@@ -182,7 +182,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
 
       for (const tc of asst.tool_calls) {
         const t = reg.byName[tc.name];
-        let result, status = 'done';
+        let result, status = 'done', gen;
         if (!t) { result = `Error: no tool named "${tc.name}" is available.`; status = 'error'; }
         else {
           const needsOk = t.approval === 'ask' || (t.approval === 'smart' && t.risk !== 'read');
@@ -194,11 +194,11 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
           if (decision === 'deny') { result = unattended ? 'Denied: this scheduled run is not allowed to take actions.' : 'The user denied this tool call.'; status = 'denied'; }
           else {
             emit({ type: 'toolRunning', callId: tc.id });
-            try { result = tools.clip(String(await t.run(tc.args || {}, { signal, chat })), 24000); }
+            try { const rr = await t.run(tc.args || {}, { signal, chat }); if (rr && typeof rr === 'object' && 'text' in rr) { gen = rr.gen; result = tools.clip(String(rr.text), 24000); } else result = tools.clip(String(rr), 24000); }
             catch (e) { if (signal.aborted) throw e; result = 'Error: ' + (e.message || e); status = 'error'; }
           }
         }
-        const tm = { id: store.uid(), role: 'tool', callId: tc.id, name: tc.name, content: result, status, ts: Date.now() };
+        const tm = { id: store.uid(), role: 'tool', callId: tc.id, name: tc.name, content: result, status, ts: Date.now(), ...(gen ? { gen } : {}) };
         chat.messages.push(tm);
         store.saveChat(chat);
         emit({ type: 'tool', message: tm });

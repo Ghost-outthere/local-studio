@@ -23,6 +23,7 @@ const DEFAULTS = {
   updateUrl: '', autoUpdate: true,
   colibriEnabled: true, colibriUrl: 'http://127.0.0.1:8000', colibriKey: '', colibriLast: [],
   memoryEnabled: true,
+  comfyEnabled: true, comfyUrl: 'http://127.0.0.1:8188', comfyDir: '', comfyCheckpoint: '', comfyFree: true, comfySize: 1024,
   skillsOff: [],
   pluginsOff: [],
   pluginConnectorsOn: {},
@@ -31,6 +32,7 @@ const DEFAULTS = {
     web: { enabled: true, approval: 'smart' },
     files: { enabled: false, approval: 'smart', roots: [] },
     shell: { enabled: false, approval: 'ask' },
+    image: { enabled: false, approval: 'smart' },
   },
 };
 

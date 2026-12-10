@@ -17,6 +17,7 @@ const updater = require('./updater');
 const catalog = require('./catalog');
 const backends = require('./backends');
 const notes = require('./notes');
+const comfy = require('./comfy');
 const starterSkills = require('./skill-catalog');
 const pluginCatalog = require('./plugin-catalog');
 const mcpImport = require('./mcp-import');
@@ -252,6 +253,53 @@ handle('backup:import', async ({ withSettings }) => {
   if (withSettings && b.settings) { store.setSettings(b.settings); out.settings = true; if (b.settings.host) ollama.setHost(b.settings.host); }
   send('chats:changed');
   return out;
+});
+// ---- ComfyUI: status, start/stop, image generation ----
+handle('comfy:status', () => comfy.status());
+handle('comfy:start', () => comfy.start());
+handle('comfy:stop', () => comfy.stop());
+handle('comfy:find', () => comfy.find());
+handle('comfy:browse', async () => {
+  const r = await dialog.showOpenDialog(win, { title: 'Choose your ComfyUI folder (the one with run_nvidia_gpu.bat)', properties: ['openDirectory'] });
+  if (r.canceled || !r.filePaths.length) return null;
+  const dir = r.filePaths[0];
+  const ok = comfy.launcherIn(dir) ? dir : [path.join(dir, 'ComfyUI_windows_portable'), path.join(dir, 'ComfyUI')].find((d) => comfy.launcherIn(d));
+  if (!ok) throw new Error('That folder has no run_nvidia_gpu.bat, run_cpu.bat or python_embeded — pick the ComfyUI_windows_portable folder.');
+  return ok;
+});
+handle('image:get', ({ file }) => comfy.dataUrl(file));
+handle('image:save', async ({ file }) => {
+  const r = await dialog.showSaveDialog(win, { defaultPath: 'image.png', filters: [{ name: 'PNG image', extensions: ['png'] }] });
+  if (r.canceled || !r.filePath) return false;
+  fs.copyFileSync(comfy.filePath(file), r.filePath);
+  return r.filePath;
+});
+handle('image:generate', ({ chatId, prompt, negative, width, height, seed }) => {
+  const chat = store.getChat(chatId);
+  if (!chat) throw new Error('Chat not found');
+  if (runs.has(chatId)) throw new Error('This chat is already generating.');
+  prompt = String(prompt || '').trim();
+  if (!prompt) throw new Error('Describe the image you want after /image.');
+  const emit = (e) => send('chat:event', { chatId, ...e });
+  chat.messages.push({ id: store.uid(), role: 'user', content: prompt, imageRequest: true, ts: Date.now() });
+  if (!chat.title || chat.title === 'New chat') chat.title = prompt.length > 52 ? prompt.slice(0, 50).trimEnd() + '…' : prompt;
+  store.saveChat(chat);
+  const ac = new AbortController();
+  runs.set(chatId, { ac });
+  send('chats:changed');
+  emit({ type: 'start', model: 'ComfyUI' });
+  (async () => {
+    try {
+      const img = await comfy.generate({ prompt, negative, width, height, seed }, { signal: ac.signal, onStatus: (text) => emit({ type: 'notice', text }) });
+      const asst = { id: store.uid(), role: 'assistant', content: '', gen: [img], model: 'ComfyUI · ' + img.checkpoint.replace(/\.(safetensors|ckpt)$/i, ''), ts: Date.now(), stats: { totalMs: img.ms } };
+      chat.messages.push(asst); store.saveChat(chat);
+      emit({ type: 'assistant', message: asst });
+    } catch (e) {
+      if (ac.signal.aborted) emit({ type: 'stopped' });
+      else { const msg = String(e.message || e); chat.messages.push({ id: store.uid(), role: 'error', content: msg, ts: Date.now() }); store.saveChat(chat); emit({ type: 'error', message: msg }); }
+    } finally { emit({ type: 'done' }); runs.delete(chatId); send('chats:changed'); }
+  })();
+  return true;
 });
 handle('colibri:status', () => backends.status());
 handle('colibri:start', () => backends.start());
