@@ -370,6 +370,7 @@ handle('pick:folder', async ({ title }) => {
 });
 
 handle('settings:get', () => store.getSettings());
+handle('tor:test', () => tools.testTor());
 handle('settings:set', ({ patch }) => {
   const s = store.setSettings(patch);
   if (patch.host) ollama.setHost(s.host);

@@ -531,6 +531,20 @@ function connectorCard(c) {
     }
     if (c.id === 'shell') card.append(h('div', { class: 'notice', style: { margin: '10px 0 0 48px' } }, 'Shell lets a model run commands on this PC. Every command asks first — read each one before allowing it.'));
     if (c.id === 'agents') card.append(h('div', { class: 'hint', style: { margin: '8px 0 0 48px' } }, 'Try: “Ask the qwen model to review this code, then summarise its answer” or “Set up a daily 8:30 schedule that summarises AI news.” Helpers have no tools, and creating a schedule or skill asks first. Small models can be unreliable at delegating, so a larger tool-capable model works best.'));
+    if (c.id === 'web') {
+      const msg = h('span', { class: 'faint', style: { fontSize: '12.5px' } });
+      const proxy = h('input', { value: S.settings.torProxy || '127.0.0.1:9150', style: { width: '170px' }, onchange: async (e) => { S.settings = await api('settings:set', { patch: { torProxy: e.target.value.trim() || '127.0.0.1:9150' } }); } });
+      card.append(h('div', { style: { margin: '10px 0 0 48px', display: 'grid', gap: '8px' } },
+        h('div', { class: 'row' }, toggle(!!S.settings.torEnabled, async (v) => { S.settings = await api('settings:set', { patch: { torEnabled: v } }); viewConnectors(); }), h('span', {}, h('b', {}, 'Send web requests through Tor'), h('div', { class: 'hint' }, 'Pages and searches go through the Tor network, so sites do not see your IP. Slower, and some sites or searches block Tor. If Tor is not running the Web tools fail instead of going out directly.'))),
+        S.settings.torEnabled ? h('div', { class: 'row' }, h('span', { class: 'muted' }, 'Tor proxy'), proxy, h('button', { class: 'btn sm', onclick: async (e) => {
+          const b = e.currentTarget; b.disabled = true; msg.style.color = ''; msg.textContent = 'Testing…';
+          S.settings = await api('settings:set', { patch: { torProxy: proxy.value.trim() || '127.0.0.1:9150' } });
+          const r = await api('tor:test'); b.disabled = false;
+          msg.textContent = !r.ok ? 'Failed: ' + r.error : r.isTor ? `Connected through Tor · exit ${r.ip}` : `Reached the internet but not through Tor (${r.ip}). Check the proxy address.`;
+          msg.style.color = r.ok && r.isTor ? 'var(--ok)' : 'var(--danger)';
+        } }, 'Test Tor'), msg) : null,
+        S.settings.torEnabled ? h('div', { class: 'hint' }, 'Start Tor Browser first (its proxy is 127.0.0.1:9150). The standalone Tor service uses 127.0.0.1:9050.') : null));
+    }
     if (c.id === 'web') card.append(h('div', { class: 'hint', style: { margin: '8px 0 0 48px' } }, 'Fetched pages are untrusted text. A page could try to instruct the model, so keep approvals on when combining Web with Files or Shell.'));
   }
   return card;

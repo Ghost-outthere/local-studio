@@ -47,6 +47,38 @@ async function chatModelNames() {
   return [...a, ...b].filter((m) => m.chat !== false && !m.embedding).map((m) => m.name);
 }
 
+
+// ---------- web access, optionally through Tor ----------
+// With Tor on, every request goes through a SOCKS5 proxy (Tor Browser listens on 9150, the Tor service on 9050).
+// The proxy rule has no "direct" fallback, so if Tor is not running the request fails instead of leaking your IP.
+let torSes = null, torRule = '';
+async function torSession() {
+  const { session } = require('electron');
+  const addr = String(store.getSettings().torProxy || '127.0.0.1:9150').trim().replace(/^socks5h?:\/\//i, '');
+  if (!/^[\w.\-\[\]:]+:\d{2,5}$/.test(addr)) throw new Error('The Tor proxy address should look like 127.0.0.1:9150.');
+  const rule = 'socks5://' + addr;
+  if (!torSes) torSes = session.fromPartition('tor-web');
+  if (torRule !== rule) { await torSes.setProxy({ proxyRules: rule }); torRule = rule; }
+  return torSes;
+}
+const torOn = () => !!store.getSettings().torEnabled;
+async function webRequest(url, opts = {}) {
+  if (!torOn()) return fetch(url, opts);
+  const ses = await torSession();
+  try { return await ses.fetch(url, opts); }
+  catch (e) {
+    if (/PROXY|SOCKS|CONNECTION_REFUSED|TUNNEL/i.test(String(e.message))) throw new Error('Tor is switched on but the Tor proxy is not reachable (' + store.getSettings().torProxy + '). Start Tor Browser, or switch Tor off under Connectors → Web. Nothing was sent without Tor.');
+    throw e;
+  }
+}
+async function testTor() {
+  try {
+    const r = await webRequest('https://check.torproject.org/api/ip', { signal: AbortSignal.timeout(30000) });
+    const j = await r.json();
+    return { ok: true, isTor: !!j.IsTor, ip: j.IP || '' };
+  } catch (e) { return { ok: false, error: String(e.message || e).slice(0, 300) }; }
+}
+
 const BUILTIN = {
   time: {
     name: 'Time', icon: '🕒', description: 'Lets the model read the current date and time.',
@@ -64,7 +96,7 @@ const BUILTIN = {
         parameters: { type: 'object', properties: { url: { type: 'string', description: 'http(s) URL' } }, required: ['url'] },
         run: async ({ url }, { signal }) => {
           if (!/^https?:\/\//i.test(url || '')) throw new Error('URL must start with http:// or https://');
-          const r = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(20000)].filter(Boolean)), headers: { 'user-agent': 'Mozilla/5.0 LocalStudio' } });
+          const r = await webRequest(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(torOn() ? 60000 : 20000)].filter(Boolean)), headers: { 'user-agent': 'Mozilla/5.0 LocalStudio' } });
           const ct = r.headers.get('content-type') || '';
           const raw = (await r.text()).slice(0, 2_000_000);
           const text = /html/i.test(ct) || /^\s*<(!doctype|html)/i.test(raw) ? stripHtml(raw) : raw;
@@ -75,8 +107,8 @@ const BUILTIN = {
         name: 'web_search', risk: 'act', description: 'Search the web and return the top results (title, url, snippet).',
         parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
         run: async ({ query }, { signal }) => {
-          const r = await fetch('https://html.duckduckgo.com/html/', {
-            method: 'POST', signal: AbortSignal.any([signal, AbortSignal.timeout(20000)].filter(Boolean)),
+          const r = await webRequest('https://html.duckduckgo.com/html/', {
+            method: 'POST', signal: AbortSignal.any([signal, AbortSignal.timeout(torOn() ? 60000 : 20000)].filter(Boolean)),
             headers: { 'content-type': 'application/x-www-form-urlencoded', 'user-agent': 'Mozilla/5.0 LocalStudio' },
             body: 'q=' + encodeURIComponent(query),
           });
@@ -374,4 +406,4 @@ async function build({ chat, warn = () => {} }) {
   return { defs, byName, skills: enabledSkills };
 }
 
-module.exports = { projectContext, build, allConnectors, BUILTIN, clip };
+module.exports = { testTor, projectContext, build, allConnectors, BUILTIN, clip };

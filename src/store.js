@@ -26,6 +26,7 @@ const DEFAULTS = {
   memoryEnabled: true,
   quickEnabled: true, quickHotkey: 'Control+Shift+Space', digest: [],
   comfyEnabled: true, comfyUrl: 'http://127.0.0.1:8188', comfyDir: '', comfyCheckpoint: '', comfyImagePreset: '', comfyVideoPreset: '', comfyFree: true, comfySize: 1024,
+  torEnabled: false, torProxy: '127.0.0.1:9150',
   skillsOff: [],
   pluginsOff: [],
   pluginConnectorsOn: {},
