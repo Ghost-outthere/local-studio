@@ -527,6 +527,12 @@ async function sendMessage() {
   if (!text && !S.attach.length && !S.files.length) return;
   if (!chat.model) { toast('Choose a model first.', 'err'); return openModelPicker(C.modelBtn, { current: '', onPick: setModel }); }
   if (!modelByName(chat.model) && S.models.length) { toast(chat.model.startsWith('colibri::') ? `Colibri isn't running (or doesn't serve "${chat.model.slice(9)}"). Start it from the Models screen, or choose another model.` : `"${chat.model}" isn't installed. Choose another model.`, 'err'); return openModelPicker(C.modelBtn, { current: '', onPick: setModel }); }
+  // a plain-English request to draw something: offer to send it to ComfyUI (works with any model, tools or not)
+  if (!/^\//.test(text) && !S.attach.length && !S.files.length && S.settings.comfyEnabled !== false && S.settings.comfyDir
+      && (/^\s*(please\s+)?(can you\s+|could you\s+)?(draw|paint|sketch)\b/i.test(text) || /\b(generate|create|make|render|design|draw|paint)\b[^.\n]{0,40}\b(image|picture|photo|illustration|artwork|drawing|painting|wallpaper)\b/i.test(text))) {
+    const yes = await confirmBox('Draw this with ComfyUI?', 'This sounds like a request for a picture. Language models can’t draw, but ComfyUI can. (You can also type /image and a description any time.)', 'Draw it', false);
+    if (yes) { text = '/image ' + text.replace(/^\s*(please\s+)?(can you\s+|could you\s+)?(draw|paint|sketch|generate|create|make|render)( me)?( an?| the)?( image| picture| photo| illustration| drawing)?( of)?\s*/i, '').trim(); C.ta.value = text; }
+  }
   // /image <prompt>: draw with ComfyUI instead of asking the language model
   const im = text.match(/^\/image\s+([\s\S]+)$/i);
   if (im) {
