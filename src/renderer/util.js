@@ -107,7 +107,7 @@ function md(src) {
     return t.replace(/\u0002(\d+)\u0002/g, (m, i) => inlines[i]);
   };
   const codeBlock = ({ lang, code }) =>
-    `<div class="code"><div class="code-h"><span>${esc(lang || 'text')}</span><span><button class="mini" data-save>Save</button> <button class="mini" data-copy>Copy</button></span></div><pre><code>${esc(code)}</code></pre></div>`;
+    `<div class="code"><div class="code-h"><span>${esc(lang || 'text')}</span><span>${/^(python3?|py|javascript|js|node|powershell|ps1|pwsh)$/i.test(lang || '') ? '<button class="mini" data-run>Run</button> ' : ''} <button class="mini" data-save>Save</button> <button class="mini" data-copy>Copy</button></span></div><pre><code>${esc(code)}</code></pre></div>`;
   const isListLine = (l) => /^\s*([-*+]|\d+[.)])\s+/.test(l);
   const isTableSep = (l) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(l || '');
   const cells = (l) => l.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());

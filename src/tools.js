@@ -21,12 +21,13 @@ function stripHtml(html) {
     .replace(/[ \t]+/g, ' ').replace(/\n\s*\n\s*/g, '\n\n').trim();
 }
 
-function filesRoots() {
-  return (store.getSettings().builtin.files.roots || []).filter(Boolean);
+function filesRoots(chat) {
+  const g = (store.getSettings().builtin.files.roots || []).filter(Boolean);
+  return chat?.project ? [chat.project, ...g.filter((r) => r !== chat.project)] : g;
 }
-function safePath(p) {
-  const roots = filesRoots();
-  if (!roots.length) throw new Error('No folder is shared. Add one under Connectors → Files.');
+function safePath(p, chat) {
+  const roots = filesRoots(chat);
+  if (!roots.length) throw new Error('No folder is shared. Add one under Connectors → Files, or use “Work in a folder” in the chat.');
   const abs = path.resolve(roots[0], p || '.');
   let real = abs;
   try { real = fs.realpathSync(abs); } catch { try { real = path.join(fs.realpathSync(path.dirname(abs)), path.basename(abs)); } catch {} }
@@ -106,16 +107,16 @@ const BUILTIN = {
       {
         name: 'list_dir', risk: 'read', description: 'List files and folders in a directory (relative to the shared folder).',
         parameters: { type: 'object', properties: { path: { type: 'string', description: 'Directory path, default "."' } } },
-        run: async ({ path: p }) => {
-          const abs = safePath(p);
+        run: async ({ path: p }, ctx) => {
+          const abs = safePath(p, ctx?.chat);
           return fs.readdirSync(abs, { withFileTypes: true }).slice(0, 300).map((e) => (e.isDirectory() ? e.name + '/' : e.name)).join('\n') || '(empty)';
         },
       },
       {
         name: 'read_file', risk: 'read', description: 'Read a text file (first 60 KB).',
         parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
-        run: async ({ path: p }) => {
-          const abs = safePath(p);
+        run: async ({ path: p }, ctx) => {
+          const abs = safePath(p, ctx?.chat);
           const fd = fs.openSync(abs, 'r');
           const buf = Buffer.alloc(60000);
           const n = fs.readSync(fd, buf, 0, 60000, 0);
@@ -126,11 +127,50 @@ const BUILTIN = {
       {
         name: 'write_file', risk: 'act', description: 'Create or overwrite a text file.',
         parameters: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'] },
-        run: async ({ path: p, content }) => {
-          const abs = safePath(p);
+        run: async ({ path: p, content }, ctx) => {
+          const abs = safePath(p, ctx?.chat);
           fs.mkdirSync(path.dirname(abs), { recursive: true });
           fs.writeFileSync(abs, String(content ?? ''));
           return `Wrote ${Buffer.byteLength(String(content ?? ''))} bytes to ${abs}`;
+        },
+      },
+      {
+        name: 'search_text', risk: 'read', description: 'Search for text (case-insensitive) inside the files of a folder, recursively. Returns up to 60 matching lines as path:line: text.',
+        parameters: { type: 'object', properties: { query: { type: 'string' }, path: { type: 'string', description: 'Folder to search, default "."' } }, required: ['query'] },
+        run: async ({ query, path: p }, ctx) => {
+          const root = safePath(p, ctx?.chat), q = String(query || '').toLowerCase();
+          if (!q) throw new Error('Give some text to search for.');
+          if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) throw new Error('That folder does not exist. Use list_dir on "." to see the real folders.');
+          const out = [], SKIP = /^(node_modules|\.git|dist|build|out|__pycache__|\.venv|venv|target|\.next)$/i;
+          const walk = (dir, depth) => {
+            if (out.length >= 60 || depth > 8) return;
+            let ents; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+            for (const e of ents) {
+              if (out.length >= 60) return;
+              const fp = path.join(dir, e.name);
+              if (e.isDirectory()) { if (!SKIP.test(e.name)) walk(fp, depth + 1); continue; }
+              let st; try { st = fs.statSync(fp); } catch { continue; }
+              if (st.size > 1_500_000) continue;
+              let text; try { const b = fs.readFileSync(fp); if (b.subarray(0, 2048).includes(0)) continue; text = b.toString('utf8'); } catch { continue; }
+              const lines = text.split(/\r?\n/);
+              for (let i = 0; i < lines.length && out.length < 60; i++) if (lines[i].toLowerCase().includes(q)) out.push(`${path.relative(root, fp).replace(/\\/g, '/')}:${i + 1}: ${lines[i].trim().slice(0, 200)}`);
+            }
+          };
+          walk(root, 0);
+          return out.length ? out.join('\n') : 'No matches.';
+        },
+      },
+      {
+        name: 'edit_file', risk: 'act', description: 'Edit a text file by replacing one exact piece of text with another. old_text must appear exactly once; include enough surrounding lines to make it unique.',
+        parameters: { type: 'object', properties: { path: { type: 'string' }, old_text: { type: 'string' }, new_text: { type: 'string' } }, required: ['path', 'old_text', 'new_text'] },
+        run: async ({ path: p, old_text, new_text }, ctx) => {
+          const abs = safePath(p, ctx?.chat);
+          const cur = fs.readFileSync(abs, 'utf8');
+          const n = old_text ? cur.split(old_text).length - 1 : 0;
+          if (n === 0) throw new Error('old_text was not found in the file. Read the file again and copy the text exactly.');
+          if (n > 1) throw new Error(`old_text appears ${n} times; add more surrounding lines so it matches once.`);
+          fs.writeFileSync(abs, cur.replace(old_text, () => String(new_text ?? '')));
+          return `Edited ${abs}`;
         },
       },
     ],
@@ -181,6 +221,31 @@ function allConnectors() {
 const safeName = (s) => String(s).replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 30) || 'x';
 
 // Build the tool definitions + dispatch table for one chat.
+// A short orientation for a chat that works in a project folder: a tree of the top levels and its README/notes.
+function projectContext(chat) {
+  const root = chat?.project;
+  if (!root || !fs.existsSync(root)) return '';
+  const SKIP = /^(node_modules|\.git|dist|build|out|__pycache__|\.venv|venv|target|\.next)$/i;
+  const lines = [];
+  const walk = (dir, depth, prefix) => {
+    if (lines.length >= 70) return;
+    let ents; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    ents.sort((a, b) => (b.isDirectory() - a.isDirectory()) || a.name.localeCompare(b.name));
+    for (const e of ents) {
+      if (lines.length >= 70) { lines.push(prefix + '…'); return; }
+      if (e.isDirectory()) { if (SKIP.test(e.name)) continue; lines.push(prefix + e.name + '/'); if (depth < 2) walk(path.join(dir, e.name), depth + 1, prefix + '  '); }
+      else lines.push(prefix + e.name);
+    }
+  };
+  walk(root, 0, '');
+  let notes = '';
+  for (const f of ['LOCALSTUDIO.md', 'CLAUDE.md', 'AGENTS.md', 'README.md']) {
+    const fp = path.join(root, f);
+    if (fs.existsSync(fp)) { try { notes = `\n\n${f} (start):\n` + fs.readFileSync(fp, 'utf8').slice(0, 2500); } catch {} break; }
+  }
+  return `The user is working in the project folder "${path.basename(root)}" (${root}). Use the file tools (list_dir, read_file, search_text, edit_file, write_file) with paths relative to it; read before you edit, prefer small edit_file changes over rewriting whole files, and explain what you change. Folder overview:\n${lines.join('\n')}${notes}`;
+}
+
 async function build({ chat, warn = () => {} }) {
   const off = new Set(chat.toolsOff || []);
   const defs = [];
@@ -216,6 +281,11 @@ async function build({ chat, warn = () => {} }) {
     }
   }
 
+  // a chat working in a project folder always gets the file tools (reads free, writes ask first)
+  if (chat.project && !conns.some((c) => c.id === 'files')) {
+    for (const t of BUILTIN.files.tools) add(`files__${t.name}`, t, { connectorId: 'files', connectorName: 'Project files', tool: t.name, risk: t.risk, approval: 'smart', run: t.run });
+  }
+
   // skills loader
   const enabledSkills = skills.list(plugins.list()).filter((s) => s.enabled);
   if (enabledSkills.length) {
@@ -233,4 +303,4 @@ async function build({ chat, warn = () => {} }) {
   return { defs, byName, skills: enabledSkills };
 }
 
-module.exports = { build, allConnectors, BUILTIN, clip };
+module.exports = { projectContext, build, allConnectors, BUILTIN, clip };

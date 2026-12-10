@@ -44,7 +44,10 @@ const modelSub = (m) => [m.params, m.quant, m.ctx ? Math.round(m.ctx / 1024) + '
 function openModelPicker(anchor, { current, onPick }) {
   const input = h('input', { placeholder: `Search ${chatModels().length} models… (try "vision" or "tools")`, autocomplete: 'off', spellcheck: false });
   const list = h('div', { class: 'picker-list' });
-  const pop = popover(anchor, [h('div', { class: 'picker-search' }, input), list], { width: 460, cls: 'picker' });
+  const TASKS = [['coding', 'Coding'], ['writing', 'Writing'], ['vision', 'Vision'], ['fast', 'Quick']];
+  const tm = S.settings.taskModels || {};
+  const taskRow = TASKS.some(([k]) => tm[k] && modelByName(tm[k])) ? h('div', { class: 'picker-tasks' }, TASKS.filter(([k]) => tm[k] && modelByName(tm[k])).map(([k, lbl]) => h('button', { class: 'chip', title: modelByName(tm[k]).display, onclick: () => pick(modelByName(tm[k])) }, lbl))) : null;
+  const pop = popover(anchor, [h('div', { class: 'picker-search' }, input), taskRow, list].filter(Boolean), { width: 460, cls: 'picker' });
   let rows = [], sel = 0, showEmb = false;
   const pick = (m) => { closePopover(); onPick(m); };
   const render = () => {
@@ -54,13 +57,22 @@ function openModelPicker(anchor, { current, onPick }) {
     clear(list);
     rows = [];
     const row = (m) => {
+      const pinned = (S.settings.pinnedModels || []).includes(m.name);
+      const star = h('span', { class: 'pinstar' + (pinned ? ' on' : ''), title: pinned ? 'Unpin from the top' : 'Pin to the top', onclick: async (e) => {
+        e.stopPropagation(); e.preventDefault();
+        const cur = S.settings.pinnedModels || [];
+        S.settings = await api('settings:set', { patch: { pinnedModels: pinned ? cur.filter((x) => x !== m.name) : [...cur, m.name] } });
+        const keep = input.value; render(); input.value = keep;
+      } }, icon('star', 13));
       const b = h('button', { class: 'pick' + (m.name === current ? ' cur' : ''), disabled: !m.chat, onclick: () => m.chat && pick(m) },
         h('div', { class: 'main' }, h('div', { class: 'nm' }, m.display), h('div', { class: 'sub' }, modelSub(m))),
-        h('div', { class: 'tags' }, badges(m)), h('div', { class: 'sz' }, m.sizeLabel || (m.cloud ? 'cloud' : fmtSize(m.sizeGB))));
+        h('div', { class: 'tags' }, badges(m)), h('div', { class: 'sz' }, m.sizeLabel || (m.cloud ? 'cloud' : fmtSize(m.sizeGB))), m.chat ? star : null);
       if (m.chat) rows.push({ el: b, m });
       return b;
     };
     const chats = chatModels().filter(match).sort((a, b) => a.display.localeCompare(b.display));
+    const pins = (S.settings.pinnedModels || []).map(modelByName).filter((m) => m && m.chat && match(m));
+    if (pins.length) list.append(h('div', { class: 'picker-group' }, 'Pinned'), ...pins.map(row));
     if (!q) {
       const rec = (S.settings.recentModels || []).map(modelByName).filter((m) => m && m.chat);
       if (rec.length) { list.append(h('div', { class: 'picker-group' }, 'Recent'), ...rec.slice(0, 4).map(row)); }
@@ -132,16 +144,23 @@ function renderChat() {
   C.modelBtn = modelButton(chat.model, () => openModelPicker(C.modelBtn, { current: chat.model, onPick: setModel }));
   C.toolsBtn = h('button', { class: 'tool-chip', onclick: () => toolsPopover(C.toolsBtn) });
   C.docsBtn = h('button', { class: 'tool-chip', onclick: () => docsPopover(C.docsBtn) });
+  C.projBtn = h('button', { class: 'tool-chip', title: 'Project folder for this chat', onclick: () => menu(C.projBtn, [
+    { label: 'Change folder…', icon: 'folder', onclick: pickProject },
+    { label: 'Stop working in this folder', icon: 'x', onclick: async () => { await api('chats:update', { id: chat.id, patch: { project: null } }); delete chat.project; syncControls(); } },
+  ]) });
+  C.tuneBtn = h('button', { class: 'icon-btn', title: 'Settings for this chat (temperature, context, thinking)', onclick: () => tunePopover(C.tuneBtn) }, icon('gear', 17));
   C.starNav = h('button', { class: 'tool-chip', title: 'Jump through starred messages', onclick: jumpStar });
   C.sysBtn = h('button', { class: 'icon-btn', title: 'System prompt for this chat', onclick: editSystem }, icon('edit'));
   const more = h('button', { class: 'icon-btn', title: 'More' }, icon('dots'));
   more.onclick = () => menu(more, [
     { label: chat.pinned ? 'Unpin' : 'Pin chat', icon: 'pin', onclick: async () => { chat.pinned = !chat.pinned; await api('chats:update', { id: chat.id, patch: { pinned: chat.pinned } }); refreshChats(); } },
     { label: 'Export as Markdown', icon: 'download', onclick: () => api('chats:export', { id: chat.id }).then((ok) => ok && toast('Exported')) },
+    { label: 'Export as PDF', icon: 'download', onclick: () => exportDoc('pdf') },
+    { label: 'Export as web page (HTML)', icon: 'download', onclick: () => exportDoc('html') },
     '-',
     { label: 'Delete chat', icon: 'trash', danger: true, onclick: () => deleteChat(chat.id) },
   ]);
-  main.append(h('div', { class: 'head' }, C.title, C.modelBtn, h('div', { class: 'spacer' }), C.starNav, C.docsBtn, C.toolsBtn, C.sysBtn, more));
+  main.append(h('div', { class: 'head' }, C.title, C.modelBtn, h('div', { class: 'spacer' }), C.projBtn, C.starNav, C.docsBtn, C.toolsBtn, C.sysBtn, C.tuneBtn, more));
 
   C.thread = h('div', { class: 'thread' });
   C.scroller = h('div', { class: 'scroller' }, C.thread);
@@ -156,11 +175,12 @@ function renderChat() {
   C.att = h('div', { class: 'attachments' });
   C.attachBtn = h('button', { class: 'icon-btn', title: 'Add files, folders, photos, commands or plugins', onclick: openAddMenu }, icon('plus', 18));
   C.micBtn = h('button', { class: 'icon-btn', title: 'Dictate with your microphone', onclick: toggleMic }, icon('mic', 18));
+  C.convoBtn = h('button', { class: 'icon-btn', title: 'Voice conversation: talk, hear the answer, talk again', onclick: toggleConvo }, icon('speaker', 18));
   C.micStatus = h('span', { class: 'mic-status' });
   C.thinkBtn = h('button', { class: 'tool-chip', onclick: toggleThink });
   C.send = h('button', { class: 'send', onclick: onSendClick, title: 'Send' }, icon('send', 18));
   C.info = h('span', { class: 'faint', style: { fontSize: '12px' } });
-  const composerBox = h('div', { class: 'composer' }, C.att, C.ta, h('div', { class: 'bar2' }, C.attachBtn, C.micBtn, C.thinkBtn, C.micStatus, h('div', { class: 'spacer' }), C.info, C.send));
+  const composerBox = h('div', { class: 'composer' }, C.att, C.ta, h('div', { class: 'bar2' }, C.attachBtn, C.micBtn, C.convoBtn, C.thinkBtn, C.micStatus, h('div', { class: 'spacer' }), C.info, C.send));
   main.append(C.scroller, h('div', { class: 'composer-wrap' }, h('div', { class: 'composer-in' },
     composerBox,
     h('div', { class: 'foot-hint' }, 'Runs locally on your PC through Ollama. Replies can be wrong — check anything important.'))));
@@ -189,6 +209,10 @@ function syncControls() {
   C.toolsBtn.classList.toggle('on', supports && active > 0);
   C.toolsBtn.title = supports ? 'Choose which connectors this chat can use' : `${m.display} can't call tools, so connectors are unavailable. Pick a model with the wrench badge.`;
   const attached = (chat.library || []).filter((id) => S.library.some((l) => l.id === id)).length;
+  clear(C.projBtn).append(icon('folder', 14), chat.project ? chat.project.split(/[\\/]/).filter(Boolean).pop() : '');
+  C.projBtn.style.display = chat.project ? '' : 'none';
+  C.projBtn.title = chat.project ? 'Working in ' + chat.project : '';
+  C.tuneBtn.classList.toggle('on', chat.temperature != null || !!chat.numCtx);
   const stars = chat.messages.filter((x) => x.starred).length;
   clear(C.starNav).append(icon('star', 13), String(stars));
   C.starNav.style.display = stars ? '' : 'none';
@@ -319,6 +343,50 @@ async function stopMic() {
   }
 }
 
+// ---------- voice conversation: listen -> answer -> speak -> listen ----------
+async function toggleConvo() {
+  if (C.convo) return stopConvo();
+  if (C.recording) await stopMic();
+  C.convo = true; C.convoBtn.classList.add('on');
+  toast('Voice conversation on. Just talk; say “stop listening” or click the speaker button to end.');
+  convoLoop();
+}
+function stopConvo() {
+  C.convo = false; C.convoBtn.classList.remove('on');
+  Voice.cancel(); Speech.stop();
+  if (C.micStatus) clear(C.micStatus);
+}
+async function convoLoop() {
+  const say = (t) => { if (C.micStatus) clear(C.micStatus).append(h('i', { class: 'recdot' }), h('span', { class: 't' }, t)); };
+  while (C.convo) {
+    let spoke = false, last = Date.now();
+    try { await Voice.start((p) => { if (p > 0.03) { spoke = true; last = Date.now(); } }); }
+    catch (e) { toast(Voice.explain(e), 'err'); break; }
+    say('Listening… just talk');
+    const t0 = Date.now();
+    while (C.convo && Date.now() - t0 < 90000 && !(spoke && Date.now() - last > 1500)) await new Promise((r) => setTimeout(r, 150));
+    if (!C.convo) { Voice.cancel(); break; }
+    const rec = await Voice.stop();
+    if (!spoke || !rec || rec.peak < 0.012) continue;
+    say('Transcribing…');
+    let text = '';
+    try { text = await api('voice:transcribe', { wav: rec.wav, engine: S.settings.voiceEngine }); } catch (e) { toast(cleanErr(e), 'err'); break; }
+    if (!text) continue;
+    if (/^\W*(stop|end)( listening| conversation)?\W*$/i.test(text.trim())) break;
+    C.ta.value = text; autosize();
+    say('Thinking…');
+    await sendMessage();
+    const id = S.chatId;
+    while (C.convo && S.running.has(id)) await new Promise((r) => setTimeout(r, 300));
+    if (!C.convo) break;
+    await new Promise((r) => setTimeout(r, 500));
+    const c = await api('chats:get', { id });
+    const reply = [...c.messages].reverse().find((m) => m.role === 'assistant' && m.content);
+    if (reply) { say('Speaking… (click the speaker button to stop)'); await new Promise((res) => Speech.speak(reply.content, res)); }
+  }
+  if (C.convo) stopConvo();
+}
+
 // ---------- add menu (+) ----------
 function openAddMenu() {
   const item = (ic, label, sub, fn, extra) => h('button', { class: 'pick', onclick: () => { closePopover(); fn(); } },
@@ -330,7 +398,9 @@ function openAddMenu() {
     item('folder', 'Add folder', 'Reads the text files inside', () => pickFiles('folder')),
     item('image', 'Add photos', m && !m.vision ? `${m.display} can’t see images` : 'Images for vision models', pickImages),
     h('div', { style: { height: '1px', background: 'var(--border)', margin: '4px 0' } }),
+    item('speaker', 'Voice conversation', 'Talk to the model and hear it answer, hands-free', () => toggleConvo()),
     item('image', 'Generate an image', 'Draw with ComfyUI (type /image and a description)', () => { C.ta.value = '/image '; autosize(); C.ta.focus(); }),
+    item('folder', 'Work in a folder', S.chat.project ? 'Now: ' + S.chat.project.split(/[\\/]/).pop() : 'Let the model read, search and edit a project', () => pickProject()),
     item('book', 'Saved prompts', 'Insert one of your prompts', () => openPromptsMenu()),
     item('slash', 'Slash commands', 'Skills you can run with /name', () => { C.ta.value = '/'; autosize(); C.ta.focus(); slashCheck(); }),
     item('plug', 'Plugins', 'Turn plugins on or off', () => openPluginsMenu()));
@@ -495,6 +565,69 @@ async function sendMessage() {
   }
 }
 
+// ---------- edit a reply ----------
+function editReply(m) {
+  const ta = h('textarea', { style: { width: '100%', minHeight: '260px', fontFamily: 'inherit', fontSize: '14px' } });
+  ta.value = m.content;
+  const body = h('div', { style: { display: 'grid', gap: '10px', width: 'min(720px, 80vw)' } }, h('div', { class: 'faint' }, 'Change the reply however you like. The model will see your version from now on.'), ta);
+  const save = async (andContinue) => {
+    const c = await api('chats:editMessage', { chatId: S.chat.id, msgId: m.id, content: ta.value });
+    S.chat.messages = c.messages; renderThread();
+    if (andContinue) { C.ta.value = 'Please continue from where my edited reply ends.'; sendMessage(); }
+  };
+  modal({ title: 'Edit reply', body, wide: true, buttons: [{ label: 'Cancel' }, { label: 'Save', onclick: () => save(false) }, { label: 'Save and continue', primary: true, onclick: () => save(true) }] });
+  setTimeout(() => ta.focus(), 50);
+}
+
+// ---------- export as HTML / PDF ----------
+async function exportDoc(format) {
+  const c = S.chat;
+  const esc = (t) => String(t).replace(/[&<>]/g, (x) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[x]));
+  const parts = [];
+  for (const x of c.messages) {
+    if (x.role === 'user') parts.push(`<section class="u"><div class="w">You</div>${md(x.content || '')}</section>`);
+    else if (x.role === 'assistant' && (x.content || x.gen?.length)) {
+      let imgs = '';
+      for (const g of x.gen || []) imgs += `<img src="${await api('image:get', { file: g.file })}" alt="${esc(g.prompt)}">`;
+      parts.push(`<section class="a"><div class="w">${esc(x.model || 'Assistant')}</div>${md(x.content || '')}${imgs}</section>`);
+    }
+  }
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(c.title)}</title><style>
+body{font:15px/1.6 'Segoe UI',system-ui,sans-serif;max-width:820px;margin:32px auto;padding:0 20px;color:#1c1c22}
+h1{font-size:24px;margin:0 0 4px}.meta{color:#777;font-size:13px;margin-bottom:24px}
+section{margin:0 0 18px;padding:12px 16px;border-radius:12px;page-break-inside:avoid}
+.u{background:#f1f1f6}.a{border:1px solid #e3e3ea}.w{font-size:12px;font-weight:600;color:#6b5be0;margin-bottom:4px}
+pre{background:#14141a;color:#eee;padding:10px 12px;border-radius:8px;overflow:auto;white-space:pre-wrap;font-size:13px}
+code{font-family:Consolas,monospace}img{max-width:100%;border-radius:10px}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:4px 8px}
+.code-h,.mini,button{display:none}
+</style></head><body><h1>${esc(c.title)}</h1><div class="meta">${esc(c.model)} · exported ${new Date().toLocaleString()}</div>${parts.join('')}</body></html>`;
+  try { const f = await api('chats:exportDoc', { id: c.id, format, html }); if (f) toast('Saved ' + f); } catch (e) { toast(cleanErr(e), 'err'); }
+}
+
+// ---------- project folder & per-chat settings ----------
+async function pickProject() {
+  try { const c = await api('chats:pickProject', { id: S.chat.id }); if (c) { S.chat.project = c.project; syncControls(); toast('Working in ' + c.project + '. The model can now read, search and (with your OK) edit files there.'); } }
+  catch (e) { toast(cleanErr(e), 'err'); }
+}
+function tunePopover(anchor) {
+  const chat = S.chat, m = modelByName(chat.model);
+  const g = S.settings;
+  const tVal = chat.temperature ?? g.temperature;
+  const tOut = h('span', { class: 'faint', style: { minWidth: '34px', textAlign: 'right' } }, String(tVal));
+  const t = h('input', { type: 'range', min: 0, max: 2, step: 0.1, value: tVal, style: { flex: 1 }, oninput: () => { tOut.textContent = t.value; }, onchange: async () => { chat.temperature = +t.value; await api('chats:update', { id: chat.id, patch: { temperature: +t.value } }); syncControls(); } });
+  const ctxSel = h('select', { onchange: async () => { const v = +ctxSel.value || null; if (v) chat.numCtx = v; else delete chat.numCtx; await api('chats:update', { id: chat.id, patch: { numCtx: v } }); syncControls(); } },
+    h('option', { value: '' }, `Default (${Math.round((g.numCtx || 8192) / 1024)}K)`), [2048, 4096, 8192, 16384, 32768, 65536, 131072].map((n) => h('option', { value: n, selected: chat.numCtx === n }, Math.round(n / 1024) + 'K')));
+  const thSel = h('select', { disabled: !m?.thinking, onchange: async () => { const v = thSel.value === '' ? null : thSel.value === 'on'; await api('chats:update', { id: chat.id, patch: { think: v } }); if (v === null) delete chat.think; else chat.think = v; syncControls(); } },
+    h('option', { value: '' }, `Default (${g.think ? 'on' : 'off'})`), h('option', { value: 'on', selected: chat.think === true }, 'On'), h('option', { value: 'off', selected: chat.think === false }, 'Off'));
+  const box = h('div', { style: { width: '300px', padding: '12px', display: 'grid', gap: '12px' } },
+    h('div', { class: 'faint', style: { fontSize: '12px' } }, 'Only for this chat. Everything else uses your global Settings.'),
+    h('label', { style: { display: 'grid', gap: '4px' } }, h('span', {}, 'Creativity (temperature)'), h('div', { class: 'row' }, t, tOut)),
+    h('label', { style: { display: 'grid', gap: '4px' } }, h('span', {}, 'Context length'), ctxSel),
+    h('label', { style: { display: 'grid', gap: '4px' } }, h('span', {}, 'Thinking'), thSel, m && !m.thinking ? h('span', { class: 'faint', style: { fontSize: '12px' } }, 'This model has no thinking mode.') : null),
+    h('div', { class: 'row' }, h('button', { class: 'btn sm', onclick: async () => { await api('chats:update', { id: chat.id, patch: { temperature: null, numCtx: null, think: null } }); delete chat.temperature; delete chat.numCtx; delete chat.think; closePopover(); syncControls(); toast('Back to global settings.'); } }, 'Reset to defaults')));
+  popover(anchor, box, { align: 'right', width: 300 });
+}
+
 // ---------- generated images ----------
 const imgCache = {};
 function genImages(list, regen) {
@@ -549,7 +682,7 @@ function argPreview(a) {
 }
 
 function thinkEl(text, open, label) {
-  const d = h('details', { class: 'think' }, h('summary', {}, icon('bulb', 14), label || 'Reasoning'), h('div', { class: 'tb' }, text));
+  const d = h('details', { class: 'think' }, h('summary', {}, icon('bulb', 14), document.createTextNode(label || 'Reasoning')), h('div', { class: 'tb' }, text));
   if (open) d.open = true;
   return d;
 }
@@ -585,7 +718,7 @@ function renderMsg(m, i, results, isLastAsst) {
   if (m.role !== 'assistant') return null;
   const mm = modelByName(m.model);
   const el = h('div', { class: 'msg assistant' + (m.starred ? ' starred' : '') }, h('div', { class: 'who' }, icon('cpu', 12), mm ? mm.display : m.model || 'Assistant'));
-  if (m.thinking) el.append(thinkEl(m.thinking, false));
+  if (m.thinking) el.append(thinkEl(m.thinking, false, m.stats?.thinkMs ? `Thought for ${m.stats.thinkMs < 1000 ? '<1' : Math.round(m.stats.thinkMs / 1000)}s` : 'Reasoning'));
   if (m.content) el.append(h('div', { class: 'prose', html: md(m.content) }));
   if (m.gen?.length) el.append(genImages(m.gen, regenImage));
   if (m.sources?.length) {
@@ -604,6 +737,7 @@ function renderMsg(m, i, results, isLastAsst) {
   if (bits.length) el.append(h('div', { class: 'stats' }, bits.join(' · ')));
   if (m.content) el.append(h('div', { class: 'acts' },
     h('button', { class: 'icon-btn', title: 'Copy', onclick: () => { navigator.clipboard.writeText(m.content); toast('Copied'); } }, icon('copy', 14)),
+    !S.running.has(S.chat.id) ? h('button', { class: 'icon-btn', title: 'Edit this reply', onclick: () => editReply(m) }, icon('edit', 14)) : null,
     starBtn(m), branchBtn(m),
     h('button', { class: 'icon-btn', title: 'Remember this (adds it to Memory)', onclick: () => rememberModal((window.getSelection().toString() || m.content).slice(0, 600)) }, icon('bulb', 14)),
     h('button', { class: 'icon-btn', title: 'Read aloud', onclick: () => (Speech.speakingText === m.content ? Speech.stop() : Speech.speak(m.content)) }, icon('speaker', 14)),
@@ -674,9 +808,10 @@ function updateLive() {
   V.who.lastChild.textContent = m ? m.display : S.chat.model;
   if (L.notices.length && V.notes.childElementCount !== L.notices.length) { clear(V.notes); L.notices.forEach((t) => V.notes.append(h('div', { class: 'notice' }, t))); }
   if (L.thinking) {
-    if (!V.thinkEl) { V.thinkEl = thinkEl('', !L.content, 'Thinking…'); V.think.append(V.thinkEl); V.tb = $('.tb', V.thinkEl); }
+    if (!V.thinkEl) { V.thinkEl = thinkEl('', !L.content, 'Thinking…'); V.think.append(V.thinkEl); V.tb = $('.tb', V.thinkEl); V.tl0 = L.tTh || Date.now(); }
     V.tb.textContent = L.thinking; V.tb.scrollTop = V.tb.scrollHeight;
-    if (L.content && V.thinkEl.open && !V.autoClosed) { V.thinkEl.open = false; V.autoClosed = true; }
+    if (L.content && !V.autoClosed) { V.thinkEl.open = false; V.autoClosed = true; V.thinkSecs = Math.max(1, Math.round((Date.now() - V.tl0) / 1000)); }
+    $('summary', V.thinkEl).lastChild.textContent = V.autoClosed ? `Thought for ${V.thinkSecs}s` : `Thinking… ${Math.round((Date.now() - V.tl0) / 1000)}s`;
   }
   if (L.content) { V.prose.innerHTML = md(L.content); V.prose.classList.add('cursor'); } else V.prose.classList.remove('cursor');
   const secs = Math.floor((Date.now() - L.t0) / 1000);

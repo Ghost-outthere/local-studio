@@ -152,6 +152,21 @@ async function viewSchedules() {
   const add = h('button', { class: 'btn primary', onclick: () => scheduleForm() }, icon('plus', 15), 'New schedule');
   const el = page('Schedules', 'Run a prompt automatically — every few minutes, daily, weekly or once. Each run opens as its own separate chat, so results never mix. Local Studio has to be running (it keeps going in the tray when you close the window).', add);
   const box = $('.page-in', el);
+  const dg = await api('digest:list');
+  if (dg.length) {
+    const unseen = dg.filter((d) => !d.seen).length;
+    box.append(h('div', { class: 'card', style: { marginBottom: '12px' } },
+      h('div', { class: 'top' }, h('div', { class: 'em' }, '📰'),
+        h('div', { style: { flex: 1 } }, h('div', { class: 'ti' }, 'Recent results ', unseen ? h('span', { class: 'pill acc' }, unseen + ' new') : null), h('div', { class: 'ds' }, 'What your scheduled runs found, newest first.')),
+        h('div', { class: 'row' },
+          unseen ? h('button', { class: 'btn primary', onclick: async (e) => { e.currentTarget.disabled = true; try { const id = await api('digest:summarize'); await openChat(id); } catch (err) { toast(cleanErr(err), 'err'); viewSchedules(); } } }, icon('sparkles', 14), 'Summarize new') : null,
+          unseen ? h('button', { class: 'btn', onclick: async () => { await api('digest:markSeen'); viewSchedules(); } }, 'Mark read') : null,
+          h('button', { class: 'btn', onclick: async () => { await api('digest:clear'); viewSchedules(); } }, 'Clear'))),
+      h('div', { style: { marginTop: '8px', display: 'grid', gap: '4px' } }, dg.slice(0, 8).map((d) => h('div', { class: 'row', style: { padding: '5px 4px', cursor: 'pointer', borderRadius: '8px', opacity: d.seen ? 0.7 : 1 }, onclick: () => openChat(d.chatId) },
+        h('span', { style: { width: '8px', height: '8px', borderRadius: '50%', background: d.error ? 'var(--danger)' : d.seen ? 'transparent' : 'var(--accent)', flex: 'none' } }),
+        h('b', { style: { flex: 'none' } }, d.name), h('span', { class: 'faint', style: { flex: 'none', fontSize: '12px' } }, new Date(d.ts).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })),
+        h('span', { class: 'muted', style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, d.error ? 'Failed: ' + d.error : d.snippet))))));
+  }
   if (!list.length) box.append(emptyState('Nothing scheduled yet', 'Try a daily briefing, a weekly summary of a folder, or an hourly check on a web page.', h('button', { class: 'btn primary', onclick: () => scheduleForm() }, 'Create your first schedule')));
   for (const s of list) {
     const last = s.history?.[0];
@@ -842,6 +857,18 @@ async function viewSettings() {
       row('Theme', null, h('select', { onchange: (e) => set({ theme: e.target.value }) }, [['dark', 'Dark'], ['light', 'Light'], ['system', 'Match Windows']].map(([v, l]) => h('option', { value: v, selected: s.theme === v }, l)))),
       row('Keep running in the tray', 'Closing the window keeps schedules running while any are active.', toggle(s.trayMode, (v) => set({ trayMode: v }))),
       row('Start with Windows', 'Starts hidden in the tray so schedules run after a reboot.', toggle(s.launchAtLogin, (v) => set({ launchAtLogin: v })))),
+    h('div', { class: 'sect' }, h('h3', {}, 'Quick ask'),
+      row('Quick-ask hotkey', 'Press it anywhere in Windows to open a small box, ask a question and get an answer with your default model. The chat is saved here.', toggle(s.quickEnabled !== false, async (v) => { await set({ quickEnabled: v }); const r = await api('quick:rebind'); if (v && !r.ok) toast('That hotkey is taken by another program. Pick a different one.', 'err'); })),
+      row('Shortcut', 'For example Control+Shift+Space or Control+Alt+K.', h('input', { value: s.quickHotkey || 'Control+Shift+Space', style: { width: '200px' }, onchange: async (e) => { await set({ quickHotkey: e.target.value.trim() || 'Control+Shift+Space' }); const r = await api('quick:rebind'); toast(r.ok ? 'Hotkey updated.' : 'Could not use that shortcut — it may be taken or mistyped.', r.ok ? undefined : 'err'); } }))),
+    h('div', { class: 'sect' }, h('h3', {}, 'Diagnostics'),
+      row('Error log', 'Errors from chats, schedules and the app itself are kept here, which helps when something goes wrong.', h('button', { class: 'btn', onclick: showLog }, 'View log'))),
+    h('div', { class: 'sect' }, h('h3', {}, 'Models for tasks'),
+      h('div', { class: 'faint', style: { marginBottom: '8px' } }, 'Pick a model for each kind of work. They show up as one-click chips at the top of the model picker. Star models in the picker to pin them to the top.'),
+      ...[['coding', 'Coding'], ['writing', 'Writing'], ['vision', 'Looking at images'], ['fast', 'Quick answers']].map(([k, lbl]) => {
+        const sel = h('select', { style: { minWidth: '240px' }, onchange: async () => { const tm = { ...(S.settings.taskModels || {}) }; if (sel.value) tm[k] = sel.value; else delete tm[k]; await set({ taskModels: tm }); } }, h('option', { value: '' }, 'Not set'));
+        chatModels().forEach((m) => sel.append(h('option', { value: m.name, selected: (s.taskModels || {})[k] === m.name }, m.display)));
+        return row(lbl, '', sel);
+      })),
     h('div', { class: 'sect' }, h('h3', {}, 'ComfyUI (images)'),
       row('Use ComfyUI', 'Lets you draw pictures with /image in any chat, and lets tool-capable models do it for you once “Images (ComfyUI)” is switched on under Connectors.', toggle(s.comfyEnabled !== false, (v) => set({ comfyEnabled: v }))),
       row('Address', 'Where ComfyUI listens. The default is ComfyUI’s own.', h('input', { value: s.comfyUrl || 'http://127.0.0.1:8188', onchange: (e) => set({ comfyUrl: e.target.value.trim() || 'http://127.0.0.1:8188' }) })),
@@ -887,4 +914,11 @@ async function viewSettings() {
       h('dl', { class: 'kv', style: { margin: '10px 0' } }, h('dt', {}, 'Version'), h('dd', {}, info.version), h('dt', {}, 'Stored in'), h('dd', {}, info.dataDir), h('dt', {}, 'Privacy'), h('dd', {}, 'Chats, skills and settings stay on this PC. The only network calls are to your Ollama server, to connectors you turn on, and to your update feed if you set one.')),
       h('button', { class: 'btn', onclick: () => api('app:openPath', { p: info.dataDir }) }, icon('folder', 15), 'Open data folder')));
   S.dataDir = info.dataDir;
+}
+
+async function showLog() {
+  const pre = h('pre', { style: { maxHeight: '55vh', overflow: 'auto', whiteSpace: 'pre-wrap', fontSize: '12px', margin: 0 } });
+  const load = async () => { const t = await api('logs:get'); pre.textContent = t || 'Nothing logged yet — no errors so far.'; pre.scrollTop = pre.scrollHeight; };
+  await load();
+  modal({ title: 'Error log', wide: true, body: pre, buttons: [{ label: 'Close' }, { label: 'Copy', onclick: () => { navigator.clipboard.writeText(pre.textContent); toast('Copied'); return false; } }, { label: 'Clear', danger: true, onclick: async () => { await api('logs:clear'); await load(); return false; } }] });
 }

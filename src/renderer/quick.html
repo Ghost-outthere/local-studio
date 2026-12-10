@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;">
+<title>Quick ask</title><link rel="stylesheet" href="styles.css">
+<style>
+html,body{margin:0;height:100%;background:transparent;overflow:hidden}
+#q{margin:8px;border:1px solid var(--border);border-radius:16px;background:var(--panel);box-shadow:var(--shadow);display:flex;flex-direction:column;height:calc(100% - 16px);overflow:hidden;color:var(--text);font:14px/1.5 'Segoe UI',system-ui,sans-serif}
+#row{display:flex;gap:8px;padding:12px 14px;align-items:flex-end;-webkit-app-region:drag}
+#in{flex:1;background:transparent;border:0;outline:0;color:var(--text);font:inherit;font-size:16px;resize:none;max-height:120px;-webkit-app-region:no-drag}
+#out{flex:1;overflow:auto;padding:0 16px 8px;white-space:pre-wrap;word-wrap:break-word;display:none}
+#foot{display:none;padding:8px 14px;border-top:1px solid var(--border);gap:8px;align-items:center;font-size:12px;color:var(--muted)}
+#foot button{background:var(--hover);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:4px 10px;cursor:pointer;font:inherit}
+#hint{color:var(--faint);font-size:12px;padding:0 16px 10px}
+</style></head>
+<body data-theme="dark"><div id="q">
+<div id="row"><textarea id="in" rows="1" placeholder="Ask anything…" autofocus spellcheck="false"></textarea></div>
+<div id="hint">Enter to ask · Esc to close · answers use your default model and no tools</div>
+<div id="out"></div>
+<div id="foot"><span id="meta"></span><span style="flex:1"></span><button id="copy">Copy</button><button id="open">Open in Local Studio</button></div>
+</div><script src="quick.js"></script></body></html>

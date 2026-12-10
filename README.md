@@ -70,3 +70,17 @@ npm run dist:signed
 ```
 
 Options: an OV/EV code-signing certificate from a CA; Azure Trusted Signing; or SignPath Foundation (free for open-source projects, applied for separately). Keep the certificate and password out of the repo (use a local secret store or CI secrets).
+
+## Newer features
+
+- **Images with ComfyUI** – type `/image a red fox in snow` in any chat (or turn on *Images (ComfyUI)* under Connectors so a model can call it). Settings → ComfyUI holds the address, the ComfyUI folder (so Local Studio can start it), the default model and image size. GPU memory is freed around each image.
+- **Work in a folder** – + menu → *Work in a folder*. The model can list, read, search and edit files there; edits and writes ask first.
+- **Run code** – Python, JavaScript and PowerShell code blocks have a *Run* button (asks first, 30 s limit, temp folder).
+- **Per-chat settings** – the gear in a chat sets temperature, context length and thinking for that chat only.
+- **Pinned models and task models** – star models in the picker; Settings → *Models for tasks* adds Coding / Writing / Vision / Quick chips to the picker.
+- **Edit a reply** and continue from it; **export** a chat as Markdown, PDF or HTML.
+- **Thinking time** – replies show “Thought for Ns” and the reasoning collapses when the answer starts.
+- **Quick ask** – press Ctrl+Shift+Space anywhere for a small box that asks your default model (change it in Settings).
+- **Voice conversation** – the speaker button next to the mic: talk, hear the answer, talk again; say “stop listening” to end.
+- **Digest** – Schedules shows recent results with a *Summarize new* button.
+- **Error log** – Settings → Diagnostics → *View log*.

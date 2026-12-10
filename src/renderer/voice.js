@@ -99,7 +99,7 @@ const Speech = {
   speak(text, onEnd) {
     this.stop();
     const t = this.clean(text);
-    if (!t) return;
+    if (!t) { onEnd && onEnd(); return; }
     const u = new SpeechSynthesisUtterance(t);
     const v = this.voices().find((x) => x.name === S.settings.ttsVoice);
     if (v) u.voice = v;

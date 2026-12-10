@@ -146,6 +146,22 @@ async function go(view) {
 
 // ---------- global interactions ----------
 document.addEventListener('click', (e) => {
+  const run = e.target.closest('[data-run]');
+  if (run) {
+    const box = run.closest('.code');
+    const code = box?.querySelector('code')?.textContent || '', lang = box?.querySelector('.code-h span')?.textContent || '';
+    confirmBox('Run this code on your PC?', 'It runs with your own user permissions in a temporary folder and stops after 30 seconds, but it can still read and change your files. Only run code you understand.', 'Run it', false).then(async (yes) => {
+      if (!yes) return;
+      run.disabled = true; run.textContent = 'Running…';
+      box.nextElementSibling?.classList.contains('code-out') && box.nextElementSibling.remove();
+      try {
+        const r = await api('code:run', { lang, code });
+        box.after(h('div', { class: 'code-out' }, h('div', { class: 'faint', style: { fontSize: '12px', marginBottom: '4px' } }, `Output · ${r.code === 0 ? 'finished' : r.code === null ? 'stopped' : 'exit code ' + r.code} · ${(r.ms / 1000).toFixed(1)}s`), h('pre', {}, r.out || '(no output)')));
+      } catch (err) { toast(cleanErr(err), 'err'); }
+      run.disabled = false; run.textContent = 'Run';
+    });
+    return;
+  }
   const save = e.target.closest('[data-save]');
   if (save) {
     const box = save.closest('.code');
@@ -260,3 +276,6 @@ async function openPalette() {
   document.body.append(back);
   draw(); input.focus();
 }
+
+window.addEventListener('error', (e) => { try { window.ls.call('logs:add', { msg: `${e.message} (${(e.filename || '').split('/').pop()}:${e.lineno})` }); } catch {} });
+window.addEventListener('unhandledrejection', (e) => { try { window.ls.call('logs:add', { msg: 'unhandled: ' + (e.reason?.message || e.reason) }); } catch {} });

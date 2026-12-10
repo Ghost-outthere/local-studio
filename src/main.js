@@ -1,6 +1,9 @@
 const { app, session, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, Notification, nativeImage, nativeTheme } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
+const { globalShortcut } = require('electron');
+const { spawn } = require('child_process');
 
 const store = require('./store');
 const ollama = require('./ollama');
@@ -34,6 +37,18 @@ const pending = new Map(); // approval id -> { resolve, chatId, key }
 const allowed = new Map(); // chatId -> Set(key) approved "for this chat"
 const pulls = new Map(); // model -> AbortController
 
+// ---- log: errors and notable events, kept in a small file so problems can be looked at later ----
+let logFile = '';
+function log(level, msg) {
+  try {
+    logFile ||= path.join(store.dataDir(), 'app.log');
+    const line = `${new Date().toISOString()} ${level} ${String(msg).replace(/\r?\n/g, ' ⏎ ').slice(0, 1200)}\n`;
+    fs.appendFileSync(logFile, line);
+    if (fs.statSync(logFile).size > 400_000) fs.writeFileSync(logFile, fs.readFileSync(logFile, 'utf8').split('\n').slice(-1500).join('\n'));
+  } catch {}
+}
+process.on('uncaughtException', (e) => log('ERROR', 'uncaught: ' + (e?.stack || e)));
+process.on('unhandledRejection', (e) => log('ERROR', 'unhandled rejection: ' + (e?.stack || e)));
 const send = (ch, payload) => { if (win && !win.isDestroyed()) win.webContents.send(ch, payload); };
 const appIcon = () => nativeImage.createFromBuffer(icon.png(256));
 
@@ -90,7 +105,7 @@ function startRun(chat) {
   send('chats:changed');
   agent.run({
     chat, signal: ac.signal,
-    emit: (e) => send('chat:event', { chatId: chat.id, ...e }),
+    emit: (e) => { if (e.type === 'error') log('ERROR', `chat "${chat.title}" (${chat.model}): ${e.message}`); send('chat:event', { chatId: chat.id, ...e }); },
     approve: (req) => askApproval(chat, req, ac.signal),
   }).finally(() => {
     runs.delete(chat.id);
@@ -128,6 +143,10 @@ async function runScheduled(s) {
   send('chats:changed');
   try {
     const last = [...chat.messages].reverse().find((m) => m.role === 'assistant' && m.content);
+    const st = store.getSettings();
+    store.setSettings({ digest: [{ id: store.uid(), name: s.name, chatId: chat.id, ts: Date.now(), error: error || '', snippet: (last?.content || '').replace(/\s+/g, ' ').slice(0, 300), seen: false }, ...(st.digest || [])].slice(0, 60) });
+    if (error) log('ERROR', `schedule "${s.name}": ${error}`);
+    send('schedules:changed');
     if (Notification.isSupported()) {
       const n = new Notification({ title: error ? `${s.name} failed` : s.name, body: error || (last?.content || 'Finished').replace(/\s+/g, ' ').slice(0, 160), icon: appIcon() });
       n.on('click', () => { showWin(); send('navigate', { chat: chat.id }); });
@@ -301,6 +320,41 @@ handle('image:generate', ({ chatId, prompt, negative, width, height, seed }) => 
   })();
   return true;
 });
+handle('chats:pickProject', async ({ id }) => {
+  const c = store.getChat(id);
+  if (!c) throw new Error('Chat not found');
+  const r = await dialog.showOpenDialog(win, { title: 'Choose the project folder this chat should work in', properties: ['openDirectory'] });
+  if (r.canceled || !r.filePaths.length) return null;
+  c.project = r.filePaths[0];
+  store.saveChat(c);
+  send('chats:changed');
+  return c;
+});
+// ---- run a code block (Python / JavaScript / PowerShell) in a throwaway folder ----
+handle('code:run', async ({ lang, code }) => {
+  const l = String(lang || '').toLowerCase();
+  const kind = { python: 'py', py: 'py', python3: 'py', javascript: 'js', js: 'js', node: 'js', powershell: 'ps', ps1: 'ps', pwsh: 'ps' }[l];
+  if (!kind) throw new Error('Running ' + (lang || 'this') + ' code is not supported yet. Python, JavaScript and PowerShell are.');
+  const dir = path.join(os.tmpdir(), 'local-studio-run-' + store.uid().slice(0, 8));
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, kind === 'py' ? 'snippet.py' : kind === 'js' ? 'snippet.js' : 'snippet.ps1');
+  fs.writeFileSync(file, String(code || ''));
+  let cmd, args, env = { ...process.env };
+  if (kind === 'js') { cmd = process.execPath; args = [file]; env.ELECTRON_RUN_AS_NODE = '1'; }
+  else if (kind === 'py') { cmd = 'python'; args = ['-X', 'utf8', file]; env.PYTHONIOENCODING = 'utf-8'; }
+  else { cmd = 'powershell.exe'; args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', file]; }
+  const t0 = Date.now();
+  return new Promise((resolve) => {
+    let out = '', done = false;
+    const p = spawn(cmd, args, { cwd: dir, env, windowsHide: true });
+    const add = (d) => { if (out.length < 24000) out += d.toString('utf8'); };
+    p.stdout.on('data', add); p.stderr.on('data', add);
+    const finish = (code, note) => { if (done) return; done = true; clearTimeout(timer); try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} resolve({ code, out: out.slice(0, 24000) + (note || ''), ms: Date.now() - t0 }); };
+    const timer = setTimeout(() => { try { p.kill(); } catch {} finish(null, '\n[stopped after 30 seconds]'); }, 30000);
+    p.on('error', (e) => finish(-1, (kind === 'py' && e.code === 'ENOENT') ? 'Python was not found on this PC. Install it from python.org and try again.' : String(e.message || e)));
+    p.on('close', (c) => finish(c));
+  });
+});
 handle('colibri:status', () => backends.status());
 handle('colibri:start', () => backends.start());
 handle('colibri:stop', () => backends.stop());
@@ -385,13 +439,107 @@ handle('code:save', async ({ text, lang }) => {
 handle('chats:update', ({ id, patch }) => {
   const c = store.getChat(id);
   if (!c) return null;
-  for (const k of ['title', 'model', 'system', 'pinned', 'toolsOff', 'think', 'library']) if (k in patch) c[k] = patch[k];
+  for (const k of ['title', 'model', 'system', 'pinned', 'toolsOff', 'think', 'library', 'project', 'temperature', 'numCtx']) if (k in patch) { if (patch[k] === null || patch[k] === '') delete c[k]; else c[k] = patch[k]; }
   store.saveChat(c);
   if (patch.model) { const r = store.getSettings().recentModels.filter((m) => m !== patch.model); store.setSettings({ recentModels: [patch.model, ...r].slice(0, 8) }); }
   send('chats:changed');
   return c;
 });
 handle('chats:delete', ({ id }) => { runs.get(id)?.ac.abort(); store.deleteChat(id); allowed.delete(id); send('chats:changed'); });
+// ---- digest of scheduled runs ----
+handle('digest:list', () => store.getSettings().digest || []);
+handle('digest:markSeen', () => { store.setSettings({ digest: (store.getSettings().digest || []).map((d) => ({ ...d, seen: true })) }); send('schedules:changed'); return true; });
+handle('digest:clear', () => { store.setSettings({ digest: [] }); send('schedules:changed'); return true; });
+handle('digest:summarize', () => {
+  const st = store.getSettings();
+  const items = (st.digest || []).filter((d) => !d.seen).slice(0, 20);
+  if (!items.length) throw new Error('Nothing new to summarize.');
+  const model = st.defaultModel || (st.recentModels || [])[0];
+  if (!model) throw new Error('Choose a default model in Settings first.');
+  const body = items.map((d) => { const c = store.getChat(d.chatId); const last = c && [...c.messages].reverse().find((m) => m.role === 'assistant' && m.content); return `### ${d.name} (${new Date(d.ts).toLocaleString()})\n${d.error ? 'FAILED: ' + d.error : (last?.content || d.snippet).slice(0, 1800)}`; }).join('\n\n');
+  const chat = store.createChat({ model, title: 'Digest · ' + new Date().toLocaleDateString([], { month: 'short', day: 'numeric' }) });
+  chat.messages.push({ id: store.uid(), role: 'user', content: `Here are the results of my scheduled tasks since I last looked. Write a short digest: one line per task with the key point, then flag anything that failed or needs my attention.\n\n${body}`, ts: Date.now() });
+  store.saveChat(chat);
+  store.setSettings({ digest: (st.digest || []).map((d) => ({ ...d, seen: true })) });
+  send('chats:changed'); send('schedules:changed');
+  const ac = new AbortController();
+  runs.set(chat.id, { ac });
+  agent.run({ chat, signal: ac.signal, unattended: true, allowActions: false, useTools: false, emit: (e) => { if (e.type === 'error') log('ERROR', 'digest: ' + e.message); send('chat:event', { chatId: chat.id, ...e }); }, approve: async () => 'deny' })
+    .finally(() => { runs.delete(chat.id); send('chats:changed'); });
+  return chat.id;
+});
+// ---- log screen ----
+handle('logs:get', () => { try { return fs.readFileSync(path.join(store.dataDir(), 'app.log'), 'utf8').split('\n').filter(Boolean).slice(-400).join('\n'); } catch { return ''; } });
+handle('logs:clear', () => { try { fs.writeFileSync(path.join(store.dataDir(), 'app.log'), ''); } catch {} return true; });
+handle('logs:add', ({ level, msg }) => { log(level === 'warn' ? 'WARN' : 'ERROR', 'ui: ' + String(msg).slice(0, 600)); return true; });
+// ---- quick ask: a small always-on-top box on a global hotkey ----
+let quickWin = null;
+function showQuick() {
+  if (quickWin && !quickWin.isDestroyed()) { quickWin.show(); quickWin.focus(); quickWin.webContents.send('quick:event', { type: 'show' }); return; }
+  const { screen } = require('electron');
+  const d = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+  quickWin = new BrowserWindow({
+    width: 680, height: 420, x: Math.round(d.x + (d.width - 680) / 2), y: Math.round(d.y + d.height * 0.18),
+    frame: false, transparent: true, resizable: false, skipTaskbar: true, alwaysOnTop: true, show: false, hasShadow: false,
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  quickWin.loadFile(path.join(__dirname, 'renderer', 'quick.html'));
+  quickWin.once('ready-to-show', () => { quickWin.show(); quickWin.focus(); });
+  quickWin.on('blur', () => { if (quickWin && !quickWin.isDestroyed() && !quickWin.webContents.isDevToolsOpened()) quickWin.hide(); });
+  quickWin.on('closed', () => { quickWin = null; });
+}
+function bindQuick() {
+  globalShortcut.unregisterAll();
+  const s = store.getSettings();
+  if (s.quickEnabled === false) return { ok: true, off: true };
+  try { return { ok: globalShortcut.register(s.quickHotkey || 'Control+Shift+Space', showQuick) }; } catch (e) { log('WARN', 'hotkey: ' + e.message); return { ok: false }; }
+}
+handle('quick:rebind', () => bindQuick());
+handle('quick:hide', () => { if (quickWin && !quickWin.isDestroyed()) quickWin.hide(); return true; });
+handle('quick:open', ({ chatId }) => { if (quickWin && !quickWin.isDestroyed()) quickWin.hide(); showWin(); send('navigate', { chat: chatId }); return true; });
+handle('quick:ask', ({ text }) => {
+  const st = store.getSettings();
+  const model = st.defaultModel || (st.recentModels || [])[0];
+  if (!model) throw new Error('Choose a default model in Local Studio → Settings first.');
+  const q = String(text || '').trim();
+  if (!q) throw new Error('Type a question.');
+  const chat = store.createChat({ model, title: 'Quick · ' + (q.length > 44 ? q.slice(0, 42) + '…' : q) });
+  chat.messages.push({ id: store.uid(), role: 'user', content: q, ts: Date.now() });
+  store.saveChat(chat);
+  send('chats:changed');
+  const ac = new AbortController();
+  runs.set(chat.id, { ac });
+  const to = (e) => { if (quickWin && !quickWin.isDestroyed()) quickWin.webContents.send('quick:event', e); };
+  agent.run({ chat, signal: ac.signal, unattended: true, allowActions: false, useTools: false, emit: (e) => { if (e.type === 'error') log('ERROR', 'quick ask: ' + e.message); to(e); send('chat:event', { chatId: chat.id, ...e }); }, approve: async () => 'deny' })
+    .finally(() => { runs.delete(chat.id); send('chats:changed'); });
+  return chat.id;
+});
+handle('chats:editMessage', ({ chatId, msgId, content }) => {
+  const c = store.getChat(chatId);
+  const m = c?.messages.find((x) => x.id === msgId);
+  if (!m) throw new Error('Message not found');
+  if (runs.has(chatId)) throw new Error('Wait for the reply to finish first.');
+  m.content = String(content ?? '');
+  m.edited = true;
+  delete c.summary; // a cached summary may describe the old text
+  store.saveChat(c);
+  return c;
+});
+// HTML or PDF export; the renderer builds the HTML (it already knows how to render Markdown)
+handle('chats:exportDoc', async ({ id, format, html }) => {
+  const c = store.getChat(id);
+  if (!c) return false;
+  const pdf = format === 'pdf';
+  const r = await dialog.showSaveDialog(win, { defaultPath: `${c.title.replace(/[\\/:*?"<>|]+/g, ' ')}.${pdf ? 'pdf' : 'html'}`, filters: [pdf ? { name: 'PDF', extensions: ['pdf'] } : { name: 'Web page', extensions: ['html'] }] });
+  if (r.canceled || !r.filePath) return false;
+  if (!pdf) { fs.writeFileSync(r.filePath, html); return r.filePath; }
+  const w = new BrowserWindow({ show: false, webPreferences: { sandbox: true, javascript: false } });
+  try {
+    await w.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
+    fs.writeFileSync(r.filePath, await w.webContents.printToPDF({ printBackground: true, pageSize: 'A4', margins: { marginType: 'default' } }));
+  } finally { w.destroy(); }
+  return r.filePath;
+});
 handle('chats:export', async ({ id }) => {
   const c = store.getChat(id);
   if (!c) return false;
@@ -682,6 +830,8 @@ app.whenReady().then(() => {
   session.defaultSession.setPermissionCheckHandler((wc, perm) => perm === 'media' && !!win && wc === win.webContents);
   createTray();
   createWindow();
+  bindQuick();
+  app.on('will-quit', () => globalShortcut.unregisterAll());
   if (process.argv.includes('--hidden')) win.once('ready-to-show', () => win.hide());
   updater.init(send);
   scheduler.start({ runJob: runScheduled, onChange: () => send('schedules:changed') });

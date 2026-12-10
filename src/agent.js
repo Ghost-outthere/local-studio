@@ -15,6 +15,8 @@ function systemPrompt(chat, settings, reg, canTools, sources) {
   if (chat.system) parts.push(chat.system);
   const mem = notes.memory.prompt();
   if (mem) parts.push(mem);
+  const proj = tools.projectContext(chat);
+  if (proj) parts.push(proj);
   parts.push(`Current date and time: ${new Date().toString()}.`);
   const last = [...chat.messages].reverse().find((m) => m.role === 'user');
   const forced = new Set(last?.skills || []);
@@ -119,7 +121,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
     for (let step = 0; step < MAX_STEPS; step++) {
       let sys = systemPrompt(chat, settings, reg, canTools, sources);
       const wire = toWire(chat);
-      const numCtx = backends.owns(chat.model) ? (info?.ctx || 8192) : Math.min(settings.numCtx || 8192, info?.ctx || 1e9);
+      const numCtx = backends.owns(chat.model) ? (info?.ctx || 8192) : Math.min(chat.numCtx || settings.numCtx || 8192, info?.ctx || 1e9);
       const removed = fit(wire, sys, numCtx, 400);
       if (removed.length) {
         let sum = '';
@@ -132,7 +134,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
       const body = {
         model: chat.model,
         messages: [{ role: 'system', content: sys }, ...wire],
-        options: { temperature: settings.temperature, num_ctx: numCtx },
+        options: { temperature: chat.temperature ?? settings.temperature, num_ctx: numCtx },
         keep_alive: settings.keepAlive || '10m',
       };
       if (canTools && reg.defs.length) body.tools = reg.defs;
@@ -143,6 +145,8 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
         for await (const part of ollama.chat(body, signal)) {
           const m = part.message || {};
           if (!partial.tFirst && (m.content || m.thinking || m.tool_calls)) partial.tFirst = Date.now();
+          if (m.thinking && !partial.tThink0) partial.tThink0 = Date.now();
+          if (m.content && partial.tThink0 && !partial.tThink1) partial.tThink1 = Date.now();
           if (m.thinking) { partial.thinking += m.thinking; emit({ type: 'delta', thinking: m.thinking }); }
           if (m.content) { partial.content += m.content; emit({ type: 'delta', content: m.content }); }
           if (m.tool_calls?.length) partial.calls.push(...m.tool_calls);
@@ -169,7 +173,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
         stats: {
           tokens: f.eval_count || 0, promptTokens: f.prompt_eval_count || 0,
           tps: genMs > 0 ? +((f.eval_count || 0) / (genMs / 1000)).toFixed(1) : 0,
-          totalMs: Date.now() - partial.t0, loadMs: Math.round((f.load_duration || 0) / 1e6), thinkingMs: partial.thinking && partial.tFirst ? undefined : undefined,
+          totalMs: Date.now() - partial.t0, loadMs: Math.round((f.load_duration || 0) / 1e6), thinkMs: partial.tThink0 ? (partial.tThink1 || Date.now()) - partial.tThink0 : undefined,
         },
       };
       if (sources.length && asst.content) asst.sources = sources.map((s) => ({ name: s.name, file: s.file, score: s.score, text: s.text.slice(0, 600) }));
