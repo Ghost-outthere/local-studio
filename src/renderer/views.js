@@ -857,13 +857,13 @@ async function viewSettings() {
     h('div', { class: 'sect' }, h('h3', {}, 'App'),
       row('Theme', null, h('select', { onchange: (e) => set({ theme: e.target.value }) }, [['dark', 'Dark'], ['light', 'Light'], ['system', 'Match Windows']].map(([v, l]) => h('option', { value: v, selected: s.theme === v }, l)))),
       row('Accent color', 'Buttons, highlights and links. Changes apply right away.', (() => {
-        const wrap = h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' } });
+        const wrap = h('div', { style: { display: 'flex', gap: '7px', alignItems: 'center', flexWrap: 'nowrap', justifyContent: 'flex-end' } });
         const pick = async (hex) => { await set({ accent: hex }); applyTheme(); draw(); };
-        const custom = h('input', { type: 'color', title: 'Custom color', value: /^#[0-9a-f]{6}$/i.test(s.accent || '') ? s.accent : '#d97757', style: { width: '30px', height: '30px', padding: '0', border: '1px solid var(--border)', borderRadius: '50%', background: 'none' }, onchange: (e) => pick(e.target.value) });
+        const custom = h('input', { type: 'color', title: 'Custom color', value: /^#[0-9a-f]{6}$/i.test(s.accent || '') ? s.accent : '#d97757', style: { width: '26px', height: '26px', flex: 'none', padding: '0', border: '1px solid var(--border)', borderRadius: '50%', background: 'none' }, onchange: (e) => pick(e.target.value) });
         const draw = () => {
           clear(wrap);
           const cur = S.settings.accent || '';
-          ACCENTS.forEach(([hex, name]) => wrap.append(h('button', { class: 'swatch', title: name, 'aria-label': name, onclick: () => pick(hex), style: { width: '24px', height: '24px', borderRadius: '50%', padding: '0', background: hex || '#d97757', border: (cur === hex ? '2px solid var(--text)' : '1px solid var(--border)'), outline: cur === hex ? '2px solid var(--bg)' : 'none', outlineOffset: '-4px' } })));
+          ACCENTS.forEach(([hex, name]) => wrap.append(h('button', { class: 'swatch', title: name, 'aria-label': name, onclick: () => pick(hex), style: { width: '22px', height: '22px', flex: 'none', borderRadius: '50%', padding: '0', background: hex || '#d97757', border: (cur === hex ? '2px solid var(--text)' : '1px solid var(--border)'), outline: cur === hex ? '2px solid var(--bg)' : 'none', outlineOffset: '-4px' } })));
           wrap.append(custom);
         };
         draw();
