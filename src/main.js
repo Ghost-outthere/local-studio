@@ -288,19 +288,20 @@ handle('comfy:browse', async () => {
 });
 handle('image:get', ({ file }) => comfy.dataUrl(file));
 handle('image:save', async ({ file }) => {
-  const r = await dialog.showSaveDialog(win, { defaultPath: 'image.png', filters: [{ name: 'PNG image', extensions: ['png'] }] });
+  const vid = /\.mp4$/i.test(String(file));
+  const r = await dialog.showSaveDialog(win, { defaultPath: vid ? 'video.mp4' : 'image.png', filters: [vid ? { name: 'MP4 video', extensions: ['mp4'] } : { name: 'PNG image', extensions: ['png'] }] });
   if (r.canceled || !r.filePath) return false;
   fs.copyFileSync(comfy.filePath(file), r.filePath);
   return r.filePath;
 });
-handle('image:generate', ({ chatId, prompt, negative, width, height, seed }) => {
+handle('image:generate', ({ chatId, prompt, negative, width, height, seed, kind, preset, frames }) => {
   const chat = store.getChat(chatId);
   if (!chat) throw new Error('Chat not found');
   if (runs.has(chatId)) throw new Error('This chat is already generating.');
   prompt = String(prompt || '').trim();
-  if (!prompt) throw new Error('Describe the image you want after /image.');
+  if (!prompt) throw new Error('Describe what you want after /image or /video.');
   const emit = (e) => send('chat:event', { chatId, ...e });
-  chat.messages.push({ id: store.uid(), role: 'user', content: prompt, imageRequest: true, ts: Date.now() });
+  chat.messages.push({ id: store.uid(), role: 'user', content: prompt, imageRequest: true, ...(kind === 'video' ? { videoRequest: true } : {}), ts: Date.now() });
   if (!chat.title || chat.title === 'New chat') chat.title = prompt.length > 52 ? prompt.slice(0, 50).trimEnd() + '…' : prompt;
   store.saveChat(chat);
   const ac = new AbortController();
@@ -309,8 +310,8 @@ handle('image:generate', ({ chatId, prompt, negative, width, height, seed }) => 
   emit({ type: 'start', model: 'ComfyUI' });
   (async () => {
     try {
-      const img = await comfy.generate({ prompt, negative, width, height, seed }, { signal: ac.signal, onStatus: (text) => emit({ type: 'notice', text }) });
-      const asst = { id: store.uid(), role: 'assistant', content: '', gen: [img], model: 'ComfyUI · ' + img.checkpoint.replace(/\.(safetensors|ckpt)$/i, ''), ts: Date.now(), stats: { totalMs: img.ms } };
+      const img = await comfy.generate({ kind, prompt, negative, width, height, seed, preset, frames }, { signal: ac.signal, onStatus: (text) => emit({ type: 'notice', text }) });
+      const asst = { id: store.uid(), role: 'assistant', content: '', gen: [img], model: 'ComfyUI · ' + img.label, ts: Date.now(), stats: { totalMs: img.ms } };
       chat.messages.push(asst); store.saveChat(chat);
       emit({ type: 'assistant', message: asst });
     } catch (e) {

@@ -99,6 +99,14 @@ const BUILTIN = {
         const img = await require('./comfy').generate({ prompt, negative: negative_prompt || '', width, height }, { signal });
         return { text: `Image generated and shown to the user (${img.width}x${img.height}, ${Math.round(img.ms / 1000)}s). Briefly say what you made.`, gen: [img] };
       },
+    }, {
+      name: 'generate_video', risk: 'act',
+      description: 'Generate a short video clip (a few seconds) from a text description using the local ComfyUI. It takes 10 to 30 minutes and is shown to the user automatically. Describe the subject, action, camera and style.',
+      parameters: { type: 'object', properties: { prompt: { type: 'string', description: 'What happens in the clip, in detail' }, negative_prompt: { type: 'string' } }, required: ['prompt'] },
+      run: async ({ prompt, negative_prompt }, { signal }) => {
+        const v = await require('./comfy').generate({ kind: 'video', prompt, negative: negative_prompt || '' }, { signal });
+        return { text: `Video generated and shown to the user (${v.secs}s, ${v.width}x${v.height}). Briefly say what you made.`, gen: [v] };
+      },
     }],
   },
   files: {

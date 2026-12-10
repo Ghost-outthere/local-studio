@@ -28,7 +28,7 @@ const getJson = async (p, ms) => { const r = await api(p, {}, ms); if (!r.ok) th
 // ---------- install detection & lifecycle ----------
 function launcherIn(dir) {
   if (!dir || !fs.existsSync(dir)) return null;
-  for (const f of ['run_nvidia_gpu.bat', 'run_cpu.bat']) if (fs.existsSync(path.join(dir, f))) return { kind: 'bat', file: path.join(dir, f), cwd: dir };
+  for (const f of ['run_nvidia_gpu.bat', 'run-comfyui.bat', 'run_cpu.bat']) if (fs.existsSync(path.join(dir, f))) return { kind: 'bat', file: path.join(dir, f), cwd: dir };
   const py = path.join(dir, 'python_embeded', 'python.exe'), main = path.join(dir, 'ComfyUI', 'main.py');
   if (fs.existsSync(py) && fs.existsSync(main)) return { kind: 'py', py, main, cwd: dir };
   return null;
@@ -64,13 +64,9 @@ async function status() {
     out.running = true; out.gpu = st.devices?.[0] ? { name: st.devices[0].name, vramFree: st.devices[0].vram_free, vramTotal: st.devices[0].vram_total } : null;
     out.version = st.system?.comfyui_version || '';
     out.checkpoints = await checkpoints().catch(() => []);
+    out.presets = await presets().catch(() => ({ image: [], video: [] }));
   } catch (e) { out.error = String(e.message || e); }
   return out;
-}
-async function checkpoints() {
-  const j = await getJson('/object_info/CheckpointLoaderSimple', 5000);
-  const list = j?.CheckpointLoaderSimple?.input?.required?.ckpt_name?.[0];
-  return Array.isArray(list) ? list : [];
 }
 async function start(onStatus) {
   if ((await status()).running) return { already: true };
@@ -91,91 +87,191 @@ function stop() {
   });
 }
 
-// ---------- generation ----------
+// ---------- what this ComfyUI can do: presets built from the models that are actually installed ----------
+async function nodeInfo(name) {
+  try { const r = await api('/object_info/' + name, {}, 6000); if (!r.ok) return null; const j = await r.json(); return j[name] || null; } catch { return null; }
+}
+const listOf = (info, field) => { const v = info?.input?.required?.[field]?.[0]; return Array.isArray(v) ? v : []; };
+async function inventory() {
+  const [gguf, unet, vae, clip, ckpt, vhs, ltxLat, wan22Lat] = await Promise.all(['UnetLoaderGGUF', 'UNETLoader', 'VAELoader', 'CLIPLoader', 'CheckpointLoaderSimple', 'VHS_VideoCombine', 'EmptyLTXVLatentVideo', 'Wan22ImageToVideoLatent'].map(nodeInfo));
+  return { gguf: listOf(gguf, 'unet_name'), unet: listOf(unet, 'unet_name'), vae: listOf(vae, 'vae_name'), clip: listOf(clip, 'clip_name'), ckpt: listOf(ckpt, 'ckpt_name'), vhs: !!vhs, ltxLat: !!ltxLat, wan22Lat: !!wan22Lat, hasGguf: !!gguf };
+}
+const NEG_VIDEO = 'blurry, distorted, deformed hands, extra fingers, jerky motion, static, low quality, text, watermark';
+const vhsOut = (images, fps) => ({ class_type: 'VHS_VideoCombine', inputs: { images, frame_rate: fps, loop_count: 0, filename_prefix: 'LocalStudio', format: 'video/h264-mp4', pix_fmt: 'yuv420p', crf: 19, save_metadata: false, trim_to_audio: false, pingpong: false, save_output: false } });
+
+const PRESETS = [
+  { id: 'zimage', kind: 'image', label: 'Z-Image Turbo (fast, good quality)',
+    ok: (v) => v.hasGguf && v.gguf.includes('z_image_turbo-Q5_K_M.gguf') && v.clip.includes('qwen_3_4b_fp8_mixed.safetensors') && v.vae.includes('ae.safetensors'),
+    build: (p) => ({
+      1: { class_type: 'UnetLoaderGGUF', inputs: { unet_name: 'z_image_turbo-Q5_K_M.gguf' } },
+      2: { class_type: 'CLIPLoader', inputs: { clip_name: 'qwen_3_4b_fp8_mixed.safetensors', type: 'lumina2', device: 'default' } },
+      3: { class_type: 'VAELoader', inputs: { vae_name: 'ae.safetensors' } },
+      4: { class_type: 'ModelSamplingAuraFlow', inputs: { model: ['1', 0], shift: 3.0 } },
+      5: { class_type: 'CLIPTextEncode', inputs: { text: p.prompt, clip: ['2', 0] } },
+      6: { class_type: 'ConditioningZeroOut', inputs: { conditioning: ['5', 0] } },
+      7: { class_type: 'EmptySD3LatentImage', inputs: { width: p.width, height: p.height, batch_size: 1 } },
+      8: { class_type: 'KSampler', inputs: { model: ['4', 0], positive: ['5', 0], negative: ['6', 0], latent_image: ['7', 0], seed: p.seed, steps: p.steps || 8, cfg: 1.0, sampler_name: 'res_multistep', scheduler: 'simple', denoise: 1 } },
+      9: { class_type: 'VAEDecode', inputs: { samples: ['8', 0], vae: ['3', 0] } },
+      10: { class_type: 'PreviewImage', inputs: { images: ['9', 0] } },
+    }) },
+  { id: 'wan22-5b', kind: 'video', label: 'Wan 2.2 5B (video)', size: [640, 640], frames: 49, fps: 24,
+    ok: (v) => v.vhs && v.wan22Lat && v.unet.includes('wan2.2_ti2v_5B_fp16.safetensors') && v.clip.includes('umt5_xxl_fp8_e4m3fn_scaled.safetensors') && v.vae.includes('wan2.2_vae.safetensors'),
+    build: (p) => ({
+      1: { class_type: 'UNETLoader', inputs: { unet_name: 'wan2.2_ti2v_5B_fp16.safetensors', weight_dtype: 'default' } },
+      2: { class_type: 'CLIPLoader', inputs: { clip_name: 'umt5_xxl_fp8_e4m3fn_scaled.safetensors', type: 'wan', device: 'default' } },
+      3: { class_type: 'VAELoader', inputs: { vae_name: 'wan2.2_vae.safetensors' } },
+      5: { class_type: 'CLIPTextEncode', inputs: { text: p.prompt, clip: ['2', 0] } },
+      6: { class_type: 'CLIPTextEncode', inputs: { text: p.negative || NEG_VIDEO, clip: ['2', 0] } },
+      7: { class_type: 'Wan22ImageToVideoLatent', inputs: { vae: ['3', 0], width: p.width, height: p.height, length: p.frames, batch_size: 1 } },
+      8: { class_type: 'ModelSamplingSD3', inputs: { model: ['1', 0], shift: 8.0 } },
+      9: { class_type: 'KSampler', inputs: { model: ['8', 0], seed: p.seed, steps: p.steps || 20, cfg: 5.0, sampler_name: 'uni_pc', scheduler: 'simple', positive: ['5', 0], negative: ['6', 0], latent_image: ['7', 0], denoise: 1.0 } },
+      10: { class_type: 'VAEDecode', inputs: { samples: ['9', 0], vae: ['3', 0] } },
+      11: vhsOut(['10', 0], 24),
+    }) },
+  { id: 'wan22-14b', kind: 'video', label: 'Wan 2.2 14B (video, slower, better)', size: [480, 480], frames: 33, fps: 16,
+    ok: (v) => v.vhs && v.hasGguf && v.gguf.includes('Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf') && v.gguf.includes('Wan2.2-T2V-A14B-LowNoise-Q4_K_M.gguf') && v.vae.includes('Wan2_1_VAE_bf16.safetensors') && v.clip.includes('umt5_xxl_fp8_e4m3fn_scaled.safetensors'),
+    build: (p) => {
+      const steps = p.steps || 8, split = Math.floor(steps / 2);
+      return {
+        1: { class_type: 'UnetLoaderGGUF', inputs: { unet_name: 'Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf' } },
+        2: { class_type: 'UnetLoaderGGUF', inputs: { unet_name: 'Wan2.2-T2V-A14B-LowNoise-Q4_K_M.gguf' } },
+        3: { class_type: 'CLIPLoader', inputs: { clip_name: 'umt5_xxl_fp8_e4m3fn_scaled.safetensors', type: 'wan', device: 'default' } },
+        4: { class_type: 'VAELoader', inputs: { vae_name: 'Wan2_1_VAE_bf16.safetensors' } },
+        5: { class_type: 'ModelSamplingSD3', inputs: { model: ['1', 0], shift: 5.0 } },
+        6: { class_type: 'ModelSamplingSD3', inputs: { model: ['2', 0], shift: 5.0 } },
+        7: { class_type: 'CLIPTextEncode', inputs: { text: p.prompt, clip: ['3', 0] } },
+        8: { class_type: 'CLIPTextEncode', inputs: { text: p.negative || NEG_VIDEO, clip: ['3', 0] } },
+        10: { class_type: 'EmptyHunyuanLatentVideo', inputs: { width: p.width, height: p.height, length: p.frames, batch_size: 1 } },
+        11: { class_type: 'KSamplerAdvanced', inputs: { model: ['5', 0], add_noise: 'enable', noise_seed: p.seed, steps, cfg: 3.5, sampler_name: 'euler', scheduler: 'simple', positive: ['7', 0], negative: ['8', 0], latent_image: ['10', 0], start_at_step: 0, end_at_step: split, return_with_leftover_noise: 'enable' } },
+        12: { class_type: 'KSamplerAdvanced', inputs: { model: ['6', 0], add_noise: 'disable', noise_seed: 0, steps, cfg: 3.5, sampler_name: 'euler', scheduler: 'simple', positive: ['7', 0], negative: ['8', 0], latent_image: ['11', 0], start_at_step: split, end_at_step: 10000, return_with_leftover_noise: 'disable' } },
+        13: { class_type: 'VAEDecodeTiled', inputs: { samples: ['12', 0], vae: ['4', 0], tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 8 } },
+        14: vhsOut(['13', 0], 16),
+      };
+    } },
+  { id: 'ltxv-13b', kind: 'video', label: 'LTX-Video 13B distilled (video, fast)', size: [512, 512], frames: 65, fps: 25,
+    ok: (v) => v.vhs && v.ltxLat && v.hasGguf && v.gguf.includes('LTXV-13B-0.9.8-distilled-Q4_K_M.gguf') && v.vae.includes('LTXV-13B-0.9.8-distilled-VAE.safetensors') && v.clip.includes('t5xxl_fp8_e4m3fn_scaled.safetensors'),
+    build: (p) => ({
+      1: { class_type: 'UnetLoaderGGUF', inputs: { unet_name: 'LTXV-13B-0.9.8-distilled-Q4_K_M.gguf' } },
+      2: { class_type: 'CLIPLoader', inputs: { clip_name: 't5xxl_fp8_e4m3fn_scaled.safetensors', type: 'ltxv', device: 'default' } },
+      3: { class_type: 'VAELoader', inputs: { vae_name: 'LTXV-13B-0.9.8-distilled-VAE.safetensors' } },
+      5: { class_type: 'CLIPTextEncode', inputs: { text: p.prompt, clip: ['2', 0] } },
+      6: { class_type: 'CLIPTextEncode', inputs: { text: p.negative || 'low quality, worst quality, deformed, distorted, motion smear, blurry', clip: ['2', 0] } },
+      7: { class_type: 'EmptyLTXVLatentVideo', inputs: { width: p.width, height: p.height, length: p.frames, batch_size: 1 } },
+      8: { class_type: 'LTXVConditioning', inputs: { positive: ['5', 0], negative: ['6', 0], frame_rate: 25.0 } },
+      9: { class_type: 'ManualSigmas', inputs: { sigmas: '1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0' } },
+      10: { class_type: 'KSamplerSelect', inputs: { sampler_name: 'euler' } },
+      11: { class_type: 'SamplerCustom', inputs: { model: ['1', 0], add_noise: true, noise_seed: p.seed, cfg: 1.0, positive: ['8', 0], negative: ['8', 1], sampler: ['10', 0], sigmas: ['9', 0], latent_image: ['7', 0] } },
+      12: { class_type: 'VAEDecode', inputs: { samples: ['11', 0], vae: ['3', 0] } },
+      13: vhsOut(['12', 0], 25),
+    }) },
+];
+// plain "checkpoint" models (SD / SDXL / Flux checkpoints) become presets named ckpt:<file>
+function ckptPreset(name) {
+  const rc = recipe(name);
+  return { id: 'ckpt:' + name, kind: 'image', label: name.replace(/\.(safetensors|ckpt)$/i, ''), ckpt: name,
+    build: (p, v) => ({
+      1: { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: name } },
+      2: { class_type: 'CLIPTextEncode', inputs: { text: p.prompt, clip: ['1', 1] } },
+      3: { class_type: 'CLIPTextEncode', inputs: { text: p.negative || '', clip: ['1', 1] } },
+      4: { class_type: rc.flux && v.sd3Latent ? 'EmptySD3LatentImage' : 'EmptyLatentImage', inputs: { width: p.width, height: p.height, batch_size: 1 } },
+      5: { class_type: 'KSampler', inputs: { model: ['1', 0], positive: ['2', 0], negative: ['3', 0], latent_image: ['4', 0], seed: p.seed, steps: p.steps || rc.steps, cfg: rc.cfg, sampler_name: rc.sampler, scheduler: rc.scheduler, denoise: 1 } },
+      6: { class_type: 'VAEDecode', inputs: { samples: ['5', 0], vae: ['1', 2] } },
+      7: { class_type: 'PreviewImage', inputs: { images: ['6', 0] } },
+    }) };
+}
 function recipe(name) {
   if (/flux/i.test(name)) return { steps: /schnell/i.test(name) ? 4 : 20, cfg: 1, sampler: 'euler', scheduler: 'simple', flux: true };
   if (/turbo|lightning|lcm|hyper/i.test(name)) return { steps: 6, cfg: 2, sampler: 'euler_ancestral', scheduler: 'normal' };
   return { steps: 25, cfg: 7, sampler: 'dpmpp_2m', scheduler: 'karras' };
 }
+async function available() {
+  const v = await inventory();
+  v.sd3Latent = !!(await nodeInfo('EmptySD3LatentImage'));
+  const all = [...PRESETS.filter((x) => x.ok(v)), ...v.ckpt.filter((n) => !/3d|trellis|triposr|hunyuan3d/i.test(n)).map(ckptPreset)];
+  return { v, all };
+}
+async function presets() {
+  const { all } = await available();
+  const pub = (x) => ({ id: x.id, label: x.label });
+  return { image: all.filter((x) => x.kind === 'image').map(pub), video: all.filter((x) => x.kind === 'video').map(pub) };
+}
+async function checkpoints() { return (await inventory()).ckpt; }
 const imgDir = () => { const d = store.p('images'); fs.mkdirSync(d, { recursive: true }); return d; };
 
 async function freeLlmMemory(onStatus) {
   try {
     const loaded = (await ollama.ps()).models || [];
     if (!loaded.length) return;
-    onStatus?.('Freeing GPU memory from loaded language modelsâ€¦');
+    onStatus?.('Freeing GPU memory from loaded language models…');
     for (const m of loaded) await ollama.unload(m.name).catch(() => {});
     await sleep(1500);
   } catch {}
 }
 
-async function generate({ prompt, negative = '', width, height, steps, seed, checkpoint }, { signal, onStatus } = {}) {
+async function generate({ kind = 'image', prompt, negative = '', width, height, steps, seed, preset, frames }, { signal, onStatus } = {}) {
   const c = cfg();
   if (!c.enabled) throw new Error('ComfyUI is turned off in Settings.');
   prompt = String(prompt || '').trim();
-  if (!prompt) throw new Error('Describe the image you want.');
+  if (!prompt) throw new Error('Describe what you want.');
+  const isVideo = kind === 'video';
   const t0 = Date.now();
   if (!(await status()).running) await start(onStatus);
-  const cks = await checkpoints();
-  if (!cks.length) throw new Error('ComfyUI has no checkpoint models. Put one in its models/checkpoints folder, then try again.');
-  const ck = [checkpoint, c.checkpoint].find((x) => x && cks.includes(x)) || cks[0];
-  const rc = recipe(ck);
-  width = Math.max(512, Math.min(2048, Math.round((width || c.size) / 8) * 8));
-  height = Math.max(512, Math.min(2048, Math.round((height || c.size) / 8) * 8));
+  const { v, all } = await available();
+  const pool = all.filter((x) => x.kind === (isVideo ? 'video' : 'image'));
+  if (!pool.length) throw new Error(isVideo
+    ? 'This ComfyUI has no video model set up that Local Studio knows (Wan 2.2 5B or 14B, LTX-Video 13B), or the VideoHelperSuite node is missing.'
+    : 'ComfyUI has no image models Local Studio can use. Put a checkpoint in models/checkpoints, or install Z-Image Turbo.');
+  const want = [preset, isVideo ? c.videoPreset : c.imagePreset, !isVideo && c.checkpoint ? 'ckpt:' + c.checkpoint : ''].find((id) => id && pool.some((x) => x.id === id));
+  const pr = pool.find((x) => x.id === want) || pool[0];
+  const round8 = (n) => Math.max(256, Math.min(2048, Math.round(n / 8) * 8));
+  const w = round8(width || (isVideo ? pr.size[0] : c.size)), h = round8(height || (isVideo ? pr.size[1] : c.size));
+  const nFrames = isVideo ? (() => { const f = Math.max(9, Math.min(161, Math.round(((frames || pr.frames) - 1) / 4) * 4 + 1)); return f; })() : 1;
   seed = Number.isFinite(+seed) && seed !== undefined && seed !== null && seed !== '' ? Math.floor(+seed) : crypto.randomInt(0, 2 ** 31);
-  let latent = 'EmptyLatentImage';
-  if (rc.flux) { try { const r = await api('/object_info/EmptySD3LatentImage', {}, 4000); if (r.ok) latent = 'EmptySD3LatentImage'; } catch {} }
   if (c.free) await freeLlmMemory(onStatus);
-  const wf = {
-    1: { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: ck } },
-    2: { class_type: 'CLIPTextEncode', inputs: { text: prompt, clip: ['1', 1] } },
-    3: { class_type: 'CLIPTextEncode', inputs: { text: negative, clip: ['1', 1] } },
-    4: { class_type: latent, inputs: { width, height, batch_size: 1 } },
-    5: { class_type: 'KSampler', inputs: { model: ['1', 0], positive: ['2', 0], negative: ['3', 0], latent_image: ['4', 0], seed, steps: steps || rc.steps, cfg: rc.cfg, sampler_name: rc.sampler, scheduler: rc.scheduler, denoise: 1 } },
-    6: { class_type: 'VAEDecode', inputs: { samples: ['5', 0], vae: ['1', 2] } },
-    // PreviewImage keeps results in ComfyUI's temp folder instead of its output folder
-    7: { class_type: 'PreviewImage', inputs: { images: ['6', 0] } },
-  };
-  onStatus?.(`Generating with ${ck.replace(/\.(safetensors|ckpt)$/i, '')} (${width}Ã—${height})â€¦ the first image also loads the model, which can take a while.`);
-  let r = await api('/prompt', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: wf, client_id: 'local-studio' }), signal }, 30000);
+  const wf = pr.build({ prompt, negative, width: w, height: h, steps, seed, frames: nFrames }, v);
+  onStatus?.(isVideo
+    ? `Making a ${(nFrames / pr.fps).toFixed(1)}s video with ${pr.label} (${w}×${h})… this can take 10–30 minutes on a graphics card with limited memory. You can keep using Local Studio meanwhile.`
+    : `Generating with ${pr.label} (${w}×${h})… the first image also loads the model, which can take a while.`);
+  const r = await api('/prompt', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: wf, client_id: 'local-studio' }), signal }, 30000);
   if (!r.ok) {
     let msg = await r.text(); try { const j = JSON.parse(msg); msg = Object.values(j.node_errors || {}).map((n) => (n.errors || []).map((e) => e.message + (e.details ? ' (' + e.details + ')' : '')).join('; ')).filter(Boolean).join(' | ') || j.error?.message || msg; } catch {}
     throw new Error('ComfyUI rejected the job: ' + String(msg).slice(0, 400));
   }
   const { prompt_id } = await r.json();
   let entry = null;
-  const deadline = Date.now() + 25 * 60 * 1000;
+  const deadline = Date.now() + (isVideo ? 90 : 25) * 60 * 1000;
   while (Date.now() < deadline) {
     if (signal?.aborted) { api('/interrupt', { method: 'POST' }, 3000).catch(() => {}); throw Object.assign(new Error('Stopped'), { name: 'AbortError' }); }
-    await sleep(900);
+    await sleep(isVideo ? 2500 : 900);
     try {
-      const h = await getJson('/history/' + prompt_id, 6000);
-      if (h[prompt_id]) {
-        const st = h[prompt_id].status;
+      const hh = await getJson('/history/' + prompt_id, 8000);
+      if (hh[prompt_id]) {
+        const st = hh[prompt_id].status;
         if (st?.status_str === 'error') {
           const m = (st.messages || []).find((x) => x[0] === 'execution_error');
-          throw new Error('ComfyUI failed: ' + (m?.[1]?.exception_message || 'execution error').slice(0, 400) + (/out of memory|oom/i.test(JSON.stringify(m || '')) ? ' â€” not enough GPU memory. Stop Colibri on the Models screen or lower the image size.' : ''));
+          throw new Error('ComfyUI failed: ' + (m?.[1]?.exception_message || 'execution error').slice(0, 400) + (/out of memory|oom/i.test(JSON.stringify(m || '')) ? ' — not enough GPU memory. Stop Colibri on the Models screen or lower the size.' : ''));
         }
-        if (h[prompt_id].outputs && Object.keys(h[prompt_id].outputs).length) { entry = h[prompt_id]; break; }
+        if (hh[prompt_id].outputs && Object.keys(hh[prompt_id].outputs).length) { entry = hh[prompt_id]; break; }
       }
     } catch (e) { if (/ComfyUI failed/.test(e.message)) throw e; }
   }
-  if (!entry) throw new Error('ComfyUI took too long to finish this image.');
-  const im = Object.values(entry.outputs).flatMap((o) => o.images || [])[0];
-  if (!im) throw new Error('ComfyUI finished but returned no image.');
-  const vr = await api(`/view?filename=${encodeURIComponent(im.filename)}&subfolder=${encodeURIComponent(im.subfolder || '')}&type=${encodeURIComponent(im.type || 'temp')}`, {}, 30000);
-  if (!vr.ok) throw new Error('Could not download the image from ComfyUI (HTTP ' + vr.status + ').');
-  const file = crypto.randomUUID() + '.png';
+  if (!entry) throw new Error('ComfyUI took too long to finish.');
+  const outs = Object.values(entry.outputs);
+  const im = isVideo ? outs.flatMap((o) => o.gifs || o.videos || [])[0] : outs.flatMap((o) => o.images || [])[0];
+  if (!im) throw new Error('ComfyUI finished but returned no ' + (isVideo ? 'video' : 'image') + '.');
+  const vr = await api(`/view?filename=${encodeURIComponent(im.filename)}&subfolder=${encodeURIComponent(im.subfolder || '')}&type=${encodeURIComponent(im.type || 'temp')}`, {}, 120000);
+  if (!vr.ok) throw new Error('Could not download the result from ComfyUI (HTTP ' + vr.status + ').');
+  const file = crypto.randomUUID() + (isVideo ? '.mp4' : '.png');
   fs.writeFileSync(path.join(imgDir(), file), Buffer.from(await vr.arrayBuffer()));
   if (c.free) api('/free', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ unload_models: true, free_memory: true }) }, 5000).catch(() => {});
-  return { file, prompt, negative, width, height, seed, checkpoint: ck, ms: Date.now() - t0 };
+  return { file, kind: isVideo ? 'video' : 'image', prompt, negative, width: w, height: h, seed, preset: pr.id, label: pr.label, checkpoint: pr.ckpt || pr.label, frames: isVideo ? nFrames : undefined, secs: isVideo ? +(nFrames / pr.fps).toFixed(1) : undefined, ms: Date.now() - t0 };
 }
 
 function dataUrl(file) {
   const p = path.join(imgDir(), path.basename(String(file)));
   if (!fs.existsSync(p)) return '';
-  return 'data:image/png;base64,' + fs.readFileSync(p).toString('base64');
+  return (/\.mp4$/i.test(p) ? 'data:video/mp4;base64,' : 'data:image/png;base64,') + fs.readFileSync(p).toString('base64');
 }
 const filePath = (file) => path.join(imgDir(), path.basename(String(file)));
 
-module.exports = { status, start, stop, find, generate, dataUrl, filePath, launcherIn, checkpoints };
+module.exports = { status, start, stop, find, generate, dataUrl, filePath, launcherIn, checkpoints, presets };

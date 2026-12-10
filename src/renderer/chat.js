@@ -399,6 +399,7 @@ function openAddMenu() {
     item('image', 'Add photos', m && !m.vision ? `${m.display} can’t see images` : 'Images for vision models', pickImages),
     h('div', { style: { height: '1px', background: 'var(--border)', margin: '4px 0' } }),
     item('speaker', 'Voice conversation', 'Talk to the model and hear it answer, hands-free', () => toggleConvo()),
+    item('image', 'Generate a video', 'Short clip with Wan or LTX (type /video and a description)', () => { C.ta.value = '/video '; autosize(); C.ta.focus(); }),
     item('image', 'Generate an image', 'Draw with ComfyUI (type /image and a description)', () => { C.ta.value = '/image '; autosize(); C.ta.focus(); }),
     item('folder', 'Work in a folder', S.chat.project ? 'Now: ' + S.chat.project.split(/[\\/]/).pop() : 'Let the model read, search and edit a project', () => pickProject()),
     item('book', 'Saved prompts', 'Insert one of your prompts', () => openPromptsMenu()),
@@ -492,7 +493,7 @@ async function slashCheck() {
   if (!m) { if (openPop?.el.classList.contains('slashpop')) closePopover(); return; }
   if (!S.skills.length) S.skills = await api('skills:list');
   const q = m[1].toLowerCase();
-  const found = [{ name: 'image', description: 'Draw a picture with ComfyUI — /image a red fox in snow', enabled: true }, ...S.skills].filter((s) => s.enabled && s.name.toLowerCase().includes(q)).slice(0, 30);
+  const found = [{ name: 'image', description: 'Draw a picture with ComfyUI — /image a red fox in snow', enabled: true }, { name: 'video', description: 'Make a short video with ComfyUI — /video a fox running through snow', enabled: true }, ...S.skills].filter((s) => s.enabled && s.name.toLowerCase().includes(q)).slice(0, 30);
   if (!found.length) return closePopover();
   const list = h('div', { class: 'picker-list', style: { width: '420px' } }, found.map((s, i) => h('button', { class: 'pick' + (i === 0 ? ' sel' : ''), onclick: () => insertSkill(s.name) },
     h('div', { class: 'main' }, h('div', { class: 'nm' }, '/' + s.name), h('div', { class: 'sub' }, (s.description || '').slice(0, 110))))));
@@ -529,18 +530,20 @@ async function sendMessage() {
   if (!modelByName(chat.model) && S.models.length) { toast(chat.model.startsWith('colibri::') ? `Colibri isn't running (or doesn't serve "${chat.model.slice(9)}"). Start it from the Models screen, or choose another model.` : `"${chat.model}" isn't installed. Choose another model.`, 'err'); return openModelPicker(C.modelBtn, { current: '', onPick: setModel }); }
   // a plain-English request to draw something: offer to send it to ComfyUI (works with any model, tools or not)
   if (!/^\//.test(text) && !S.attach.length && !S.files.length && S.settings.comfyEnabled !== false && S.settings.comfyDir
-      && (/^\s*(please\s+)?(can you\s+|could you\s+)?(draw|paint|sketch)\b/i.test(text) || /\b(generate|create|make|render|design|draw|paint)\b[^.\n]{0,40}\b(image|picture|photo|illustration|artwork|drawing|painting|wallpaper)\b/i.test(text))) {
-    const yes = await confirmBox('Draw this with ComfyUI?', 'This sounds like a request for a picture. Language models can’t draw, but ComfyUI can. (You can also type /image and a description any time.)', 'Draw it', false);
-    if (yes) { text = '/image ' + text.replace(/^\s*(please\s+)?(can you\s+|could you\s+)?(draw|paint|sketch|generate|create|make|render)( me)?( an?| the)?( image| picture| photo| illustration| drawing)?( of)?\s*/i, '').trim(); C.ta.value = text; }
+      && (/^\s*(please\s+)?(can you\s+|could you\s+)?(draw|paint|sketch)\b/i.test(text) || /\b(generate|create|make|render|design|draw|paint|animate)\b[^.\n]{0,40}\b(image|picture|photo|illustration|artwork|drawing|painting|wallpaper|video|clip|animation)\b/i.test(text))) {
+    const isVid = /\b(video|clip|animation|animate)\b/i.test(text);
+    const yes = await confirmBox(isVid ? 'Make this video with ComfyUI?' : 'Draw this with ComfyUI?', isVid ? 'This sounds like a request for a video. Language models can’t make one, but ComfyUI can (it takes 10–30 minutes). You can also type /video and a description any time.' : 'This sounds like a request for a picture. Language models can’t draw, but ComfyUI can. (You can also type /image and a description any time.)', isVid ? 'Make it' : 'Draw it', false);
+    if (yes) { text = (isVid ? '/video ' : '/image ') + text.replace(/^\s*(please\s+)?(can you\s+|could you\s+)?(draw|paint|sketch|generate|create|make|render|animate)( me)?( an?| the)?( image| picture| photo| illustration| drawing| video| clip| animation)?( of)?\s*/i, '').trim(); C.ta.value = text; }
   }
   // /image <prompt>: draw with ComfyUI instead of asking the language model
-  const im = text.match(/^\/image\s+([\s\S]+)$/i);
+  const im = text.match(/^\/(image|video)\s+([\s\S]+)$/i);
   if (im) {
+    const kind = im[1].toLowerCase(); im[1] = im[2];
     C.ta.value = ''; S.drafts[chat.id] = ''; autosize(); closePopover();
-    chat.messages.push({ id: 'tmp' + Date.now(), role: 'user', content: im[1].trim(), imageRequest: true, ts: Date.now() });
+    chat.messages.push({ id: 'tmp' + Date.now(), role: 'user', content: im[1].trim(), imageRequest: true, videoRequest: kind === 'video', ts: Date.now() });
     S.running.add(chat.id); S.live[chat.id] = { content: '', thinking: '', t0: Date.now(), notices: [] }; C.stick = true;
     renderThread(); syncControls(); renderSidebar();
-    try { await api('image:generate', { chatId: chat.id, prompt: im[1] }); }
+    try { await api('image:generate', { chatId: chat.id, prompt: im[1], kind }); }
     catch (e) { toast(cleanErr(e), 'err'); S.running.delete(chat.id); delete S.live[chat.id]; S.chat = await api('chats:get', { id: chat.id }); renderThread(); syncControls(); renderSidebar(); }
     return;
   }
@@ -594,7 +597,7 @@ async function exportDoc(format) {
     if (x.role === 'user') parts.push(`<section class="u"><div class="w">You</div>${md(x.content || '')}</section>`);
     else if (x.role === 'assistant' && (x.content || x.gen?.length)) {
       let imgs = '';
-      for (const g of x.gen || []) imgs += `<img src="${await api('image:get', { file: g.file })}" alt="${esc(g.prompt)}">`;
+      for (const g of (x.gen || []).filter((q) => q.kind !== 'video')) imgs += `<img src="${await api('image:get', { file: g.file })}" alt="${esc(g.prompt)}">`;
       parts.push(`<section class="a"><div class="w">${esc(x.model || 'Assistant')}</div>${md(x.content || '')}${imgs}</section>`);
     }
   }
@@ -638,19 +641,21 @@ function tunePopover(anchor) {
 const imgCache = {};
 function genImages(list, regen) {
   return h('div', { class: 'genimgs' }, (list || []).map((g) => {
-    const img = h('img', { class: 'genimg', alt: g.prompt, title: g.prompt });
-    const load = async () => { imgCache[g.file] ||= await api('image:get', { file: g.file }); img.src = imgCache[g.file]; };
+    const vid = g.kind === 'video';
+    const el = vid ? h('video', { class: 'genimg', controls: true, loop: true, muted: true, title: g.prompt }) : h('img', { class: 'genimg', alt: g.prompt, title: g.prompt });
+    const load = async () => { imgCache[g.file] ||= await api('image:get', { file: g.file }); el.src = imgCache[g.file]; };
     load();
-    return h('div', { class: 'gen' }, img,
-      h('div', { class: 'cap' }, h('span', { class: 'faint' }, `${g.width}×${g.height} · ${g.checkpoint.replace(/\.(safetensors|ckpt)$/i, '')} · seed ${g.seed} · ${Math.round(g.ms / 1000)}s`),
+    const lbl = (g.label || g.checkpoint || '').replace(/\.(safetensors|ckpt)$/i, '');
+    return h('div', { class: 'gen' }, el,
+      h('div', { class: 'cap' }, h('span', { class: 'faint' }, `${g.width}×${g.height}${vid ? ' · ' + g.secs + 's' : ''} · ${lbl} · seed ${g.seed} · ${Math.round(g.ms / 1000)}s`),
         h('span', { class: 'spacer' }),
         h('button', { class: 'mini', onclick: async () => { const f = await api('image:save', { file: g.file }); if (f) toast('Saved ' + f); } }, 'Save'),
         regen ? h('button', { class: 'mini', disabled: S.running.has(S.chat.id), title: 'Make another with a new random seed', onclick: () => regen(g) }, 'Another') : null));
   }));
 }
 const regenImage = async (g) => {
-  try { S.chat.messages.push({ id: 'tmp' + Date.now(), role: 'user', content: g.prompt, imageRequest: true, ts: Date.now() }); S.running.add(S.chat.id); S.live[S.chat.id] = { content: '', thinking: '', t0: Date.now(), notices: [] }; renderThread(); syncControls();
-    await api('image:generate', { chatId: S.chat.id, prompt: g.prompt, negative: g.negative, width: g.width, height: g.height }); }
+  try { S.chat.messages.push({ id: 'tmp' + Date.now(), role: 'user', content: g.prompt, imageRequest: true, videoRequest: g.kind === 'video', ts: Date.now() }); S.running.add(S.chat.id); S.live[S.chat.id] = { content: '', thinking: '', t0: Date.now(), notices: [] }; renderThread(); syncControls();
+    await api('image:generate', { chatId: S.chat.id, prompt: g.prompt, negative: g.negative, width: g.width, height: g.height, kind: g.kind, preset: g.preset }); }
   catch (e) { toast(cleanErr(e), 'err'); S.running.delete(S.chat.id); delete S.live[S.chat.id]; S.chat = await api('chats:get', { id: S.chat.id }); renderThread(); syncControls(); }
 };
 
@@ -709,7 +714,7 @@ function renderMsg(m, i, results, isLastAsst) {
     const shown = m._shown || (m.images || []).map((b) => 'data:image/png;base64,' + b);
     const el = h('div', { class: 'msg user' + (m.starred ? ' starred' : '') },
       shown.length ? h('div', { class: 'imgs' }, shown.map((u) => h('img', { src: u }))) : null,
-      m.imageRequest ? h('div', { class: 'chips', style: { justifyContent: 'flex-end', marginBottom: '4px' } }, h('span', { class: 'pill acc' }, icon('image', 11), 'image request')) : null,
+      m.imageRequest ? h('div', { class: 'chips', style: { justifyContent: 'flex-end', marginBottom: '4px' } }, h('span', { class: 'pill acc' }, icon('image', 11), m.videoRequest ? 'video request' : 'image request')) : null,
       m.files?.length ? h('div', { class: 'chips', style: { justifyContent: 'flex-end', marginBottom: '4px' } }, m.files.map((f) => h('span', { class: 'pill', title: f.name }, icon('file', 11), f.name))) : null,
       m.skills?.length ? h('div', { class: 'chips', style: { justifyContent: 'flex-end', marginBottom: '4px' } }, m.skills.map((s) => h('span', { class: 'pill acc' }, icon('sparkles', 11), s))) : null,
       m.content ? h('div', { class: 'bubble' }, m.content) : null,
