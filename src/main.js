@@ -233,13 +233,7 @@ function walkFolder(dir, out = []) {
   }
   return out;
 }
-handle('files:pick', async ({ kind }) => {
-  const r = await dialog.showOpenDialog(win, kind === 'folder'
-    ? { title: 'Choose a folder to share with the model', properties: ['openDirectory'] }
-    : { title: 'Choose files to share with the model', properties: ['openFile', 'multiSelections'] });
-  if (r.canceled || !r.filePaths.length) return null;
-  let paths = r.filePaths, root = '';
-  if (kind === 'folder') { root = r.filePaths[0]; paths = walkFolder(root); }
+async function readAttachments(paths, root) {
   const files = []; let total = 0, skipped = 0;
   for (const f of paths) {
     const name = root ? path.relative(root, f).replace(/\\/g, '/') : path.basename(f);
@@ -253,7 +247,28 @@ handle('files:pick', async ({ kind }) => {
       files.push({ name, text, chars: text.length, truncated });
     } catch (e) { files.push({ name, text: '', chars: 0, error: String(e.message || e) }); }
   }
-  return { files, skipped, folder: root ? path.basename(root) : '' };
+  return { files, skipped };
+}
+handle('files:pick', async ({ kind }) => {
+  const r = await dialog.showOpenDialog(win, kind === 'folder'
+    ? { title: 'Choose a folder to share with the model', properties: ['openDirectory'] }
+    : { title: 'Choose files to share with the model', properties: ['openFile', 'multiSelections'] });
+  if (r.canceled || !r.filePaths.length) return null;
+  const root = kind === 'folder' ? r.filePaths[0] : '';
+  const out = await readAttachments(root ? walkFolder(root) : r.filePaths, root);
+  return { ...out, folder: root ? path.basename(root) : '' };
+});
+// files or folders dropped onto the chat box
+handle('files:read', async ({ paths }) => {
+  const all = []; let skipped = 0;
+  for (const p of (paths || []).slice(0, 50)) {
+    let st; try { st = fs.statSync(p); } catch { continue; }
+    if (st.isDirectory()) {
+      const r = await readAttachments(walkFolder(p), p);
+      all.push(...r.files.map((f) => ({ ...f, name: path.basename(p) + '/' + f.name }))); skipped += r.skipped;
+    } else { const r = await readAttachments([p], ''); all.push(...r.files); skipped += r.skipped; }
+  }
+  return { files: all, skipped };
 });
 
 handle('chat:send', ({ chatId, text, images, files, model, skills: sk }) => {

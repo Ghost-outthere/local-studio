@@ -281,3 +281,4 @@ input.title-edit:focus { border-color: var(--accent); background: var(--bg); }
 .att.filechip { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 26px 0 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--hover); font-size: 12.5px; max-width: 280px; }
 .att.filechip .fn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .att.filechip button { top: -6px; right: -6px; }
+.composer { position: relative; }

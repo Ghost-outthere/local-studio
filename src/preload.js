@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const INVOKE = new Set([
   'app:info', 'app:openPath', 'app:openExternal', 'pick:folder',
@@ -8,7 +8,7 @@ const INVOKE = new Set([
   'chat:send', 'chat:stop', 'chat:regenerate', 'chat:truncate', 'chat:running', 'tool:answer',
   'connectors:list', 'connectors:save', 'connectors:delete', 'connectors:test', 'connectors:check', 'connectors:catalog', 'connectors:addFromCatalog', 'connectors:parse', 'connectors:addMany',
   'skills:list', 'skills:get', 'skills:save', 'skills:create', 'skills:delete', 'skills:toggle', 'skills:scan', 'skills:import',
-  'files:pick', 'plugins:list', 'plugins:install', 'plugins:remove', 'plugins:toggle',
+  'files:pick', 'files:read', 'plugins:list', 'plugins:install', 'plugins:remove', 'plugins:toggle',
   'library:list', 'library:create', 'library:rename', 'library:delete', 'library:pick', 'library:addPaths', 'library:removeSource', 'library:reindex', 'library:search', 'library:embedModels',
   'voice:transcribe', 'colibri:status', 'colibri:start', 'colibri:stop', 'update:state', 'update:check', 'update:install',
   'schedules:list', 'schedules:save', 'schedules:delete', 'schedules:toggle', 'schedules:run',
@@ -16,6 +16,7 @@ const INVOKE = new Set([
 const EVENTS = new Set(['chat:event', 'chats:changed', 'tool:request', 'models:pull', 'schedules:changed', 'library:progress', 'update:state', 'navigate']);
 
 contextBridge.exposeInMainWorld('ls', {
+  pathForFile: (f) => { try { return webUtils.getPathForFile(f); } catch { return ''; } },
   call: (channel, arg) => {
     if (!INVOKE.has(channel)) return Promise.reject(new Error('Blocked channel: ' + channel));
     return ipcRenderer.invoke(channel, arg);

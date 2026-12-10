@@ -146,7 +146,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 // drag & drop images onto the chat
-const dz = h('div', { class: 'dropzone' }, 'Drop images to attach');
+const dz = h('div', { class: 'dropzone' }, 'Drop files, folders or photos to add them');
 document.body.append(dz);
 let dragDepth = 0;
 const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
@@ -156,7 +156,7 @@ window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault()
 window.addEventListener('drop', (e) => {
   e.preventDefault(); dragDepth = 0; dz.classList.remove('on');
   if (S.view !== 'chat' || !S.chat) return;
-  [...(e.dataTransfer?.files || [])].filter((f) => f.type.startsWith('image/')).forEach(addImage);
+  dropFiles([...(e.dataTransfer?.files || [])]);
 });
 
 // ---------- auto-update ----------

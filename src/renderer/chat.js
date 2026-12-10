@@ -154,8 +154,9 @@ function renderChat() {
   C.thinkBtn = h('button', { class: 'tool-chip', onclick: toggleThink });
   C.send = h('button', { class: 'send', onclick: onSendClick, title: 'Send' }, icon('send', 18));
   C.info = h('span', { class: 'faint', style: { fontSize: '12px' } });
+  const composerBox = h('div', { class: 'composer' }, C.att, C.ta, h('div', { class: 'bar2' }, C.attachBtn, C.micBtn, C.thinkBtn, C.micStatus, h('div', { class: 'spacer' }), C.info, C.send));
   main.append(C.scroller, h('div', { class: 'composer-wrap' }, h('div', { class: 'composer-in' },
-    h('div', { class: 'composer' }, C.att, C.ta, h('div', { class: 'bar2' }, C.attachBtn, C.micBtn, C.thinkBtn, C.micStatus, h('div', { class: 'spacer' }), C.info, C.send)),
+    composerBox,
     h('div', { class: 'foot-hint' }, 'Runs locally on your PC through Ollama. Replies can be wrong — check anything important.'))));
 
   renderThread(true);
@@ -339,12 +340,27 @@ async function pickFiles(kind) {
   try { r = await api('files:pick', { kind }); }
   catch (e) { return toast(String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 'err'); }
   if (!r) return;
+  takeFiles(r, kind === 'folder');
+}
+function takeFiles(r, folder) {
   const good = r.files.filter((f) => f.text), bad = r.files.filter((f) => f.error);
   S.files.push(...good.map(({ name, text, chars, truncated }) => ({ name, text, chars, truncated })));
-  if (kind === 'folder' && r.files.length === 0) toast('No readable text files in that folder.', 'err');
+  if (!r.files.length) toast(folder ? 'No readable text files in that folder.' : 'Nothing readable was dropped.', 'err');
   else if (bad.length) toast(`Couldn’t read ${bad.length} file(s): ${bad.slice(0, 2).map((f) => f.name + ' (' + f.error + ')').join(', ')}`, 'err');
   if (r.skipped) toast(`Added the first ${good.length} files; ${r.skipped} more were left out to keep the message a sensible size.`);
   renderAttachments();
+}
+
+// files/folders dropped anywhere on the chat window (the window-level handler in app.js calls this)
+async function dropFiles(files) {
+  const paths = [];
+  for (const f of files) {
+    if (f.type.startsWith('image/')) addImage(f);
+    else { const p = window.ls.pathForFile(f); if (p) paths.push(p); }
+  }
+  if (!paths.length) return;
+  try { takeFiles(await api('files:read', { paths }), false); }
+  catch (err) { toast(String(err.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 'err'); }
 }
 
 // ---------- images ----------
