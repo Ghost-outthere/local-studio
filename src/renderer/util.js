@@ -29,6 +29,8 @@ const ICONS = {
   plus: 'M5 12h14M12 5v14',
   image: 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM8.5 10a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM21 15l-5-5L5 21',
   slash: 'M7 21 17 3',
+  star: 'M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.4 6.1 20.5l1.2-6.5L2.5 9.4l6.6-.9Z',
+  branch: 'M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM18 9a9 9 0 0 1-9 9',
   send: 'M12 19V5M5 12l7-7 7 7',
   stop: '<rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor"/>',
   clip: 'm21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l8.6-8.6A4 4 0 1 1 18 8.8l-8.6 8.6a2 2 0 0 1-2.8-2.8l8.5-8.5',
@@ -105,7 +107,7 @@ function md(src) {
     return t.replace(/\u0002(\d+)\u0002/g, (m, i) => inlines[i]);
   };
   const codeBlock = ({ lang, code }) =>
-    `<div class="code"><div class="code-h"><span>${esc(lang || 'text')}</span><button class="mini" data-copy>Copy</button></div><pre><code>${esc(code)}</code></pre></div>`;
+    `<div class="code"><div class="code-h"><span>${esc(lang || 'text')}</span><span><button class="mini" data-save>Save</button> <button class="mini" data-copy>Copy</button></span></div><pre><code>${esc(code)}</code></pre></div>`;
   const isListLine = (l) => /^\s*([-*+]|\d+[.)])\s+/.test(l);
   const isTableSep = (l) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(l || '');
   const cells = (l) => l.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());

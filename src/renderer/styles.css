@@ -286,3 +286,8 @@ input.title-edit:focus { border-color: var(--accent); background: var(--bg); }
 .findbar { position: absolute; top: 10px; right: 18px; z-index: 30; display: flex; align-items: center; gap: 4px; padding: 6px 8px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
 .findbar input { padding: 5px 8px; }
 #main { position: relative; }
+
+.icon-btn.star.on { color: #e7b416; } .icon-btn.star.on svg { fill: #e7b416; }
+.msg.starred .bubble, .msg.starred .prose { box-shadow: -3px 0 0 #e7b416; }
+.msg.flash { animation: flashmsg 1.4s; }
+@keyframes flashmsg { 0%,60% { background: color-mix(in srgb, #e7b416 22%, transparent); } 100% { background: transparent; } }

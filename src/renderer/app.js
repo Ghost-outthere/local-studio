@@ -143,6 +143,13 @@ async function go(view) {
 
 // ---------- global interactions ----------
 document.addEventListener('click', (e) => {
+  const save = e.target.closest('[data-save]');
+  if (save) {
+    const box = save.closest('.code');
+    const text = box?.querySelector('code')?.textContent || '', lang = box?.querySelector('.code-h span')?.textContent || '';
+    api('code:save', { text, lang }).then((f) => { if (f) { save.textContent = 'Saved'; setTimeout(() => (save.textContent = 'Save'), 1600); toast('Saved ' + f); } }).catch((err) => toast(cleanErr(err), 'err'));
+    return;
+  }
   const copy = e.target.closest('[data-copy]');
   if (copy) {
     const code = copy.closest('.code')?.querySelector('code')?.textContent || '';

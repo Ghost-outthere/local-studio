@@ -132,6 +132,7 @@ function renderChat() {
   C.modelBtn = modelButton(chat.model, () => openModelPicker(C.modelBtn, { current: chat.model, onPick: setModel }));
   C.toolsBtn = h('button', { class: 'tool-chip', onclick: () => toolsPopover(C.toolsBtn) });
   C.docsBtn = h('button', { class: 'tool-chip', onclick: () => docsPopover(C.docsBtn) });
+  C.starNav = h('button', { class: 'tool-chip', title: 'Jump through starred messages', onclick: jumpStar });
   C.sysBtn = h('button', { class: 'icon-btn', title: 'System prompt for this chat', onclick: editSystem }, icon('edit'));
   const more = h('button', { class: 'icon-btn', title: 'More' }, icon('dots'));
   more.onclick = () => menu(more, [
@@ -140,7 +141,7 @@ function renderChat() {
     '-',
     { label: 'Delete chat', icon: 'trash', danger: true, onclick: () => deleteChat(chat.id) },
   ]);
-  main.append(h('div', { class: 'head' }, C.title, C.modelBtn, h('div', { class: 'spacer' }), C.docsBtn, C.toolsBtn, C.sysBtn, more));
+  main.append(h('div', { class: 'head' }, C.title, C.modelBtn, h('div', { class: 'spacer' }), C.starNav, C.docsBtn, C.toolsBtn, C.sysBtn, more));
 
   C.thread = h('div', { class: 'thread' });
   C.scroller = h('div', { class: 'scroller' }, C.thread);
@@ -188,6 +189,9 @@ function syncControls() {
   C.toolsBtn.classList.toggle('on', supports && active > 0);
   C.toolsBtn.title = supports ? 'Choose which connectors this chat can use' : `${m.display} can't call tools, so connectors are unavailable. Pick a model with the wrench badge.`;
   const attached = (chat.library || []).filter((id) => S.library.some((l) => l.id === id)).length;
+  const stars = chat.messages.filter((x) => x.starred).length;
+  clear(C.starNav).append(icon('star', 13), String(stars));
+  C.starNav.style.display = stars ? '' : 'none';
   clear(C.docsBtn).append(icon('book', 14), attached ? `Docs · ${attached}` : 'Docs');
   C.docsBtn.classList.toggle('on', attached > 0);
   C.docsBtn.title = 'Attach document libraries so the model can answer from your files';
@@ -479,6 +483,32 @@ async function sendMessage() {
   }
 }
 
+// ---------- branch & star ----------
+async function branchFrom(m) {
+  if (!m.id || String(m.id).startsWith('tmp')) return toast('Wait for the reply to finish first.', 'err');
+  try { const c = await api('chats:branch', { id: S.chat.id, msgId: m.id }); await refreshChats(); openChat(c.id); toast('Branched into a new chat.'); }
+  catch (e) { toast(cleanErr(e), 'err'); }
+}
+async function toggleStar(m, btn) {
+  if (!m.id || String(m.id).startsWith('tmp')) return;
+  m.starred = !m.starred;
+  await api('chat:star', { chatId: S.chat.id, msgId: m.id, starred: m.starred });
+  btn.classList.toggle('on', !!m.starred);
+  btn.closest('.msg')?.classList.toggle('starred', !!m.starred);
+  syncControls();
+}
+const starBtn = (m) => h('button', { class: 'icon-btn star' + (m.starred ? ' on' : ''), title: 'Star this message', onclick: (e) => toggleStar(m, e.currentTarget) }, icon('star', 14));
+const branchBtn = (m) => h('button', { class: 'icon-btn', title: 'Branch: continue from here in a new chat', onclick: () => branchFrom(m) }, icon('branch', 14));
+let starIdx = -1;
+function jumpStar() {
+  const els = $$('.msg.starred', C.thread);
+  if (!els.length) return toast('No starred messages in this chat. Hover a message and click the star.');
+  starIdx = (starIdx + 1) % els.length;
+  const el = els[starIdx];
+  el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1400);
+}
+
 // ---------- thread rendering ----------
 const prettyTool = (n) => n.replace(/__/g, ' › ').replace(/_/g, ' ');
 function argPreview(a) {
@@ -505,13 +535,14 @@ function toolCard(tc, res, live) {
 function renderMsg(m, i, results, isLastAsst) {
   if (m.role === 'user') {
     const shown = m._shown || (m.images || []).map((b) => 'data:image/png;base64,' + b);
-    const el = h('div', { class: 'msg user' },
+    const el = h('div', { class: 'msg user' + (m.starred ? ' starred' : '') },
       shown.length ? h('div', { class: 'imgs' }, shown.map((u) => h('img', { src: u }))) : null,
       m.files?.length ? h('div', { class: 'chips', style: { justifyContent: 'flex-end', marginBottom: '4px' } }, m.files.map((f) => h('span', { class: 'pill', title: f.name }, icon('file', 11), f.name))) : null,
       m.skills?.length ? h('div', { class: 'chips', style: { justifyContent: 'flex-end', marginBottom: '4px' } }, m.skills.map((s) => h('span', { class: 'pill acc' }, icon('sparkles', 11), s))) : null,
       m.content ? h('div', { class: 'bubble' }, m.content) : null,
       h('div', { class: 'acts' },
         h('button', { class: 'icon-btn', title: 'Copy', onclick: () => { navigator.clipboard.writeText(m.content || ''); toast('Copied'); } }, icon('copy', 14)),
+        starBtn(m), branchBtn(m),
         h('button', { class: 'icon-btn', title: 'Remember this (adds it to Memory)', onclick: () => rememberModal(m.content) }, icon('bulb', 14)),
         h('button', { class: 'icon-btn', title: 'Edit and resend', onclick: () => editFrom(i) }, icon('edit', 14))));
     return el;
@@ -519,7 +550,7 @@ function renderMsg(m, i, results, isLastAsst) {
   if (m.role === 'error') return h('div', { class: 'errbox' }, m.content);
   if (m.role !== 'assistant') return null;
   const mm = modelByName(m.model);
-  const el = h('div', { class: 'msg assistant' }, h('div', { class: 'who' }, icon('cpu', 12), mm ? mm.display : m.model || 'Assistant'));
+  const el = h('div', { class: 'msg assistant' + (m.starred ? ' starred' : '') }, h('div', { class: 'who' }, icon('cpu', 12), mm ? mm.display : m.model || 'Assistant'));
   if (m.thinking) el.append(thinkEl(m.thinking, false));
   if (m.content) el.append(h('div', { class: 'prose', html: md(m.content) }));
   if (m.sources?.length) {
@@ -538,6 +569,7 @@ function renderMsg(m, i, results, isLastAsst) {
   if (bits.length) el.append(h('div', { class: 'stats' }, bits.join(' · ')));
   if (m.content) el.append(h('div', { class: 'acts' },
     h('button', { class: 'icon-btn', title: 'Copy', onclick: () => { navigator.clipboard.writeText(m.content); toast('Copied'); } }, icon('copy', 14)),
+    starBtn(m), branchBtn(m),
     h('button', { class: 'icon-btn', title: 'Remember this (adds it to Memory)', onclick: () => rememberModal((window.getSelection().toString() || m.content).slice(0, 600)) }, icon('bulb', 14)),
     h('button', { class: 'icon-btn', title: 'Read aloud', onclick: () => (Speech.speakingText === m.content ? Speech.stop() : Speech.speak(m.content)) }, icon('speaker', 14)),
     isLastAsst && !S.running.has(S.chat.id) ? h('button', { class: 'icon-btn', title: 'Regenerate', onclick: regenerate }, icon('refresh', 14)) : null));

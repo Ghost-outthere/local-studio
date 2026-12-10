@@ -201,6 +201,32 @@ handle('models:pullCancel', ({ name }) => pulls.get(name)?.abort());
 handle('chats:list', () => store.listChats());
 handle('chats:get', ({ id }) => store.getChat(id));
 handle('chats:create', ({ model }) => { const c = store.createChat({ model }); send('chats:changed'); return c; });
+handle('chats:branch', ({ id, msgId }) => {
+  const src = store.getChat(id);
+  if (!src) throw new Error('Chat not found');
+  const i = src.messages.findIndex((m) => m.id === msgId);
+  if (i < 0) throw new Error('Message not found');
+  const msgs = JSON.parse(JSON.stringify(src.messages.slice(0, i + 1)));
+  const c = store.createChat({ model: src.model, system: src.system, library: src.library, toolsOff: src.toolsOff, think: src.think, title: 'Branch: ' + src.title.slice(0, 44), messages: msgs });
+  send('chats:changed');
+  return c;
+});
+handle('chat:star', ({ chatId, msgId, starred }) => {
+  const c = store.getChat(chatId);
+  const m = c && c.messages.find((x) => x.id === msgId);
+  if (!m) return false;
+  if (starred) m.starred = true; else delete m.starred;
+  store.saveChat(c);
+  return true;
+});
+handle('code:save', async ({ text, lang }) => {
+  const map = { javascript: 'js', js: 'js', typescript: 'ts', ts: 'ts', python: 'py', py: 'py', html: 'html', css: 'css', json: 'json', bash: 'sh', sh: 'sh', powershell: 'ps1', ps1: 'ps1', sql: 'sql', c: 'c', cpp: 'cpp', java: 'java', go: 'go', rust: 'rs', yaml: 'yml', yml: 'yml', markdown: 'md', md: 'md', xml: 'xml', csharp: 'cs', php: 'php', ruby: 'rb' };
+  const ext = map[String(lang || '').toLowerCase()] || 'txt';
+  const r = await dialog.showSaveDialog(win, { defaultPath: 'snippet.' + ext, filters: [{ name: ext.toUpperCase(), extensions: [ext] }, { name: 'All files', extensions: ['*'] }] });
+  if (r.canceled || !r.filePath) return false;
+  fs.writeFileSync(r.filePath, text || '');
+  return r.filePath;
+});
 handle('chats:update', ({ id, patch }) => {
   const c = store.getChat(id);
   if (!c) return null;
