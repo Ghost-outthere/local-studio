@@ -1,7 +1,7 @@
 {
   "name": "local-llm-studio",
   "productName": "Local Studio",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "Desktop chat app for every Ollama model on this machine, with connectors, skills, plugins and schedules.",
   "main": "src/main.js",
   "scripts": {

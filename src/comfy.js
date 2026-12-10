@@ -71,8 +71,8 @@ async function status() {
 async function start(onStatus) {
   if ((await status()).running) return { already: true };
   const c = cfg(), L = launcherIn(c.dir);
-  if (!L) throw new Error('ComfyUI isnâ€™t running and no ComfyUI folder is set. Choose its folder in Settings â†’ ComfyUI.');
-  onStatus?.('Starting ComfyUIâ€¦ (the first start can take a minute or two)');
+  if (!L) throw new Error('ComfyUI isn’t running and no ComfyUI folder is set. Choose its folder in Settings → ComfyUI.');
+  onStatus?.('Starting ComfyUI… (the first start can take a minute or two)');
   const port = (() => { try { return new URL(c.url).port || '8188'; } catch { return '8188'; } })();
   if (L.kind === 'bat') started = spawn('cmd.exe', ['/c', L.file], { cwd: L.cwd, windowsHide: true, detached: true, stdio: 'ignore' });
   else started = spawn(L.py, ['-s', L.main, '--windows-standalone-build', '--port', port], { cwd: L.cwd, windowsHide: true, detached: true, stdio: 'ignore' });
