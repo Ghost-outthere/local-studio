@@ -13,7 +13,7 @@ const cfg = () => {
   return {
     enabled: s.comfyEnabled !== false,
     url: String(s.comfyUrl || 'http://127.0.0.1:8188').replace(/\/+$/, ''),
-    dir: s.comfyDir || '', checkpoint: s.comfyCheckpoint || '',
+    dir: s.comfyDir || '', checkpoint: s.comfyCheckpoint || '', imagePreset: s.comfyImagePreset || '', videoPreset: s.comfyVideoPreset || '',
     free: s.comfyFree !== false, size: Number(s.comfySize) || 1024,
   };
 };
