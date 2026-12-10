@@ -21,6 +21,11 @@ function pickDefaultModel() {
   return (pool[0] || chatModels().sort((a, b) => a.size - b.size)[0] || {}).name || '';
 }
 
+// ---------- context meter ----------
+const ctxUsed = (chat) => Math.ceil(chat.messages.reduce((n, x) => n + (x.content || '').length + (x.thinking ? 0 : 0) + (x.files || []).reduce((a, f) => a + (f.text || '').length, 0) + JSON.stringify(x.tool_calls || '').length * (x.tool_calls ? 1 : 0), 0) / 3.4)
+  + S.files.reduce((n, f) => n + Math.ceil((f.text || '').length / 3.4), 0) + Math.ceil((chat.system || S.settings.systemPrompt || '').length / 3.4) + 400;
+const ctxCap = (m) => (m && m.provider ? m.ctx : m ? Math.min(S.settings.numCtx || 8192, m.ctx || 1e9) : 0);
+
 // ---------- model badges + picker ----------
 function badges(m) {
   const t = [];
@@ -192,6 +197,11 @@ function syncControls() {
   clear(C.thinkBtn).append(icon('bulb', 14), th ? 'Thinking on' : 'Thinking off');
   C.thinkBtn.classList.toggle('on', !!th);
     C.info.textContent = m && m.cloud ? '' : m ? `${m.display} · ${m.sizeLabel || fmtSize(m.sizeGB)}` : '';
+  const used = ctxUsed(chat), cap = ctxCap(m);
+  if (cap && used > 200) {
+    const pct = used / cap;
+    C.info.append(' · ', h('span', { title: `About ${used.toLocaleString()} of ${cap.toLocaleString()} tokens of context used. When it's full, older messages are summarised.`, style: { color: pct > 0.85 ? 'var(--danger)' : pct > 0.6 ? 'var(--warn, #c98a00)' : '' } }, `${used >= 1000 ? (used / 1000).toFixed(1) + 'k' : used} / ${cap >= 1000 ? Math.round(cap / 1000) + 'k' : cap} ctx`));
+  }
   clear(C.modelBtn).append(...modelButton(chat.model, () => {}).childNodes);
 }
 
@@ -386,6 +396,7 @@ function renderAttachments() {
     h('span', { class: 'fn' }, f.name), h('span', { class: 'faint' }, f.truncated ? 'truncated' : Math.max(1, Math.round(f.chars / 1000)) + 'k chars'),
     h('button', { onclick: () => { S.files.splice(i, 1); renderAttachments(); }, title: 'Remove' }, '×'))));
   C.att.style.display = S.attach.length || S.files.length ? 'flex' : 'none';
+  if (S.chat && C.info) syncControls();
 }
 
 // ---------- slash skills ----------

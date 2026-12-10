@@ -3,6 +3,7 @@ const store = require('./store');
 const ollama = require('./ollama');
 const tools = require('./tools');
 const rag = require('./rag');
+const backends = require('./backends');
 
 const MAX_STEPS = 10;
 const estTokens = (s) => Math.ceil((s || '').length / 3.4);
@@ -52,19 +53,40 @@ function toWire(chat) {
   return out;
 }
 
-// Drop the oldest messages until the conversation fits the context window.
-function fit(wire, sys, numCtx) {
-  const budget = Math.floor(numCtx * 0.85);
+// Drop the oldest messages until the conversation fits the context window. Returns what was removed.
+function fit(wire, sys, numCtx, reserve = 0) {
+  const budget = Math.floor(numCtx * 0.85) - reserve;
   let total = estTokens(sys) + wire.reduce((n, m) => n + estTokens(m.content) + (m.images?.length || 0) * 600 + estTokens(JSON.stringify(m.tool_calls || '')), 0);
-  let dropped = 0;
+  const removed = [];
   while (total > budget && wire.length > 1) {
     const m = wire.shift();
     total -= estTokens(m.content) + (m.images?.length || 0) * 600;
-    dropped++;
+    removed.push(m);
     // never start with an orphan tool result
-    while (wire.length > 1 && wire[0].role === 'tool') { total -= estTokens(wire[0].content); wire.shift(); dropped++; }
+    while (wire.length > 1 && wire[0].role === 'tool') { total -= estTokens(wire[0].content); removed.push(wire.shift()); }
   }
-  return dropped;
+  return removed;
+}
+
+// Summarise the messages that no longer fit, so the model keeps the gist instead of losing it. Cached on the chat.
+async function summarize(chat, removed, signal) {
+  const prev = chat.summary && chat.summary.n <= removed.length ? chat.summary : null;
+  if (prev && prev.n === removed.length) return prev.text;
+  const fresh = removed.slice(prev ? prev.n : 0);
+  const transcript = fresh.map((m) => `${m.role.toUpperCase()}: ${(m.content || JSON.stringify(m.tool_calls || '')).slice(0, 2500)}`).join('\n\n').slice(-14000);
+  const body = {
+    model: chat.model, stream: false,
+    messages: [{ role: 'user', content: `${prev ? 'Existing summary of the earlier conversation:\n' + prev.text + '\n\nNew messages to fold in:\n' : 'Conversation to summarise:\n'}${transcript}\n\nWrite one compact summary (at most 200 words) as a plain list of facts. FIRST list every personal detail the user stated about themselves (name, preferences, situation) exactly as given, then their goals, decisions, names and file contents that matter, then open questions. Do not mention the assistant, do not describe what the assistant did, and do not invent anything. Output only the summary.` }],
+    options: { temperature: 0.2 }, keep_alive: store.getSettings().keepAlive || '10m',
+  };
+  if (!backends.owns(chat.model)) body.think = false;
+  let text = '';
+  for await (const part of ollama.chat(body, signal)) { if (part.message?.content) text += part.message.content; }
+  text = text.trim();
+  if (!text) throw new Error('empty summary');
+  chat.summary = { n: removed.length, text };
+  store.saveChat(chat);
+  return text;
 }
 
 async function run({ chat, signal, emit, approve, unattended = false, allowActions = false, useTools = true }) {
@@ -83,6 +105,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
   let sources = [];
 
   try {
+    if (backends.owns(chat.model)) await backends.ensureRunning((text) => emit({ type: 'notice', text }));
     await buildReg();
     if (chat.library?.length) {
       const lastUser = [...chat.messages].reverse().find((m) => m.role === 'user');
@@ -91,11 +114,18 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
       if (sources.length) emit({ type: 'sources', sources: sources.map((s) => ({ name: s.name, score: s.score })) });
     }
     for (let step = 0; step < MAX_STEPS; step++) {
-      const sys = systemPrompt(chat, settings, reg, canTools, sources);
+      let sys = systemPrompt(chat, settings, reg, canTools, sources);
       const wire = toWire(chat);
-      const numCtx = Math.min(settings.numCtx || 8192, info?.ctx || 1e9);
-      const dropped = fit(wire, sys, numCtx);
-      if (dropped) emit({ type: 'notice', text: `Conversation is longer than the ${numCtx}-token context window; ${dropped} oldest message(s) were left out of this reply. Raise the context length in Settings if you need more.` });
+      const numCtx = backends.owns(chat.model) ? (info?.ctx || 8192) : Math.min(settings.numCtx || 8192, info?.ctx || 1e9);
+      const removed = fit(wire, sys, numCtx, 400);
+      if (removed.length) {
+        let sum = '';
+        try { sum = await summarize(chat, toWire(chat).slice(0, removed.length), signal); } catch (e) { if (signal.aborted) throw e; }
+        if (sum) {
+          sys += `\n\nEarlier in this conversation (summary of ${removed.length} older messages that no longer fit):\n${sum}`;
+          emit({ type: 'notice', text: `Long conversation: the ${removed.length} oldest message(s) were summarised to fit the ${numCtx}-token context window.` });
+        } else emit({ type: 'notice', text: `Conversation is longer than the ${numCtx}-token context window; ${removed.length} oldest message(s) were left out of this reply. Raise the context length in Settings if you need more.` });
+      }
       const body = {
         model: chat.model,
         messages: [{ role: 'system', content: sys }, ...wire],

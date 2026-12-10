@@ -48,8 +48,27 @@ async function listModels() {
         description: (m.models || []).find((y) => y.name === x.id)?.description || '',
       };
     });
-  } catch { cache = []; }
+    store.setSettings({ colibriLast: cache.map((m) => ({ id: m.display, ctx: m.ctx, vision: m.vision, tools: m.tools, thinking: m.thinking, family: m.family })) });
+  } catch {
+    // Not answering: if Colibri is installed, keep its last-seen models in the list so they can be picked; they start it on use.
+    cache = [];
+    if (installInfo().installed) {
+      cache = (store.getSettings().colibriLast || []).map((x) => ({
+        name: PREFIX + x.id, display: x.id, provider: 'colibri', providerLabel: 'Colibri', sizeLabel: 'stopped',
+        size: 0, sizeGB: 0, digest: 'colibri:' + x.id, family: x.family || '', params: '', quant: '', ctx: x.ctx || 0,
+        caps: ['completion'], vision: !!x.vision, tools: x.tools !== false, thinking: !!x.thinking, embedding: false, chat: true, cloud: false, modified: '', fit: '',
+        offline: true, description: 'Colibri is stopped — it starts automatically when you use this model.',
+      }));
+    }
+  }
   return cache;
+}
+// Start Colibri if it is installed but not answering (used before a chat with one of its models).
+async function ensureRunning(notice) {
+  if ((await status()).running) return;
+  if (!installInfo().installed) throw new Error('Colibri isn’t installed.');
+  notice?.('Colibri is stopped — starting it now. Loading the model takes a minute or two…');
+  await start();
 }
 const info = (name) => cache.find((m) => m.name === name) || null;
 const markNoTools = (name) => { const m = info(name); if (m) m.tools = false; };
@@ -198,4 +217,4 @@ async function stop() {
   return { code: r.code, output: r.out.slice(-300) };
 }
 
-module.exports = { PREFIX, owns, bare, listModels, info, markNoTools, markNoThinking, chat, status, start, stop, installInfo, toOpenAI };
+module.exports = { ensureRunning, PREFIX, owns, bare, listModels, info, markNoTools, markNoThinking, chat, status, start, stop, installInfo, toOpenAI };
