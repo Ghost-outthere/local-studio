@@ -827,8 +827,10 @@ app.whenReady().then(() => {
   ollama.setHost(s.host);
   nativeTheme.themeSource = s.theme === 'light' ? 'light' : 'dark';
   rag.setNotifier((e) => send('library:progress', e));
-  session.defaultSession.setPermissionRequestHandler((wc, perm, cb) => cb(perm === 'media' && !!win && wc === win.webContents));
-  session.defaultSession.setPermissionCheckHandler((wc, perm) => perm === 'media' && !!win && wc === win.webContents);
+  // microphone only for the main window; writing to the clipboard (Copy buttons) for our own pages
+  const allow = (wc, perm) => (perm === 'media' && !!win && wc === win.webContents) || perm === 'clipboard-sanitized-write';
+  session.defaultSession.setPermissionRequestHandler((wc, perm, cb) => cb(allow(wc, perm)));
+  session.defaultSession.setPermissionCheckHandler((wc, perm) => allow(wc, perm));
   createTray();
   createWindow();
   bindQuick();
