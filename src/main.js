@@ -181,6 +181,28 @@ handle('chats:fromCompare', ({ model, prompt, answer }) => {
   send('chats:changed');
   return c;
 });
+handle('stats:usage', () => {
+  const per = new Map(), days = new Map();
+  let replies = 0, tokens = 0;
+  for (const meta of store.listChats()) {
+    const c = store.getChat(meta.id);
+    if (!c) continue;
+    for (const m of c.messages) {
+      if (m.role !== 'assistant' || !m.stats) continue;
+      const name = m.model || c.model || 'unknown';
+      const e = per.get(name) || { model: name, replies: 0, tokens: 0, tpsSum: 0, tpsN: 0, genMs: 0, last: 0 };
+      e.replies++; e.tokens += m.stats.tokens || 0; e.genMs += m.stats.totalMs || 0; e.last = Math.max(e.last, m.ts || 0);
+      if (m.stats.tps > 0) { e.tpsSum += m.stats.tps; e.tpsN++; }
+      per.set(name, e);
+      replies++; tokens += m.stats.tokens || 0;
+      const d = new Date(m.ts || 0); const key = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+      days.set(key, (days.get(key) || 0) + 1);
+    }
+  }
+  const out = [];
+  for (let i = 13; i >= 0; i--) { const d = new Date(Date.now() - i * 86400000); const key = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); out.push({ day: key, n: days.get(key) || 0 }); }
+  return { replies, tokens, chats: store.listChats().length, models: [...per.values()].map((e) => ({ model: e.model, replies: e.replies, tokens: e.tokens, tps: e.tpsN ? +(e.tpsSum / e.tpsN).toFixed(1) : 0, last: e.last })).sort((a, b) => b.replies - a.replies), days: out };
+});
 handle('colibri:status', () => backends.status());
 handle('colibri:start', () => backends.start());
 handle('colibri:stop', () => backends.stop());

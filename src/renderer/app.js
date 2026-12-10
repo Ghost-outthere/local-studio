@@ -78,6 +78,7 @@ const NAV = [
   ['connectors', 'plug', 'Connectors', () => S.connectors.filter((c) => c.enabled).length || ''],
   ['skills', 'sparkles', 'Skills', () => S.skills.filter?.((s) => s.enabled).length || ''],
   ['plugins', 'box', 'Plugins', () => ''],
+  ['usage', 'bolt', 'Usage', () => ''],
   ['models', 'cpu', 'Models', () => chatModels().length || ''],
   ['settings', 'gear', 'Settings', () => ''],
 ];
@@ -90,7 +91,7 @@ function renderNav() {
   }
 }
 
-const VIEWS = { compare: () => viewCompare(), notes: () => viewNotes(), schedules: () => viewSchedules(), library: () => viewLibrary(), connectors: () => viewConnectors(), skills: () => viewSkills(), plugins: () => viewPlugins(), models: () => viewModels(), settings: () => viewSettings() };
+const VIEWS = { usage: () => viewUsage(), compare: () => viewCompare(), notes: () => viewNotes(), schedules: () => viewSchedules(), library: () => viewLibrary(), connectors: () => viewConnectors(), skills: () => viewSkills(), plugins: () => viewPlugins(), models: () => viewModels(), settings: () => viewSettings() };
 async function openFromSearch(id, q) {
   await openChat(id);
   setTimeout(() => { try { window.getSelection().removeAllRanges(); window.find(q, false, false, true); } catch {} }, 250);
@@ -170,7 +171,7 @@ document.addEventListener('keydown', (e) => {
   else if (mod && e.key.toLowerCase() === 'm' && S.view === 'chat' && C.modelBtn) { e.preventDefault(); C.modelBtn.click(); }
   else if (mod && e.key === ',') { e.preventDefault(); go('settings'); }
   else if (mod && e.key.toLowerCase() === 'f' && S.view === 'chat') { e.preventDefault(); openFind(); }
-  else if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#chatSearch').focus(); }
+  else if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); }
 });
 
 // drag & drop images onto the chat
@@ -205,4 +206,57 @@ function onUpdateState(u) {
   const st = document.querySelector('[data-update-status]');
   if (st) { st.textContent = updateText(u); st.classList.toggle('err', u?.status === 'error'); }
   const rb = document.querySelector('[data-update-restart]'); if (rb) rb.hidden = u?.status !== 'ready';
+}
+
+
+// ---------- command palette (Ctrl+K) ----------
+async function openPalette() {
+  if ($('#palette')) { $('#palette').remove(); return; }
+  let prompts = []; try { prompts = await api('prompts:list'); } catch {}
+  const items = [];
+  const add = (group, label, sub, run) => items.push({ group, label, sub, run, hay: (group + ' ' + label + ' ' + (sub || '')).toLowerCase() });
+  add('Action', 'New chat', 'Start a fresh conversation', () => newChat());
+  add('Action', 'Search inside chats', 'Focus the sidebar search box', () => $('#chatSearch').focus());
+  add('Action', 'Find in this chat', 'Ctrl+F', () => { if (S.view !== 'chat') return toast('Open a chat first.'); openFind(); });
+  add('Action', 'Toggle light / dark theme', '', async () => { S.settings = await api('settings:set', { patch: { theme: S.settings.theme === 'dark' ? 'light' : 'dark' } }); applyTheme(); });
+  for (const [id, , label] of NAV) add('Go to', label, '', () => go(id));
+  for (const m of chatModels()) add('Model', m.display, m.provider ? 'Colibri' : [m.params, m.quant].filter(Boolean).join(' · '), async () => {
+    if (S.view === 'chat' && S.chat) setModel(m.name); else { const c = await api('chats:create', { model: m.name }); await refreshChats(); openChat(c.id); }
+  });
+  for (const p of prompts) add('Prompt', p.title, p.text.replace(/\s+/g, ' ').slice(0, 80), async () => {
+    if (S.view !== 'chat') { if (S.chatId) await openChat(S.chatId); else await newChat(); }
+    C.ta.value = (C.ta.value ? C.ta.value + '\n' : '') + p.text; autosize(); C.ta.focus();
+  });
+  for (const c of S.chats) add('Chat', c.title, (modelByName(c.model)?.display || c.model || ''), () => openChat(c.id));
+  const input = h('input', { placeholder: 'Type a command, chat, model or prompt…', spellcheck: false, autocomplete: 'off' });
+  const list = h('div', { class: 'pal-list' });
+  const back = h('div', { id: 'palette', class: 'backdrop', style: { alignItems: 'flex-start', paddingTop: '14vh' } }, h('div', { class: 'palette' }, input, list));
+  let sel = 0, shown = [];
+  const draw = () => {
+    const q = input.value.toLowerCase().split(/\s+/).filter(Boolean);
+    shown = items.filter((it) => q.every((t) => it.hay.includes(t))).slice(0, 40);
+    sel = Math.min(sel, Math.max(0, shown.length - 1));
+    clear(list);
+    if (!shown.length) list.append(h('div', { class: 'faint', style: { padding: '14px' } }, 'Nothing matches.'));
+    let last = '';
+    shown.forEach((it, i) => {
+      if (it.group !== last) { list.append(h('div', { class: 'group-label' }, it.group)); last = it.group; }
+      list.append(h('button', { class: 'pick' + (i === sel ? ' sel' : ''), onclick: () => run(it), onmousemove: () => { sel = i; $$('.pick', list).forEach((b, j) => b.classList.toggle('sel', shown[j] === it)); } },
+        h('div', { class: 'main' }, h('div', { class: 'nm' }, it.label), it.sub ? h('div', { class: 'sub' }, it.sub) : null)));
+    });
+  };
+  const close = () => { back.remove(); };
+  const run = (it) => { close(); it.run(); };
+  input.addEventListener('input', () => { sel = 0; draw(); });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); close(); }
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault(); if (!shown.length) return;
+      sel = (sel + (e.key === 'ArrowDown' ? 1 : -1) + shown.length) % shown.length;
+      const btns = $$('.pick', list); btns.forEach((b, i) => b.classList.toggle('sel', i === sel)); btns[sel]?.scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'Enter') { e.preventDefault(); if (shown[sel]) run(shown[sel]); }
+  });
+  back.addEventListener('mousedown', (e) => { if (e.target === back) close(); });
+  document.body.append(back);
+  draw(); input.focus();
 }

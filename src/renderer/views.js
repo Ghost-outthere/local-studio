@@ -125,6 +125,27 @@ async function viewCompare() {
   drawCompare();
 }
 
+// =============== USAGE ===============
+async function viewUsage() {
+  const u = await api('stats:usage');
+  const el = page('Usage', 'How you use your models — measured from your own chats on this PC.', null);
+  const box = $('.page-in', el);
+  const tile = (n, l) => h('div', { class: 'card', style: { flex: 1, textAlign: 'center', padding: '14px' } }, h('div', { style: { fontSize: '26px', fontWeight: 650 } }, n), h('div', { class: 'faint', style: { fontSize: '12.5px' } }, l));
+  const fmt = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n));
+  box.append(h('div', { class: 'row', style: { gap: '10px', margin: '6px 0 14px' } }, tile(fmt(u.replies), 'replies'), tile(fmt(u.tokens), 'tokens generated'), tile(String(u.chats), 'chats'), tile(String(u.models.length), 'models used')));
+  const max = Math.max(1, ...u.days.map((d) => d.n));
+  box.append(h('div', { class: 'card', style: { padding: '12px 14px', marginBottom: '14px' } }, h('div', { class: 'faint', style: { fontSize: '12.5px', marginBottom: '8px' } }, 'Replies per day · last 14 days'),
+    h('div', { style: { display: 'flex', alignItems: 'flex-end', gap: '6px', height: '86px' } }, u.days.map((d) => h('div', { title: `${d.day}: ${d.n}`, style: { flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', height: '100%' } },
+      h('div', { style: { height: Math.max(2, Math.round((d.n / max) * 70)) + 'px', background: d.n ? 'var(--accent, #7c6cf0)' : 'var(--border)', borderRadius: '3px' } }),
+      h('div', { class: 'faint', style: { fontSize: '10px', textAlign: 'center', marginTop: '3px' } }, d.day.slice(8)))))));
+  if (!u.models.length) { box.append(h('div', { class: 'faint' }, 'No replies yet — chat with a model and the numbers will show up here.')); return; }
+  const fastest = Math.max(1, ...u.models.map((m) => m.tps));
+  box.append(h('table', { class: 't' }, h('thead', {}, h('tr', {}, ['Model', 'Replies', 'Tokens', 'Average speed', 'Last used'].map((t) => h('th', {}, t)))),
+    h('tbody', {}, u.models.map((m) => h('tr', {}, h('td', {}, h('b', {}, m.model.replace(/^colibri::/, 'Colibri · ').replace(/:latest$/, ''))), h('td', {}, String(m.replies)), h('td', {}, fmt(m.tokens)),
+      h('td', {}, h('div', { class: 'row', style: { gap: '8px' } }, h('span', { style: { minWidth: '70px' } }, m.tps ? m.tps + ' tok/s' : '—'), h('div', { class: 'bar', style: { flex: 1, maxWidth: '140px' } }, h('i', { style: { width: Math.round((m.tps / fastest) * 100) + '%' } })))),
+      h('td', { class: 'faint' }, m.last ? new Date(m.last).toLocaleDateString() : '—'))))));
+}
+
 // =============== SCHEDULES ===============
 async function viewSchedules() {
   const list = await api('schedules:list');
