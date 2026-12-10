@@ -17,6 +17,7 @@ const updater = require('./updater');
 const catalog = require('./catalog');
 const backends = require('./backends');
 const notes = require('./notes');
+const starterSkills = require('./skill-catalog');
 const mcpImport = require('./mcp-import');
 const { spawnSync } = require('child_process');
 
@@ -202,6 +203,54 @@ handle('stats:usage', () => {
   const out = [];
   for (let i = 13; i >= 0; i--) { const d = new Date(Date.now() - i * 86400000); const key = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); out.push({ day: key, n: days.get(key) || 0 }); }
   return { replies, tokens, chats: store.listChats().length, models: [...per.values()].map((e) => ({ model: e.model, replies: e.replies, tokens: e.tokens, tps: e.tpsN ? +(e.tpsSum / e.tpsN).toFixed(1) : 0, last: e.last })).sort((a, b) => b.replies - a.replies), days: out };
+});
+// ---- backup & restore (chats, memory, prompts, connectors, schedules, skills, optionally settings) ----
+handle('backup:export', async () => {
+  const r = await dialog.showSaveDialog(win, { defaultPath: `local-studio-backup-${new Date().toISOString().slice(0, 10)}.json`, filters: [{ name: 'Local Studio backup', extensions: ['json'] }] });
+  if (r.canceled || !r.filePath) return null;
+  const skillDirs = [];
+  const sroot = store.p('skills');
+  if (fs.existsSync(sroot)) for (const e of fs.readdirSync(sroot, { withFileTypes: true })) {
+    if (!e.isDirectory()) continue;
+    const files = {};
+    for (const f of fs.readdirSync(path.join(sroot, e.name))) { const fp = path.join(sroot, e.name, f); try { if (fs.statSync(fp).isFile() && fs.statSync(fp).size < 400000) files[f] = fs.readFileSync(fp, 'utf8'); } catch {} }
+    skillDirs.push({ dir: e.name, files });
+  }
+  const chats = store.listChats().map((m) => store.getChat(m.id)).filter(Boolean);
+  const bundle = { app: 'local-studio', version: 1, created: new Date().toISOString(), settings: store.getSettings(), chats, connectors: store.connectors(), schedules: store.schedules(), memory: notes.memory.list(), prompts: notes.prompts.list(), skills: skillDirs };
+  fs.writeFileSync(r.filePath, JSON.stringify(bundle));
+  return { file: r.filePath, chats: chats.length, skills: skillDirs.length, connectors: bundle.connectors.length };
+});
+handle('backup:import', async ({ withSettings }) => {
+  const r = await dialog.showOpenDialog(win, { title: 'Choose a Local Studio backup', properties: ['openFile'], filters: [{ name: 'Local Studio backup', extensions: ['json'] }] });
+  if (r.canceled || !r.filePaths.length) return null;
+  let b; try { b = JSON.parse(fs.readFileSync(r.filePaths[0], 'utf8')); } catch { throw new Error('That file is not a valid backup.'); }
+  if (b.app !== 'local-studio' || !Array.isArray(b.chats)) throw new Error('That file is not a Local Studio backup.');
+  const out = { chats: 0, connectors: 0, schedules: 0, memory: 0, prompts: 0, skills: 0, settings: false };
+  const have = new Set(store.listChats().map((c) => c.id));
+  for (const c of b.chats) { if (c && c.id && !have.has(c.id)) { store.importChat(c); out.chats++; } }
+  const cons = store.connectors(); const cids = new Set(cons.map((c) => c.id));
+  for (const c of b.connectors || []) if (c && c.id && !cids.has(c.id)) { cons.push(c); out.connectors++; }
+  if (out.connectors) store.saveConnectors(cons);
+  const sch = store.schedules(); const sids = new Set(sch.map((c) => c.id));
+  for (const c of b.schedules || []) if (c && c.id && !sids.has(c.id)) { sch.push(c); out.schedules++; }
+  if (out.schedules) { store.saveSchedules(sch); scheduler.reload && scheduler.reload(); }
+  const mem = new Set(notes.memory.list().map((m) => m.text));
+  for (const m of (b.memory || []).slice().reverse()) if (m && m.text && !mem.has(m.text)) { notes.memory.add(m.text); out.memory++; }
+  const pt = new Set(notes.prompts.list().map((p) => p.title + '\n' + p.text));
+  for (const p of (b.prompts || []).slice().reverse()) if (p && p.title && p.text && !pt.has(p.title + '\n' + p.text)) { notes.prompts.save({ title: p.title, text: p.text }); out.prompts++; }
+  for (const sk of b.skills || []) {
+    const name = path.basename(String(sk.dir || ''));
+    if (!name || name.startsWith('.')) continue;
+    const dst = path.join(store.p('skills'), name);
+    if (fs.existsSync(dst)) continue;
+    fs.mkdirSync(dst, { recursive: true });
+    for (const [f, text] of Object.entries(sk.files || {})) fs.writeFileSync(path.join(dst, path.basename(f)), String(text));
+    out.skills++;
+  }
+  if (withSettings && b.settings) { store.setSettings(b.settings); out.settings = true; if (b.settings.host) ollama.setHost(b.settings.host); }
+  send('chats:changed');
+  return out;
 });
 handle('colibri:status', () => backends.status());
 handle('colibri:start', () => backends.start());
@@ -504,6 +553,15 @@ handle('skills:get', ({ id }) => {
   return { id: s.id, name: s.name, text: fs.readFileSync(f, 'utf8'), readonly: s.source !== 'You' };
 });
 handle('skills:save', ({ id, text }) => skills.save(id, text));
+handle('skills:catalog', () => {
+  const have = new Set(skills.list(plugins.list()).map((x) => x.name.toLowerCase()));
+  return starterSkills.map((x) => ({ id: x.id, name: x.name, description: x.description, installed: have.has(x.name.toLowerCase()) }));
+});
+handle('skills:installStarter', ({ id }) => {
+  const x = starterSkills.find((y) => y.id === id);
+  if (!x) throw new Error('Unknown skill');
+  return skills.create(x.name, x.description, x.body);
+});
 handle('skills:create', ({ name, description, body }) => skills.create(name, description, body));
 handle('skills:delete', ({ id }) => skills.remove(id));
 handle('skills:toggle', ({ id, enabled }) => skills.setEnabled(id, enabled));

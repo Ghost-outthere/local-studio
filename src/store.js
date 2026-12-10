@@ -100,6 +100,11 @@ function getChat(id) {
   if (c) chatCache.set(id, c);
   return c;
 }
+function importChat(c) {
+  chatCache.set(c.id, c);
+  writeJSON(p('chats', c.id + '.json'), c);
+  chatIndex.set(c.id, meta(c));
+}
 function createChat(init = {}) {
   const now = Date.now();
   const c = {
@@ -131,6 +136,6 @@ const saveModelCache = (o) => writeJSON(p('model-cache.json'), o);
 
 module.exports = {
   init, uid, dataDir, p, readJSON, writeJSON, getSettings, setSettings,
-  listChats, getChat, createChat, saveChat, deleteChat,
+  listChats, getChat, createChat, importChat, saveChat, deleteChat,
   connectors, saveConnectors, schedules, saveSchedules, modelCache, saveModelCache,
 };

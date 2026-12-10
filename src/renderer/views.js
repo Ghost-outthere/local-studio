@@ -559,9 +559,23 @@ function connectorForm(c, preset) {
 }
 
 // =============== SKILLS ===============
+async function starterSkills() {
+  const list = h('div', { style: { display: 'grid', gap: '8px', maxHeight: '58vh', overflow: 'auto' } });
+  const draw = async () => {
+    const items = await api('skills:catalog');
+    clear(list);
+    for (const it of items) list.append(h('div', { class: 'card', style: { padding: '10px 12px' } }, h('div', { class: 'row' },
+      h('div', { style: { flex: 1, minWidth: 0 } }, h('b', {}, '/' + it.name), h('div', { class: 'muted', style: { fontSize: '13px' } }, it.description)),
+      it.installed ? h('span', { class: 'pill ok' }, 'Installed') : h('button', { class: 'btn sm primary', onclick: async (e) => { e.target.disabled = true; try { await api('skills:installStarter', { id: it.id }); S.skills = await api('skills:list'); toast(`Installed /${it.name}`); await draw(); renderNav(); } catch (err) { toast(cleanErr(err), 'err'); e.target.disabled = false; } } }, 'Install'))));
+  };
+  modal({ title: 'Starter skills', wide: true, body: h('div', {}, h('p', { class: 'muted', style: { marginTop: 0 } }, 'One click adds a skill. Use it by typing / and its name in any chat — and edit it later on this screen.'), list), buttons: [{ label: 'Done', primary: true }], onClose: () => { if (S.view === 'skills') viewSkills(); } });
+  await draw();
+}
+
 async function viewSkills() {
   S.skills = await api('skills:list');
   const actions = h('div', { class: 'row' },
+    h('button', { class: 'btn', onclick: starterSkills }, icon('sparkles', 15), 'Browse starter skills'),
     h('button', { class: 'btn', onclick: importSkills }, icon('download', 15), 'Import from folder'),
     h('button', { class: 'btn primary', onclick: () => skillEditor() }, icon('plus', 15), 'New skill'));
   const el = page('Skills', 'A skill is a reusable set of instructions (a SKILL.md file). Tool-capable models see the list and load a skill when it fits; any model can use one on demand by starting a message with /skill-name.', actions);
@@ -790,6 +804,13 @@ async function viewSettings() {
       row('Theme', null, h('select', { onchange: (e) => set({ theme: e.target.value }) }, [['dark', 'Dark'], ['light', 'Light'], ['system', 'Match Windows']].map(([v, l]) => h('option', { value: v, selected: s.theme === v }, l)))),
       row('Keep running in the tray', 'Closing the window keeps schedules running while any are active.', toggle(s.trayMode, (v) => set({ trayMode: v }))),
       row('Start with Windows', 'Starts hidden in the tray so schedules run after a reboot.', toggle(s.launchAtLogin, (v) => set({ launchAtLogin: v })))),
+    h('div', { class: 'sect' }, h('h3', {}, 'Backup'),
+      row('Export a backup', 'Saves your chats, memory, prompts, connectors, schedules and skills to one file. It contains your connector keys, so keep it private. Library indexes and plugins are not included.', h('button', { class: 'btn', onclick: async () => { try { const r = await api('backup:export'); if (r) toast(`Saved ${r.chats} chats, ${r.skills} skills and ${r.connectors} connectors.`); } catch (e) { toast(cleanErr(e), 'err'); } } }, icon('download', 14), 'Export…')),
+      row('Restore from a backup', 'Adds what is missing; nothing you already have is overwritten or deleted.', h('button', { class: 'btn', onclick: async () => {
+        const withSettings = await confirmBox('Restore settings too?', 'Your chats, connectors, skills, memory and prompts are added either way. Choose “Restore settings” to also replace your current settings with the backup’s; Cancel keeps your current settings and goes on to pick the file.', 'Restore settings', false);
+        try { const r = await api('backup:import', { withSettings }); if (!r) return; toast(`Restored ${r.chats} chats, ${r.connectors} connectors, ${r.skills} skills, ${r.memory} memories, ${r.prompts} prompts${r.settings ? ' and settings' : ''}.`);
+          await refreshChats(); S.connectors = await api('connectors:list'); S.skills = await api('skills:list'); if (r.settings) { S.settings = await api('settings:get'); applyTheme(); } renderNav(); }
+        catch (e) { toast(cleanErr(e), 'err'); } } }, icon('refresh', 14), 'Restore…'))),
     h('div', { class: 'sect' }, h('h3', {}, 'Colibri'),
       row('Use Colibri models', 'Shows the models served by a running Colibri (github.com/JustVugg/colibri) in the model menu, next to your Ollama models.', toggle(s.colibriEnabled !== false, (v) => set({ colibriEnabled: v }))),
       row('Colibri address', 'Where its OpenAI-compatible server listens. The default matches Colibri’s own setup.', h('input', { value: s.colibriUrl || 'http://127.0.0.1:8000', placeholder: 'http://127.0.0.1:8000', onchange: (e) => set({ colibriUrl: e.target.value.trim() || 'http://127.0.0.1:8000' }) })),
