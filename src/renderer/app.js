@@ -38,7 +38,14 @@ function renderSidebar() {
   const list = clear($('#chatList'));
   const q = S.search.trim().toLowerCase();
   const chats = S.chats.filter((c) => !q || c.title.toLowerCase().includes(q) || c.preview.toLowerCase().includes(q));
-  if (!chats.length) { list.append(h('div', { class: 'faint', style: { padding: '14px 10px', fontSize: '13px' } }, q ? 'No chats match.' : 'No chats yet.')); return; }
+  const hits = q.length >= 2 ? (S.hits || []).filter((x) => !chats.some((c) => c.id === x.id)) : [];
+  if (!chats.length && !hits.length) { list.append(h('div', { class: 'faint', style: { padding: '14px 10px', fontSize: '13px' } }, q ? 'No chats match.' : 'No chats yet.')); return; }
+  if (hits.length) {
+    list.append(h('div', { class: 'group-label' }, 'Found inside messages'));
+    for (const x of hits) list.append(h('div', { class: 'chat-item', onclick: () => openFromSearch(x.id, S.search.trim()), title: x.title },
+      h('div', { class: 'body' }, h('div', { class: 't' }, x.title), h('div', { class: 's' }, x.snippet))));
+    if (!chats.length) return;
+  }
   const groups = new Map();
   for (const c of chats) {
     const g = c.pinned ? 'Pinned' : bucket(c.updated);
@@ -64,6 +71,7 @@ function renderSidebar() {
 }
 
 const NAV = [
+  ['notes', 'bulb', 'Memory', () => ''],
   ['schedules', 'clock', 'Schedules', () => S.activeSchedules || ''],
   ['library', 'book', 'Library', () => S.library.length || ''],
   ['connectors', 'plug', 'Connectors', () => S.connectors.filter((c) => c.enabled).length || ''],
@@ -81,7 +89,11 @@ function renderNav() {
   }
 }
 
-const VIEWS = { schedules: () => viewSchedules(), library: () => viewLibrary(), connectors: () => viewConnectors(), skills: () => viewSkills(), plugins: () => viewPlugins(), models: () => viewModels(), settings: () => viewSettings() };
+const VIEWS = { notes: () => viewNotes(), schedules: () => viewSchedules(), library: () => viewLibrary(), connectors: () => viewConnectors(), skills: () => viewSkills(), plugins: () => viewPlugins(), models: () => viewModels(), settings: () => viewSettings() };
+async function openFromSearch(id, q) {
+  await openChat(id);
+  setTimeout(() => { try { window.getSelection().removeAllRanges(); window.find(q, false, false, true); } catch {} }, 250);
+}
 async function go(view) {
   closePopover();
   if (C.ta && S.chatId) S.drafts[S.chatId] = C.ta.value;
@@ -98,7 +110,13 @@ async function go(view) {
   $('#newChat').append(icon('plus', 16), 'New chat');
   $('#newChat').onclick = newChat;
   $('#searchIcon').append(icon('search', 14));
-  $('#chatSearch').addEventListener('input', (e) => { S.search = e.target.value; renderSidebar(); });
+  let searchT = 0;
+  $('#chatSearch').addEventListener('input', (e) => {
+    S.search = e.target.value; renderSidebar();
+    clearTimeout(searchT);
+    if (S.search.trim().length < 2) { S.hits = []; return; }
+    searchT = setTimeout(async () => { const q = S.search.trim(); const r = await api('chats:searchText', { q }); if (q === S.search.trim()) { S.hits = r; renderSidebar(); } }, 220);
+  });
 
   S.settings = await api('settings:get');
   applyTheme();
@@ -142,6 +160,7 @@ document.addEventListener('keydown', (e) => {
   if (mod && e.key.toLowerCase() === 'n') { e.preventDefault(); newChat(); }
   else if (mod && e.key.toLowerCase() === 'm' && S.view === 'chat' && C.modelBtn) { e.preventDefault(); C.modelBtn.click(); }
   else if (mod && e.key === ',') { e.preventDefault(); go('settings'); }
+  else if (mod && e.key.toLowerCase() === 'f' && S.view === 'chat') { e.preventDefault(); openFind(); }
   else if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#chatSearch').focus(); }
 });
 

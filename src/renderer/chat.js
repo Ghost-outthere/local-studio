@@ -326,9 +326,21 @@ function openAddMenu() {
     item('folder', 'Add folder', 'Reads the text files inside', () => pickFiles('folder')),
     item('image', 'Add photos', m && !m.vision ? `${m.display} can’t see images` : 'Images for vision models', pickImages),
     h('div', { style: { height: '1px', background: 'var(--border)', margin: '4px 0' } }),
+    item('book', 'Saved prompts', 'Insert one of your prompts', () => openPromptsMenu()),
     item('slash', 'Slash commands', 'Skills you can run with /name', () => { C.ta.value = '/'; autosize(); C.ta.focus(); slashCheck(); }),
     item('plug', 'Plugins', 'Turn plugins on or off', () => openPluginsMenu()));
   popover(C.attachBtn, list, { up: true });
+}
+async function openPromptsMenu() {
+  let list = [];
+  try { list = S.prompts = await api('prompts:list'); } catch {}
+  const box = h('div', { class: 'picker-list', style: { width: '360px' } });
+  if (C.ta.value.trim()) box.append(h('button', { class: 'pick', onclick: () => { closePopover(); editPromptModal({ title: '', text: C.ta.value.trim() }, null); } }, h('div', { class: 'main' }, h('div', { class: 'nm' }, '+ Save the text in the box as a prompt'))));
+  if (!list.length) box.append(h('div', { class: 'muted', style: { padding: '12px', fontSize: '13px' } }, 'No saved prompts yet.'));
+  for (const p of list) box.append(h('button', { class: 'pick', onclick: () => { closePopover(); C.ta.value = (C.ta.value ? C.ta.value + '\n' : '') + p.text; autosize(); C.ta.focus(); } },
+    h('div', { class: 'main' }, h('div', { class: 'nm' }, p.title), h('div', { class: 'sub' }, p.text.replace(/\s+/g, ' ').slice(0, 100)))));
+  box.append(h('button', { class: 'pick', onclick: () => { closePopover(); go('notes'); } }, h('div', { class: 'main' }, h('div', { class: 'nm' }, 'Manage prompts and memory…'))));
+  popover(C.attachBtn, box, { up: true });
 }
 async function openPluginsMenu() {
   let plugins = [];
@@ -500,6 +512,7 @@ function renderMsg(m, i, results, isLastAsst) {
       m.content ? h('div', { class: 'bubble' }, m.content) : null,
       h('div', { class: 'acts' },
         h('button', { class: 'icon-btn', title: 'Copy', onclick: () => { navigator.clipboard.writeText(m.content || ''); toast('Copied'); } }, icon('copy', 14)),
+        h('button', { class: 'icon-btn', title: 'Remember this (adds it to Memory)', onclick: () => rememberModal(m.content) }, icon('bulb', 14)),
         h('button', { class: 'icon-btn', title: 'Edit and resend', onclick: () => editFrom(i) }, icon('edit', 14))));
     return el;
   }
@@ -525,6 +538,7 @@ function renderMsg(m, i, results, isLastAsst) {
   if (bits.length) el.append(h('div', { class: 'stats' }, bits.join(' · ')));
   if (m.content) el.append(h('div', { class: 'acts' },
     h('button', { class: 'icon-btn', title: 'Copy', onclick: () => { navigator.clipboard.writeText(m.content); toast('Copied'); } }, icon('copy', 14)),
+    h('button', { class: 'icon-btn', title: 'Remember this (adds it to Memory)', onclick: () => rememberModal((window.getSelection().toString() || m.content).slice(0, 600)) }, icon('bulb', 14)),
     h('button', { class: 'icon-btn', title: 'Read aloud', onclick: () => (Speech.speakingText === m.content ? Speech.stop() : Speech.speak(m.content)) }, icon('speaker', 14)),
     isLastAsst && !S.running.has(S.chat.id) ? h('button', { class: 'icon-btn', title: 'Regenerate', onclick: regenerate }, icon('refresh', 14)) : null));
   return el;
@@ -668,4 +682,23 @@ function onToolRequest(r) {
   S.approvals.push(r);
   if (S.view === 'chat' && S.chatId === r.chatId) { renderThread(); }
   else toast(`A chat is waiting for your approval: ${prettyTool(r.name)}`);
+}
+
+// ---------- find in chat (Ctrl+F) ----------
+function openFind() {
+  if (S.view !== 'chat' || !C.scroller) return;
+  let bar = $('#findbar');
+  if (bar) { $('input', bar).focus(); $('input', bar).select(); return; }
+  const inp = h('input', { placeholder: 'Find in this chat', style: { width: '220px' } });
+  const go = (back) => { if (inp.value) { const ok = window.find(inp.value, false, back, true); cnt.textContent = ok ? '' : 'No matches'; } };
+  const cnt = h('span', { class: 'faint', style: { fontSize: '12px', minWidth: '62px' } });
+  const close = () => { bar.remove(); window.getSelection().removeAllRanges(); C.ta && C.ta.focus(); };
+  inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(e.shiftKey); } else if (e.key === 'Escape') close(); });
+  bar = h('div', { id: 'findbar', class: 'findbar' }, inp, cnt,
+    h('button', { class: 'icon-btn', title: 'Previous (Shift+Enter)', onclick: () => go(true) }, icon('down', 14)),
+    h('button', { class: 'icon-btn', title: 'Next (Enter)', onclick: () => go(false) }, icon('down', 14)),
+    h('button', { class: 'icon-btn', title: 'Close (Esc)', onclick: close }, icon('x', 14)));
+  bar.children[2].firstChild.style.transform = 'rotate(180deg)';
+  $('#main').append(bar);
+  inp.focus();
 }

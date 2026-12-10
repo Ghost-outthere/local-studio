@@ -4,6 +4,7 @@ const ollama = require('./ollama');
 const tools = require('./tools');
 const rag = require('./rag');
 const backends = require('./backends');
+const notes = require('./notes');
 
 const MAX_STEPS = 10;
 const estTokens = (s) => Math.ceil((s || '').length / 3.4);
@@ -12,6 +13,8 @@ function systemPrompt(chat, settings, reg, canTools, sources) {
   const parts = [];
   if (settings.systemPrompt) parts.push(settings.systemPrompt);
   if (chat.system) parts.push(chat.system);
+  const mem = notes.memory.prompt();
+  if (mem) parts.push(mem);
   parts.push(`Current date and time: ${new Date().toString()}.`);
   const last = [...chat.messages].reverse().find((m) => m.role === 'user');
   const forced = new Set(last?.skills || []);

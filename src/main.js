@@ -16,6 +16,7 @@ const voice = require('./voice');
 const updater = require('./updater');
 const catalog = require('./catalog');
 const backends = require('./backends');
+const notes = require('./notes');
 const mcpImport = require('./mcp-import');
 const { spawnSync } = require('child_process');
 
@@ -137,6 +138,14 @@ async function runScheduled(s) {
 const handle = (name, fn) => ipcMain.handle(name, async (_e, arg) => fn(arg || {}));
 
 handle('app:info', () => ({ version: app.getVersion(), dataDir: store.dataDir(), host: ollama.getHost(), platform: process.platform }));
+handle('memory:list', () => notes.memory.list());
+handle('memory:add', ({ text }) => notes.memory.add(text));
+handle('memory:update', ({ id, text }) => notes.memory.update(id, text));
+handle('memory:remove', ({ id }) => notes.memory.remove(id));
+handle('prompts:list', () => notes.prompts.list());
+handle('prompts:save', (p) => notes.prompts.save(p));
+handle('prompts:remove', ({ id }) => notes.prompts.remove(id));
+handle('chats:searchText', ({ q }) => notes.search(q));
 handle('colibri:status', () => backends.status());
 handle('colibri:start', () => backends.start());
 handle('colibri:stop', () => backends.stop());

@@ -10,6 +10,57 @@ function page(title, lead, actions, ...kids) {
 }
 const emptyState = (title, text, action) => h('div', { class: 'empty' }, h('h3', {}, title), h('p', {}, text), action || null);
 
+// =============== MEMORY & PROMPTS ===============
+function editPromptModal(p, done) {
+  const title = h('input', { value: p?.title || '', placeholder: 'Title, e.g. “Summarise in 5 bullets”' });
+  const text = h('textarea', { rows: 8, placeholder: 'The prompt text…', style: { width: '100%' } }, p?.text || '');
+  text.value = p?.text || '';
+  modal({ title: p ? 'Edit prompt' : 'New prompt', body: h('div', { style: { display: 'grid', gap: '10px' } }, title, text), buttons: [{ label: 'Cancel' }, { label: 'Save', primary: true, onclick: async () => { S.prompts = await api('prompts:save', { id: p?.id, title: title.value, text: text.value }); done && done(); } }] });
+  setTimeout(() => title.focus(), 50);
+}
+function rememberModal(initial) {
+  const text = h('textarea', { rows: 4, style: { width: '100%' } });
+  text.value = String(initial || '').trim().slice(0, 600);
+  modal({ title: 'Remember this', body: h('div', { style: { display: 'grid', gap: '8px' } }, h('p', { class: 'muted' }, 'Saved to Memory. Every chat will know it. Edit the wording first if you like.'), text),
+    buttons: [{ label: 'Cancel' }, { label: 'Remember', primary: true, onclick: async () => { S.memory = await api('memory:add', { text: text.value }); toast('Saved to Memory.'); if (S.view === 'notes') viewNotes(); } }] });
+  setTimeout(() => text.focus(), 50);
+}
+async function viewNotes() {
+  S.memory = await api('memory:list'); S.prompts = await api('prompts:list');
+  const el = page('Memory & prompts', 'Facts every chat should know, and prompts you reuse.', null);
+  const box = $('.page-in', el);
+  const memIn = h('input', { placeholder: 'Something to remember, e.g. “I prefer short answers” or “My project is in D:\\Repos”', style: { flex: 1 } });
+  const addMem = async () => { if (!memIn.value.trim()) return; try { S.memory = await api('memory:add', { text: memIn.value }); memIn.value = ''; drawMem(); } catch (e) { toast(cleanErr(e), 'err'); } };
+  memIn.addEventListener('keydown', (e) => e.key === 'Enter' && addMem());
+  const memList = h('div', { style: { display: 'grid', gap: '6px', marginTop: '10px' } });
+  const drawMem = () => {
+    clear(memList);
+    if (!S.memory.length) memList.append(h('div', { class: 'faint' }, 'Nothing saved yet. You can also click the bulb under any message to remember it.'));
+    for (const m of S.memory) memList.append(h('div', { class: 'card', style: { padding: '8px 12px' } }, h('div', { class: 'row' },
+      h('div', { style: { flex: 1 } }, m.text),
+      h('button', { class: 'icon-btn', title: 'Edit', onclick: () => { const t = h('textarea', { rows: 4, style: { width: '100%' } }); t.value = m.text; modal({ title: 'Edit memory', body: t, buttons: [{ label: 'Cancel' }, { label: 'Save', primary: true, onclick: async () => { S.memory = await api('memory:update', { id: m.id, text: t.value }); drawMem(); } }] }); } }, icon('edit', 14)),
+      h('button', { class: 'icon-btn danger', title: 'Forget', onclick: async () => { S.memory = await api('memory:remove', { id: m.id }); drawMem(); } }, icon('trash', 14)))));
+  };
+  const memOn = h('input', { type: 'checkbox', checked: S.settings.memoryEnabled !== false, onchange: async () => { S.settings = await api('settings:set', { patch: { memoryEnabled: memOn.checked } }); } });
+  box.append(h('div', { class: 'sect' }, h('h3', {}, 'Memory'),
+    h('label', { class: 'row', style: { gap: '8px', margin: '4px 0 8px' } }, memOn, h('span', { class: 'muted' }, 'Give the model these facts in every chat')),
+    h('div', { class: 'row' }, memIn, h('button', { class: 'btn primary', onclick: addMem }, icon('plus', 14), 'Remember')), memList));
+  drawMem();
+  const pList = h('div', { style: { display: 'grid', gap: '6px', marginTop: '10px' } });
+  const drawP = () => {
+    clear(pList);
+    if (!S.prompts.length) pList.append(h('div', { class: 'faint' }, 'No saved prompts yet.'));
+    for (const p of S.prompts) pList.append(h('div', { class: 'card', style: { padding: '8px 12px' } }, h('div', { class: 'row' },
+      h('div', { style: { flex: 1, minWidth: 0 } }, h('b', {}, p.title), h('div', { class: 'faint', style: { fontSize: '12.5px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, p.text.replace(/\s+/g, ' '))),
+      h('button', { class: 'icon-btn', title: 'Edit', onclick: () => editPromptModal(p, drawP) }, icon('edit', 14)),
+      h('button', { class: 'icon-btn danger', title: 'Delete', onclick: async () => { S.prompts = await api('prompts:remove', { id: p.id }); drawP(); } }, icon('trash', 14)))));
+  };
+  box.append(h('div', { class: 'sect', style: { marginTop: '22px' } }, h('h3', {}, 'Saved prompts'),
+    h('p', { class: 'muted', style: { margin: '2px 0 8px' } }, 'Insert one from the + button in the chat box.'),
+    h('button', { class: 'btn primary', onclick: () => editPromptModal(null, drawP) }, icon('plus', 14), 'New prompt'), pList));
+  drawP();
+}
+
 // =============== SCHEDULES ===============
 async function viewSchedules() {
   const list = await api('schedules:list');
