@@ -1,10 +1,22 @@
 /* App shell: boot, sidebar, navigation, global events. */
 'use strict';
 
+const ACCENTS = [['', 'Terracotta (default)'], ['#4f8cff', 'Blue'], ['#7c6cf0', 'Violet'], ['#d6609b', 'Pink'], ['#e5634d', 'Red'], ['#e0933a', 'Amber'], ['#3fa96b', 'Green'], ['#1fa5a0', 'Teal'], ['#8a8f98', 'Slate']];
+function applyAccent(el, hex) {
+  const st = el.style;
+  if (!/^#[0-9a-f]{6}$/i.test(hex || '')) { ['--accent', '--accent-d', '--accent-soft', '--on-accent'].forEach((k) => st.removeProperty(k)); return; }
+  const n = parseInt(hex.slice(1), 16), r = n >> 16, g = (n >> 8) & 255, b = n & 255;
+  const dk = (v) => Math.round(v * 0.82);
+  st.setProperty('--accent', hex);
+  st.setProperty('--accent-d', `rgb(${dk(r)},${dk(g)},${dk(b)})`);
+  st.setProperty('--accent-soft', `rgba(${r},${g},${b},.15)`);
+  st.setProperty('--on-accent', (0.299 * r + 0.587 * g + 0.114 * b) > 170 ? '#1a1a1a' : '#fff');
+}
 function applyTheme() {
   const t = S.settings.theme;
   const dark = t === 'system' ? matchMedia('(prefers-color-scheme: dark)').matches : t !== 'light';
   document.body.dataset.theme = dark ? 'dark' : 'light';
+  applyAccent(document.body, S.settings.accent);
 }
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 

@@ -59,7 +59,7 @@ button { cursor: pointer; }
 /* buttons */
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 7px 14px; border-radius: 9px; border: 1px solid var(--border); background: var(--panel2); transition: background .12s, border-color .12s; white-space: nowrap; }
 .btn:hover { background: var(--hover); }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent, #fff); font-weight: 600; }
 .btn.primary:hover { background: var(--accent-d); }
 .btn.danger { background: transparent; color: var(--danger); border-color: var(--danger); }
 .btn.danger:hover { background: var(--danger); color: #fff; }
@@ -238,7 +238,7 @@ table.t tr:hover td { background: var(--panel); }
 .composer:focus-within { border-color: var(--accent); }
 .composer textarea { border: 0; background: none; padding: 4px 0; resize: none; min-height: 28px; max-height: 240px; font-family: inherit; font-size: 14.5px; line-height: 1.5; width: 100%; }
 .composer .bar2 { display: flex; align-items: center; gap: 6px; }
-.send { width: 34px; height: 34px; border-radius: 50%; border: 0; background: var(--accent); color: #fff; display: grid; place-items: center; }
+.send { width: 34px; height: 34px; border-radius: 50%; border: 0; background: var(--accent); color: var(--on-accent, #fff); display: grid; place-items: center; }
 .send:hover { background: var(--accent-d); } .send:disabled { background: var(--panel2); color: var(--faint); cursor: default; }
 .send.stop { background: var(--text); color: var(--bg); }
 .tool-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 16px; border: 1px solid var(--border); background: transparent; font-size: 12.5px; color: var(--muted); }
@@ -266,7 +266,7 @@ input.title-edit:focus { border-color: var(--accent); background: var(--bg); }
 .srcs pre { max-height: 140px; }
 .srcs .lbl { text-transform: none; letter-spacing: 0; }
 
-.update-card{margin:8px 10px;padding:10px 12px;border:1px solid var(--accent,#d97757);border-radius:10px;font-size:13px;display:grid;gap:8px;background:rgba(217,119,87,.08)}
+.update-card{margin:8px 10px;padding:10px 12px;border:1px solid var(--accent,#d97757);border-radius:10px;font-size:13px;display:grid;gap:8px;background:var(--accent-soft)}
 [data-update-status].err{color:#e5776b}
 [hidden]{display:none!important}
 

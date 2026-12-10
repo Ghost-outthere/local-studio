@@ -1,7 +1,7 @@
 const call = (c, a) => window.ls.call(c, a);
 const $ = (id) => document.getElementById(id);
 let chatId = null, busy = false, text = '';
-(async () => { try { const s = await call('settings:get'); document.body.dataset.theme = s.theme === 'light' ? 'light' : 'dark'; } catch {} })();
+(async () => { try { const s = await call('settings:get'); document.body.dataset.theme = s.theme === 'light' ? 'light' : 'dark'; if (/^#[0-9a-f]{6}$/i.test(s.accent || '')) { const n = parseInt(s.accent.slice(1), 16), r = n >> 16, g = (n >> 8) & 255, b = n & 255, st = document.body.style; st.setProperty('--accent', s.accent); st.setProperty('--accent-d', `rgb(${r*.82|0},${g*.82|0},${b*.82|0})`); st.setProperty('--accent-soft', `rgba(${r},${g},${b},.15)`); } } catch {} })();
 const fit = () => { $('in').style.height = 'auto'; $('in').style.height = Math.min(120, $('in').scrollHeight) + 'px'; };
 $('in').addEventListener('input', fit);
 window.ls.on('quick:event', (e) => {

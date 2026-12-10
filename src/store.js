@@ -10,6 +10,7 @@ const DEFAULTS = {
   host: 'http://127.0.0.1:11434',
   defaultModel: '',
   theme: 'dark',
+  accent: '',
   temperature: 0.7,
   numCtx: 8192,
   keepAlive: '10m',
