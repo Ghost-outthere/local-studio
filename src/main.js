@@ -18,6 +18,7 @@ const catalog = require('./catalog');
 const backends = require('./backends');
 const notes = require('./notes');
 const starterSkills = require('./skill-catalog');
+const pluginCatalog = require('./plugin-catalog');
 const mcpImport = require('./mcp-import');
 const { spawnSync } = require('child_process');
 
@@ -553,6 +554,21 @@ handle('skills:get', ({ id }) => {
   return { id: s.id, name: s.name, text: fs.readFileSync(f, 'utf8'), readonly: s.source !== 'You' };
 });
 handle('skills:save', ({ id, text }) => skills.save(id, text));
+const skillDef = (id) => starterSkills.find((x) => x.id === id) || pluginCatalog.EXTRA_SKILLS.find((x) => x.id === id);
+handle('plugins:catalog', () => {
+  const have = new Set(plugins.list().map((p) => p.name.toLowerCase()));
+  return pluginCatalog.map((e) => ({
+    id: e.id, name: e.name, icon: e.icon, description: e.description, installed: have.has(e.name.toLowerCase()),
+    skills: e.skills.map((id) => skillDef(id)?.name).filter(Boolean),
+    connectors: e.connectors.map((id) => catalog.get(id)?.name).filter(Boolean),
+    needs: [...new Set(e.connectors.map((id) => catalog.get(id)?.needs).filter(Boolean))],
+  }));
+});
+handle('plugins:installFromCatalog', ({ id }) => {
+  const e = pluginCatalog.find((x) => x.id === id);
+  if (!e) throw new Error('Unknown plugin');
+  return plugins.installBundled(e, e.skills.map(skillDef).filter(Boolean), e.connectors.map((cid) => ({ id: cid, config: catalog.get(cid).build({}) })));
+});
 handle('skills:catalog', () => {
   const have = new Set(skills.list(plugins.list()).map((x) => x.name.toLowerCase()));
   return starterSkills.map((x) => ({ id: x.id, name: x.name, description: x.description, installed: have.has(x.name.toLowerCase()) }));

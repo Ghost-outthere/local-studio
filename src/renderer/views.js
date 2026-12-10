@@ -627,10 +627,27 @@ async function importSkills() {
 }
 
 // =============== PLUGINS ===============
+async function browsePlugins() {
+  const list = h('div', { style: { display: 'grid', gap: '8px', maxHeight: '60vh', overflow: 'auto' } });
+  const draw = async () => {
+    const items = await api('plugins:catalog');
+    clear(list);
+    for (const it of items) list.append(h('div', { class: 'card', style: { padding: '12px 14px' } }, h('div', { class: 'top' }, h('div', { class: 'em' }, it.icon),
+      h('div', { style: { flex: 1, minWidth: 0 } }, h('div', { class: 'ti' }, it.name), h('div', { class: 'ds' }, it.description),
+        h('div', { class: 'meta', style: { marginTop: '6px' } },
+          h('span', { class: 'pill', title: it.skills.map((n) => '/' + n).join('  ') }, icon('sparkles', 11), `${it.skills.length} skills`),
+          it.connectors.length ? h('span', { class: 'pill', title: it.connectors.join(', ') }, icon('plug', 11), it.connectors.join(', ')) : null,
+          it.needs.length ? h('span', { class: 'pill warn', title: 'Needed on this PC for its connectors' }, 'needs ' + it.needs.join(' + ')) : null)),
+      it.installed ? h('span', { class: 'pill ok' }, 'Installed') : h('button', { class: 'btn sm primary', onclick: async (e) => { e.target.disabled = true; try { await api('plugins:installFromCatalog', { id: it.id }); S.skills = await api('skills:list'); toast(`Installed ${it.name}.${it.connectors.length ? ' Turn its connectors on from the Connectors screen.' : ''}`); await draw(); renderNav(); } catch (err) { toast(cleanErr(err), 'err'); e.target.disabled = false; } } }, 'Install'))));
+  };
+  modal({ title: 'Plugin directory', wide: true, body: h('div', {}, h('p', { class: 'muted', style: { marginTop: 0 } }, 'Ready-made bundles of skills and connectors. Installing is one click; connectors start switched off until you enable them on the Connectors screen.'), list), buttons: [{ label: 'Done', primary: true }], onClose: () => { if (S.view === 'plugins') viewPlugins(); } });
+  await draw();
+}
+
 async function viewPlugins() {
   const list = await api('plugins:list');
   const add = h('button', { class: 'btn primary', onclick: async () => { try { const id = await api('plugins:install', {}); if (id) { toast('Plugin installed.'); viewPlugins(); } } catch (e) { toast(String(e.message).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 'err'); } } }, icon('plus', 15), 'Install from folder');
-  const el = page('Plugins', 'A plugin bundles skills and connectors into one folder you can share. Local Studio reads its own plugin.json as well as Claude-style plugins (a .claude-plugin/plugin.json, a skills/ folder, and .mcp.json). Plugin connectors start switched off — turn them on under Connectors.', add);
+  const el = page('Plugins', 'A plugin bundles skills and connectors into one folder you can share. Local Studio reads its own plugin.json as well as Claude-style plugins (a .claude-plugin/plugin.json, a skills/ folder, and .mcp.json). Plugin connectors start switched off — turn them on under Connectors.', h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: browsePlugins }, icon('box', 15), 'Browse plugins'), add));
   const box = $('.page-in', el);
   if (!list.length) box.append(emptyState('No plugins installed', 'Pick a folder that contains a plugin.json, a skills/ folder or a .mcp.json file.', h('button', { class: 'btn primary', onclick: () => add.click() }, 'Install a plugin')));
   for (const p of list) {

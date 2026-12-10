@@ -77,4 +77,21 @@ function setEnabled(id, on) {
   store.setSettings({ pluginsOff: [...off] });
 }
 
-module.exports = { list, install, remove, setEnabled };
+// Write a catalog plugin as a normal plugin folder.
+function installBundled(entry, skillDefs, connectorDefs) {
+  const name = skills.slug(entry.name);
+  const target = store.p('plugins', name);
+  if (fs.existsSync(target)) throw new Error(entry.name + ' is already installed.');
+  fs.mkdirSync(path.join(target, 'skills'), { recursive: true });
+  for (const sk of skillDefs) {
+    const d = path.join(target, 'skills', skills.slug(sk.name));
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, 'SKILL.md'), `---\nname: ${sk.name}\ndescription: ${sk.description}\n---\n\n${sk.body}\n`);
+  }
+  const mcp = {};
+  for (const c of connectorDefs) mcp[c.id] = c.config;
+  store.writeJSON(path.join(target, 'plugin.json'), { name: entry.name, version: '1.0.0', description: entry.description, author: 'Local Studio', ...(Object.keys(mcp).length ? { mcpServers: mcp } : {}) });
+  return path.basename(target);
+}
+
+module.exports = { list, install, installBundled, remove, setEnabled };
