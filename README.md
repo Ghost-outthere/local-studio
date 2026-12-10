@@ -14,6 +14,14 @@ Desktop chat app for every model in your local Ollama install.
 Run: double-click `Local Studio.vbs`, or `npm start`. Test: see `test/e2e.js`
 (`LS_TEST=test/e2e.js LS_DATA=<tmp> electron .`). Data lives in `%APPDATA%\LocalStudio`.
 
+## Colibri (very large models)
+
+[Colibri](https://github.com/JustVugg/colibri) runs very large open models from disk through its own engine. Local Studio talks to its OpenAI-compatible server (default `http://127.0.0.1:8000`), so Colibri's models appear in the model menu next to your Ollama ones, with streaming, reasoning, tool calling (connectors/skills) and image input where the loaded model supports them.
+
+- **Models screen** shows Colibri's status with Start / Stop buttons (it uses the `coli` launcher that Colibri's setup installed).
+- **Settings → Colibri** sets the address, an optional API key (`COLI_API_KEY`) and an on/off switch.
+- Colibri serves one request at a time, so a second chat waits or gets a "busy" message.
+
 ## Installer and auto-update
 
 Build the installer: `npm run dist` â†’ `dist/Local-Studio-Setup-<version>.exe` (+ `latest.yml`, `.blockmap`).

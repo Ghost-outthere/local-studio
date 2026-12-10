@@ -29,6 +29,7 @@ function badges(m) {
   if (m.tools) add('', 'tool', 'Can use connectors & skills (tool calling)');
   if (m.thinking) add('', 'bulb', 'Shows its reasoning');
   if (m.cloud) add('', 'cloud', 'Runs in the cloud');
+  if (m.provider) add('', 'cpu', 'Served by ' + m.providerLabel + ' (separate engine, not Ollama)');
   if (m.fit === 'nofit') add('err', 'alert', "Bigger than this PC's memory — likely to fail");
   else if (m.fit === 'heavy') add('warn', 'alert', 'Very large — expect slow loading and replies');
   return t;
@@ -50,7 +51,7 @@ function openModelPicker(anchor, { current, onPick }) {
     const row = (m) => {
       const b = h('button', { class: 'pick' + (m.name === current ? ' cur' : ''), disabled: !m.chat, onclick: () => m.chat && pick(m) },
         h('div', { class: 'main' }, h('div', { class: 'nm' }, m.display), h('div', { class: 'sub' }, modelSub(m))),
-        h('div', { class: 'tags' }, badges(m)), h('div', { class: 'sz' }, m.cloud ? 'cloud' : fmtSize(m.sizeGB)));
+        h('div', { class: 'tags' }, badges(m)), h('div', { class: 'sz' }, m.sizeLabel || (m.cloud ? 'cloud' : fmtSize(m.sizeGB))));
       if (m.chat) rows.push({ el: b, m });
       return b;
     };
@@ -190,7 +191,7 @@ function syncControls() {
   clear(C.thinkBtn).append(icon('bulb', 14), th ? 'Thinking on' : 'Thinking off');
   C.thinkBtn.classList.toggle('on', !!th);
   C.attachBtn.style.opacity = m && !m.vision ? '.4' : '';
-  C.info.textContent = m && m.cloud ? '' : m ? `${m.display} · ${fmtSize(m.sizeGB)}` : '';
+  C.info.textContent = m && m.cloud ? '' : m ? `${m.display} · ${m.sizeLabel || fmtSize(m.sizeGB)}` : '';
   clear(C.modelBtn).append(...modelButton(chat.model, () => {}).childNodes);
 }
 
@@ -366,7 +367,7 @@ async function sendMessage() {
   let text = C.ta.value.trim();
   if (!text && !S.attach.length) return;
   if (!chat.model) { toast('Choose a model first.', 'err'); return openModelPicker(C.modelBtn, { current: '', onPick: setModel }); }
-  if (!modelByName(chat.model) && S.models.length) { toast(`"${chat.model}" isn't installed. Choose another model.`, 'err'); return openModelPicker(C.modelBtn, { current: '', onPick: setModel }); }
+  if (!modelByName(chat.model) && S.models.length) { toast(chat.model.startsWith('colibri::') ? `Colibri isn't running (or doesn't serve "${chat.model.slice(9)}"). Start it from the Models screen, or choose another model.` : `"${chat.model}" isn't installed. Choose another model.`, 'err'); return openModelPicker(C.modelBtn, { current: '', onPick: setModel }); }
   // leading /skill-name tokens force-load that skill
   if (!S.skills.length) S.skills = await api('skills:list');
   const skills = [];

@@ -1,0 +1,199 @@
+// Extra model providers that speak the OpenAI chat protocol. Today: Colibri (https://github.com/JustVugg/colibri),
+// a local engine for very large open models. Its models appear next to the Ollama ones, named "colibri::<id>".
+// chat() takes Ollama-shaped requests and yields Ollama-shaped parts, so the agent loop needs no changes.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawn } = require('child_process');
+const store = require('./store');
+
+const PREFIX = 'colibri::';
+const owns = (name) => typeof name === 'string' && name.startsWith(PREFIX);
+const bare = (name) => (owns(name) ? name.slice(PREFIX.length) : name);
+
+const cfg = () => {
+  const s = store.getSettings();
+  return { enabled: s.colibriEnabled !== false, url: String(s.colibriUrl || 'http://127.0.0.1:8000').replace(/\/+$/, '').replace(/\/v1$/, ''), key: s.colibriKey || '' };
+};
+const headers = (extra) => ({ 'content-type': 'application/json', ...(cfg().key ? { authorization: 'Bearer ' + cfg().key } : {}), ...extra });
+
+async function getJson(p, ms = 2500) {
+  const r = await fetch(cfg().url + p, { headers: headers(), signal: AbortSignal.timeout(ms) });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+}
+
+// ---------------- model list ----------------
+let cache = [];
+const NO_TOOLS = /inkling|olmoe/i;           // engines whose API refuses tool declarations (Colibri docs)
+const THINKS = /qwen3[68]|qwen36|glm|kimi|mimo|deepseek/i;
+
+async function listModels() {
+  const c = cfg();
+  if (!c.enabled) return (cache = []);
+  try {
+    const [m, h] = await Promise.all([getJson('/v1/models'), getJson('/health').catch(() => ({}))]);
+    const arch = String(h.arch || '');
+    cache = (m.data || []).map((x) => {
+      const mods = x.input_modalities || h.input_modalities || ['text'];
+      const ctx = x.context_length || x.max_model_len || h.context_tokens || 0;
+      const vision = mods.includes('image');
+      const tools = !NO_TOOLS.test(arch + ' ' + x.id);
+      const thinking = THINKS.test(arch + ' ' + x.id);
+      const caps = ['completion', ...(vision ? ['vision'] : []), ...(tools ? ['tools'] : []), ...(thinking ? ['thinking'] : [])];
+      return {
+        name: PREFIX + x.id, display: x.id, provider: 'colibri', providerLabel: 'Colibri', sizeLabel: 'Colibri',
+        size: 0, sizeGB: 0, digest: 'colibri:' + x.id, family: arch, params: '', quant: '', ctx,
+        caps, vision, tools, thinking, embedding: false, chat: true, cloud: false, modified: '', fit: '',
+        description: (m.models || []).find((y) => y.name === x.id)?.description || '',
+      };
+    });
+  } catch { cache = []; }
+  return cache;
+}
+const info = (name) => cache.find((m) => m.name === name) || null;
+const markNoTools = (name) => { const m = info(name); if (m) m.tools = false; };
+const markNoThinking = (name) => { const m = info(name); if (m) m.thinking = false; };
+
+// ---------------- chat ----------------
+function toOpenAI(messages) {
+  const out = [], pending = [];
+  let n = 0;
+  for (const m of messages) {
+    if (m.role === 'user') {
+      if (m.images?.length) out.push({ role: 'user', content: [{ type: 'text', text: m.content || '' }, ...m.images.map((b) => ({ type: 'image_url', image_url: { url: 'data:image/png;base64,' + b } }))] });
+      else out.push({ role: 'user', content: m.content || '' });
+    } else if (m.role === 'assistant') {
+      const o = { role: 'assistant', content: m.content || '' };
+      if (m.tool_calls?.length) {
+        o.tool_calls = m.tool_calls.map((t) => {
+          const id = 'call_' + ++n;
+          pending.push({ id, name: t.function?.name });
+          return { id, type: 'function', function: { name: t.function?.name, arguments: JSON.stringify(t.function?.arguments || {}) } };
+        });
+      }
+      out.push(o);
+    } else if (m.role === 'tool') {
+      const i = pending.findIndex((p) => p.name === m.tool_name);
+      const id = i >= 0 ? pending.splice(i, 1)[0].id : 'call_' + ++n;
+      out.push({ role: 'tool', tool_call_id: id, content: m.content || '' });
+    } else out.push({ role: m.role, content: m.content || '' });
+  }
+  return out;
+}
+
+async function readError(r) {
+  let t = await r.text(), msg = t;
+  try { const j = JSON.parse(t); msg = j.error?.message || j.error || j.message || t; } catch {}
+  return String(msg || `HTTP ${r.status}`).slice(0, 600);
+}
+
+async function* chat(body, signal) {
+  const c = cfg();
+  const req = { model: bare(body.model), messages: toOpenAI(body.messages), stream: true, stream_options: { include_usage: true } };
+  if (body.options?.temperature != null) req.temperature = body.options.temperature;
+  if (body.tools?.length) req.tools = body.tools;
+  if (body.think !== undefined) { req.enable_thinking = !!body.think; req.reasoning_effort = body.think ? 'medium' : 'none'; }
+
+  let r;
+  try { r = await fetch(c.url + '/v1/chat/completions', { method: 'POST', headers: headers(), body: JSON.stringify(req), signal }); }
+  catch (e) { if (signal?.aborted) throw e; throw new Error(`Can't reach Colibri at ${c.url} — is it running? Start it from the Models screen. (${e.cause?.code || e.message})`); }
+  if (!r.ok) {
+    const msg = await readError(r);
+    if (req.tools && /tool/i.test(msg) && r.status === 400) throw new Error('This model does not support tools: ' + msg);
+    if (r.status === 401 || r.status === 403) throw new Error('Colibri rejected the API key — check it in Settings → Colibri. ' + msg);
+    if (r.status === 429 || r.status === 503) throw new Error('Colibri is busy with another request. Try again in a moment. ' + msg);
+    throw new Error(msg);
+  }
+
+  const calls = new Map();
+  let tFirst = 0, usage = null, lead = true; // the template emits blank lines between reasoning and answer
+  const reader = r.body.getReader(), dec = new TextDecoder();
+  let buf = '';
+  const handle = function* (data) {
+    if (data === '[DONE]') return;
+    let j; try { j = JSON.parse(data); } catch { return; }
+    if (j.error) throw new Error(j.error.message || JSON.stringify(j.error));
+    if (j.usage) usage = j.usage;
+    const d = j.choices?.[0]?.delta;
+    if (!d) return;
+    const think = d.reasoning_content ?? d.reasoning;
+    let text = d.content || '';
+    if (lead && text) { text = text.replace(/^\s+/, ''); if (text) lead = false; }
+    if (think || text) { if (!tFirst) tFirst = Date.now(); yield { message: { ...(text ? { content: text } : {}), ...(think ? { thinking: think } : {}) } }; }
+    for (const t of d.tool_calls || []) {
+      const k = t.index ?? calls.size;
+      const cur = calls.get(k) || { name: '', args: '' };
+      if (t.function?.name) cur.name += t.function.name;
+      if (t.function?.arguments) cur.args += typeof t.function.arguments === 'string' ? t.function.arguments : JSON.stringify(t.function.arguments);
+      calls.set(k, cur);
+      if (!tFirst) tFirst = Date.now();
+    }
+  };
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.search(/\r?\n\r?\n/)) >= 0) {
+      const block = buf.slice(0, i); buf = buf.slice(i).replace(/^\r?\n\r?\n/, '');
+      const data = block.split(/\r?\n/).filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trim()).join('');
+      if (data) yield* handle(data);
+    }
+  }
+  if (buf.trim()) { const data = buf.split(/\r?\n/).filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trim()).join(''); if (data) yield* handle(data); }
+  if (calls.size) {
+    const tool_calls = [...calls.values()].filter((x) => x.name).map((x) => {
+      let args = {}; try { args = x.args ? JSON.parse(x.args) : {}; } catch { args = { _raw: x.args }; }
+      return { function: { name: x.name, arguments: args } };
+    });
+    if (tool_calls.length) yield { message: { tool_calls } };
+  }
+  yield { done: true, prompt_eval_count: usage?.prompt_tokens || 0, eval_count: usage?.completion_tokens || 0, eval_duration: tFirst ? (Date.now() - tFirst) * 1e6 : 0, load_duration: 0 };
+}
+
+// ---------------- install / lifecycle ----------------
+const setupFile = () => path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'colibri', 'setup.json');
+function installInfo() {
+  try {
+    const s = JSON.parse(fs.readFileSync(setupFile(), 'utf8'));
+    const dir = s.launcher ? path.dirname(s.launcher) : '';
+    const cmd = dir && fs.existsSync(path.join(dir, 'coli.cmd')) ? path.join(dir, 'coli.cmd') : '';
+    return { installed: !!cmd, cmd, model: s.model?.name || '', backend: s.backend || '', gpu: s.gpu || '', port: s.port || 8000, browser: s.urls?.browser || '' };
+  } catch { return { installed: false }; }
+}
+async function status() {
+  const c = cfg(), inst = installInfo();
+  const out = { enabled: c.enabled, url: c.url, installed: inst.installed, install: inst, running: false };
+  if (!c.enabled) return out;
+  try {
+    const h = await getJson('/health', 3000);
+    out.running = true; out.health = { arch: h.arch, ctx: h.context_tokens, active: h.scheduler?.active, queued: h.scheduler?.queued, gpu: h.system?.gpus?.[0] };
+    out.models = (await listModels()).map((m) => m.display);
+  } catch (e) { out.error = String(e.message || e); }
+  return out;
+}
+const run = (cmd, args) => new Promise((resolve) => {
+  const p = spawn('cmd.exe', ['/c', cmd, ...args], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = ''; p.stdout.on('data', (d) => (out += d)); p.stderr.on('data', (d) => (out += d));
+  p.on('close', (code) => resolve({ code, out: out.trim() })); p.on('error', (e) => resolve({ code: -1, out: String(e) }));
+});
+async function start() {
+  const inst = installInfo();
+  if (!inst.installed) throw new Error('Colibri isn’t installed. Run START-HERE.bat in the Colibri folder first.');
+  if ((await status()).running) return { already: true };
+  // detached: it keeps running after Local Studio closes, like starting it by hand
+  const p = spawn('cmd.exe', ['/c', inst.cmd, 'start'], { windowsHide: true, detached: true, stdio: 'ignore' });
+  p.unref();
+  for (let i = 0; i < 150; i++) { await new Promise((r) => setTimeout(r, 2000)); if ((await status()).running) return { started: true }; }
+  throw new Error('Colibri was started but did not answer within 5 minutes. Check its log with “coli logs”.');
+}
+async function stop() {
+  const inst = installInfo();
+  if (!inst.installed) throw new Error('Colibri isn’t installed.');
+  const r = await run(inst.cmd, ['stop']);
+  cache = [];
+  return { code: r.code, output: r.out.slice(-300) };
+}
+
+module.exports = { PREFIX, owns, bare, listModels, info, markNoTools, markNoThinking, chat, status, start, stop, installInfo, toOpenAI };

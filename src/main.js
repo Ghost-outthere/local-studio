@@ -15,6 +15,7 @@ const rag = require('./rag');
 const voice = require('./voice');
 const updater = require('./updater');
 const catalog = require('./catalog');
+const backends = require('./backends');
 const mcpImport = require('./mcp-import');
 const { spawnSync } = require('child_process');
 
@@ -136,6 +137,9 @@ async function runScheduled(s) {
 const handle = (name, fn) => ipcMain.handle(name, async (_e, arg) => fn(arg || {}));
 
 handle('app:info', () => ({ version: app.getVersion(), dataDir: store.dataDir(), host: ollama.getHost(), platform: process.platform }));
+handle('colibri:status', () => backends.status());
+handle('colibri:start', () => backends.start());
+handle('colibri:stop', () => backends.stop());
 handle('update:state', () => updater.getState());
 handle('update:check', () => updater.check());
 handle('update:install', () => updater.install(() => { quitting = true; }));
@@ -157,11 +161,14 @@ handle('settings:set', ({ patch }) => {
 
 // models
 handle('models:list', async () => {
-  try { return { models: await ollama.listModels(), error: null }; } catch (e) { return { models: [], error: String(e.message || e) }; }
+  let list = [], error = null;
+  try { list = await ollama.listModels(); } catch (e) { error = String(e.message || e); }
+  const ext = await backends.listModels().catch(() => []);
+  return { models: [...list, ...ext], error: list.length || ext.length ? null : error };
 });
 handle('models:ps', async () => { try { return (await ollama.ps()).models || []; } catch { return []; } });
-handle('models:unload', ({ name }) => ollama.unload(name));
-handle('models:delete', ({ name }) => ollama.remove(name));
+handle('models:unload', ({ name }) => (backends.owns(name) ? backends.stop() : ollama.unload(name)));
+handle('models:delete', ({ name }) => { if (backends.owns(name)) throw new Error('Colibri models are managed by Colibri, not Local Studio.'); return ollama.remove(name); });
 handle('models:ping', async ({ host }) => {
   const old = ollama.getHost();
   try { if (host) ollama.setHost(host); const v = await ollama.version(); return { ok: true, version: v.version }; }

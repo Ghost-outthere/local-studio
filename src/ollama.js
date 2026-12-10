@@ -1,6 +1,7 @@
 // Thin client for the local Ollama HTTP API.
 const os = require('os');
 const store = require('./store');
+const backends = require('./backends');
 
 let host = 'http://127.0.0.1:11434';
 const setHost = (h) => { host = (h || host).replace(/\/+$/, ''); };
@@ -48,7 +49,7 @@ async function* ndjson(path, body, signal) {
   }
 }
 
-const chat = (body, signal) => ndjson('/api/chat', { stream: true, ...body }, signal);
+const chat = (body, signal) => (backends.owns(body.model) ? backends.chat(body, signal) : ndjson('/api/chat', { stream: true, ...body }, signal));
 const pull = (name, signal) => ndjson('/api/pull', { model: name, stream: true }, signal);
 const embed = async (model, input) => (await post('/api/embed', { model, input, truncate: true })).embeddings;
 const ps = () => j('/api/ps');
@@ -106,10 +107,11 @@ async function listModels() {
   return modelsCache;
 }
 async function modelInfo(name) {
+  if (backends.owns(name)) { if (!backends.info(name)) await backends.listModels(); return backends.info(name); }
   if (!modelsCache.length) { try { await listModels(); } catch {} }
   return modelsCache.find((m) => m.name === name) || modelsCache.find((m) => m.name === name + ':latest') || null;
 }
-const markNoTools = (name) => { const m = modelsCache.find((x) => x.name === name); if (m) m.tools = false; };
-const markNoThinking = (name) => { const m = modelsCache.find((x) => x.name === name); if (m) m.thinking = false; };
+const markNoTools = (name) => { if (backends.owns(name)) return backends.markNoTools(name); const m = modelsCache.find((x) => x.name === name); if (m) m.tools = false; };
+const markNoThinking = (name) => { if (backends.owns(name)) return backends.markNoThinking(name); const m = modelsCache.find((x) => x.name === name); if (m) m.thinking = false; };
 
 module.exports = { setHost, getHost, chat, embed, pull, ps, version, remove, unload, listModels, modelInfo, markNoTools, markNoThinking };

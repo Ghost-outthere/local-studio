@@ -519,6 +519,28 @@ async function viewModels() {
     }
   };
   S.drawPulls = drawPulls;
+  // Colibri (separate engine for very large models)
+  const colibri = h('div', { class: 'card', style: { marginTop: '10px' } }, h('div', { class: 'muted' }, 'Checking Colibri…'));
+  box.append(colibri);
+  const drawColibri = async () => {
+    let st; try { st = await api('colibri:status'); } catch (e) { st = { error: cleanErr(e) }; }
+    clear(colibri);
+    const pill = !st.enabled ? h('span', { class: 'pill' }, 'Off in Settings') : st.running ? h('span', { class: 'pill ok' }, 'Running') : st.installed ? h('span', { class: 'pill warn' }, 'Not running') : h('span', { class: 'pill' }, 'Not installed');
+    const detail = !st.enabled ? 'Turned off. Enable it in Settings → Colibri.'
+      : st.running ? `${(st.models || []).join(', ') || 'model loaded'} · ${st.health?.ctx ? Math.round(st.health.ctx / 1024) + 'K context · ' : ''}${st.health?.queued ? st.health.queued + ' queued' : st.health?.active ? 'generating' : 'idle'}${st.health?.gpu ? ' · ' + st.health.gpu.name : ''}`
+      : st.installed ? `${st.install.model || 'Colibri'} is installed (${st.install.backend || 'cpu'}). Start it to use its models in any chat.`
+      : 'Colibri runs very large open models from disk on a normal PC. Install it from github.com/JustVugg/colibri (run START-HERE.bat), then come back here.';
+    colibri.append(h('div', { class: 'top' }, h('div', { class: 'em' }, '🐦'),
+      h('div', { style: { flex: 1, minWidth: 0 } }, h('div', { class: 'ti' }, 'Colibri ', pill), h('div', { class: 'ds' }, detail)),
+      h('div', { class: 'row' },
+        st.enabled && st.installed && !st.running ? h('button', { class: 'btn primary', onclick: async (e) => { e.target.disabled = true; e.target.textContent = 'Starting… (loading the model takes a minute)'; try { await api('colibri:start'); await refreshModels(); toast('Colibri is running.'); } catch (err) { toast(cleanErr(err), 'err'); } viewModels(); } }, icon('play', 13), 'Start') : null,
+        st.running ? h('button', { class: 'btn', onclick: async () => { if (await confirmBox('Stop Colibri?', 'This unloads its model from memory. Any other app using Colibri stops too. You can start it again here.', 'Stop', false)) { try { await api('colibri:stop'); await refreshModels(); } catch (err) { toast(cleanErr(err), 'err'); } viewModels(); } } }, 'Stop') : null,
+        st.running && st.install?.browser ? h('button', { class: 'btn', onclick: () => openLink(st.install.browser) }, 'Open Colibri') : null,
+        !st.installed && st.enabled ? h('button', { class: 'btn', onclick: () => openLink('https://github.com/JustVugg/colibri') }, 'Get Colibri') : null)));
+    if (st.error && st.enabled && st.installed && !st.running) colibri.append(h('div', { class: 'hint', style: { margin: '6px 0 0 48px' } }, 'Not answering at ' + st.url));
+  };
+  drawColibri();
+
   box.append(h('div', { class: 'row', style: { margin: '6px 0 4px' } }, pullIn, h('button', { class: 'btn primary', onclick: doPull }, icon('download', 15), 'Download')), pulls);
   drawPulls();
   const search = h('input', { placeholder: 'Search models…', value: f.q, style: { maxWidth: '260px' } });
@@ -539,11 +561,11 @@ async function viewModels() {
     for (const m of rows) {
       body.append(h('tr', {},
         h('td', {}, h('b', {}, m.display), loadedNames.has(m.name) ? h('span', { class: 'pill ok', style: { marginLeft: 8 } }, 'loaded') : null, h('div', { class: 'faint', style: { fontSize: 12 } }, [m.params, m.quant, m.family].filter(Boolean).join(' · '))),
-        h('td', {}, m.cloud ? 'cloud' : fmtSize(m.sizeGB)), h('td', {}, m.ctx ? Math.round(m.ctx / 1024) + 'K' : '—'), h('td', {}, h('div', { class: 'tags', style: { display: 'flex', gap: 6 } }, badges(m), m.embedding ? h('span', { class: 'pill' }, 'embedding') : null)),
+        h('td', {}, m.sizeLabel || (m.cloud ? 'cloud' : fmtSize(m.sizeGB))), h('td', {}, m.ctx ? Math.round(m.ctx / 1024) + 'K' : '—'), h('td', {}, h('div', { class: 'tags', style: { display: 'flex', gap: 6 } }, badges(m), m.embedding ? h('span', { class: 'pill' }, 'embedding') : null)),
         h('td', { style: { textAlign: 'right', whiteSpace: 'nowrap' } },
-          loadedNames.has(m.name) ? h('button', { class: 'btn sm', onclick: async () => { await api('models:unload', { name: m.name }); viewModels(); } }, 'Unload') : null, ' ',
+          loadedNames.has(m.name) && !m.provider ? h('button', { class: 'btn sm', onclick: async () => { await api('models:unload', { name: m.name }); viewModels(); } }, 'Unload') : null, ' ',
           m.chat ? h('button', { class: 'btn sm primary', onclick: async () => { const c = await api('chats:create', { model: m.name }); await refreshChats(); openChat(c.id); } }, icon('chat', 13), 'Chat') : null, ' ',
-          h('button', { class: 'icon-btn danger', title: 'Delete from disk', onclick: async () => { if (await confirmBox('Delete this model from disk?', `${m.display} (${fmtSize(m.sizeGB)}) will be removed. You can download it again later.`)) { await api('models:delete', { name: m.name }); await refreshModels(); viewModels(); } } }, icon('trash', 15)))));
+          m.provider ? null : h('button', { class: 'icon-btn danger', title: 'Delete from disk', onclick: async () => { if (await confirmBox('Delete this model from disk?', `${m.display} (${fmtSize(m.sizeGB)}) will be removed. You can download it again later.`)) { await api('models:delete', { name: m.name }); await refreshModels(); viewModels(); } } }, icon('trash', 15)))));
     }
   };
   search.addEventListener('input', debounce(draw, 120));
@@ -632,6 +654,11 @@ async function viewSettings() {
       row('Theme', null, h('select', { onchange: (e) => set({ theme: e.target.value }) }, [['dark', 'Dark'], ['light', 'Light'], ['system', 'Match Windows']].map(([v, l]) => h('option', { value: v, selected: s.theme === v }, l)))),
       row('Keep running in the tray', 'Closing the window keeps schedules running while any are active.', toggle(s.trayMode, (v) => set({ trayMode: v }))),
       row('Start with Windows', 'Starts hidden in the tray so schedules run after a reboot.', toggle(s.launchAtLogin, (v) => set({ launchAtLogin: v })))),
+    h('div', { class: 'sect' }, h('h3', {}, 'Colibri'),
+      row('Use Colibri models', 'Shows the models served by a running Colibri (github.com/JustVugg/colibri) in the model menu, next to your Ollama models.', toggle(s.colibriEnabled !== false, (v) => set({ colibriEnabled: v }))),
+      row('Colibri address', 'Where its OpenAI-compatible server listens. The default matches Colibri’s own setup.', h('input', { value: s.colibriUrl || 'http://127.0.0.1:8000', placeholder: 'http://127.0.0.1:8000', onchange: (e) => set({ colibriUrl: e.target.value.trim() || 'http://127.0.0.1:8000' }) })),
+      row('API key', 'Only needed if you started Colibri with COLI_API_KEY. Stored in plain text on this PC.', h('input', { type: 'password', value: s.colibriKey || '', placeholder: 'optional', autocomplete: 'off', onchange: (e) => set({ colibriKey: e.target.value.trim() }) })),
+      row('Check connection', null, h('div', { class: 'row' }, h('button', { class: 'btn', onclick: async (e) => { const b = e.currentTarget, out = b.nextSibling; b.disabled = true; try { const st = await api('colibri:status'); out.textContent = st.running ? `Connected — ${(st.models || []).join(', ')}` : st.installed ? 'Installed but not running (start it on the Models screen).' : 'Not reachable at ' + st.url; await refreshModels(); } catch (err) { out.textContent = cleanErr(err); } b.disabled = false; } }, icon('refresh', 14), 'Test'), h('span', { class: 'muted', style: { fontSize: '13px' } })))),
     h('div', { class: 'sect' }, h('h3', {}, 'Voice'),
       row('Speech-to-text engine', 'What turns your voice into text when you use the microphone in a chat.', engineSel),
       row('Microphone', 'Names appear after microphone access has been granted once (use Test microphone).', micSel),

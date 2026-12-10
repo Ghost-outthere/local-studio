@@ -21,6 +21,7 @@ const DEFAULTS = {
   embedModel: '', ragTopK: 5,
   voiceEngine: 'windows', micDevice: '', ttsVoice: '', ttsRate: 1, autoRead: false, autoSend: false,
   updateUrl: '', autoUpdate: true,
+  colibriEnabled: true, colibriUrl: 'http://127.0.0.1:8000', colibriKey: '',
   skillsOff: [],
   pluginsOff: [],
   pluginConnectorsOn: {},
