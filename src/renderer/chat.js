@@ -8,11 +8,13 @@ const S = {
 };
 let C = {}; // refs to the current chat view's elements
 
-const modelByName = (n) => S.models.find((m) => m.name === n) || S.models.find((m) => m.name === n + ':latest');
+// ComfyUI video presets show up in the picker as "models"; picking one turns the chat into a video chat.
+const videoModelObjs = () => (S.videoModels || []).map((v) => ({ name: 'comfy::' + v.id, display: v.label.replace(/\s*\(video\)\s*$/i, ''), chat: true, video: true, family: 'ComfyUI', params: '', quant: '', caps: ['video', 'comfyui'], tools: false, vision: false, thinking: false, size: 0, sizeGB: 0, sizeLabel: 'video', ctx: 0 }));
+const modelByName = (n) => S.models.find((m) => m.name === n) || S.models.find((m) => m.name === n + ':latest') || (String(n).startsWith('comfy::') ? videoModelObjs().find((m) => m.name === n) : undefined);
 const chatModels = () => S.models.filter((m) => m.chat);
 
 function pickDefaultModel() {
-  const ok = (n) => { const m = modelByName(n); return m && m.chat ? m.name : null; };
+  const ok = (n) => { const m = modelByName(n); return m && m.chat && !m.video ? m.name : null; };
   const recent = (S.settings.recentModels || []).map(ok).find(Boolean);
   if (S.settings.defaultModel && ok(S.settings.defaultModel)) return S.settings.defaultModel;
   if (recent) return recent;
@@ -24,7 +26,7 @@ function pickDefaultModel() {
 // ---------- context meter ----------
 const ctxUsed = (chat) => Math.ceil(chat.messages.reduce((n, x) => n + (x.content || '').length + (x.thinking ? 0 : 0) + (x.files || []).reduce((a, f) => a + (f.text || '').length, 0) + JSON.stringify(x.tool_calls || '').length * (x.tool_calls ? 1 : 0), 0) / 3.4)
   + S.files.reduce((n, f) => n + Math.ceil((f.text || '').length / 3.4), 0) + Math.ceil((chat.system || S.settings.systemPrompt || '').length / 3.4) + 400;
-const ctxCap = (m) => (m && m.provider ? m.ctx : m ? Math.min(S.settings.numCtx || 8192, m.ctx || 1e9) : 0);
+const ctxCap = (m) => (m && m.video ? 0 : m && m.provider ? m.ctx : m ? Math.min(S.settings.numCtx || 8192, m.ctx || 1e9) : 0);
 
 // ---------- model badges + picker ----------
 function badges(m) {
@@ -41,7 +43,7 @@ function badges(m) {
 }
 const modelSub = (m) => [m.params, m.quant, m.ctx ? Math.round(m.ctx / 1024) + 'K ctx' : ''].filter(Boolean).join(' · ');
 
-function openModelPicker(anchor, { current, onPick }) {
+function openModelPicker(anchor, { current, onPick, video = false }) {
   const input = h('input', { placeholder: `Search ${chatModels().length} models… (try "vision" or "tools")`, autocomplete: 'off', spellcheck: false });
   const list = h('div', { class: 'picker-list' });
   const TASKS = [['coding', 'Coding'], ['writing', 'Writing'], ['vision', 'Vision'], ['fast', 'Quick']];
@@ -77,13 +79,20 @@ function openModelPicker(anchor, { current, onPick }) {
       const rec = (S.settings.recentModels || []).map(modelByName).filter((m) => m && m.chat);
       if (rec.length) { list.append(h('div', { class: 'picker-group' }, 'Recent'), ...rec.slice(0, 4).map(row)); }
     }
+    const vids = video ? videoModelObjs().filter((m) => terms.every((t) => (m.display + ' video comfyui ' + m.family).toLowerCase().includes(t))) : [];
+    if (vids.length) list.append(h('div', { class: 'picker-group' }, 'Video models (ComfyUI) — each message makes a video'), ...vids.map((m) => {
+      const b = h('button', { class: 'pick' + (m.name === current ? ' cur' : ''), onclick: () => pick(m) },
+        h('div', { class: 'main' }, h('div', { class: 'nm' }, m.display), h('div', { class: 'sub' }, 'Makes a short clip from your description · 10–30 min')),
+        h('div', { class: 'tags' }, h('span', { class: 'tag', title: 'Video model' }, icon('play', 14))), h('div', { class: 'sz' }, 'video'));
+      rows.push({ el: b, m }); return b;
+    }));
     list.append(h('div', { class: 'picker-group' }, q ? `${chats.length} matching` : `All chat models (${chats.length})`), ...chats.map(row));
     const emb = S.models.filter((m) => !m.chat && match(m));
     if (emb.length) {
       list.append(h('div', { class: 'picker-group click', onclick: () => { showEmb = !showEmb; render(); } }, icon(showEmb ? 'down' : 'right', 12), `Embedding models (${emb.length}) — not for chat`));
       if (showEmb || q) list.append(...emb.map(row));
     }
-    if (!chats.length && !emb.length) list.append(h('div', { class: 'muted', style: { padding: '18px', textAlign: 'center' } }, S.models.length ? 'No models match.' : 'No models found. Is Ollama running?'));
+    if (!chats.length && !emb.length && !vids.length) list.append(h('div', { class: 'muted', style: { padding: '18px', textAlign: 'center' } }, S.models.length ? 'No models match.' : 'No models found. Is Ollama running?'));
     sel = Math.max(0, rows.findIndex((r) => r.m.name === current));
     hi();
   };
@@ -141,7 +150,7 @@ function renderChat() {
   C.title = h('input', { class: 'title-edit', value: chat.title, title: 'Rename chat', spellcheck: false });
   C.title.addEventListener('change', async () => { const t = C.title.value.trim() || 'New chat'; chat.title = t; await api('chats:update', { id: chat.id, patch: { title: t } }); refreshChats(); });
   C.title.addEventListener('keydown', (e) => { if (e.key === 'Enter') C.title.blur(); });
-  C.modelBtn = modelButton(chat.model, () => openModelPicker(C.modelBtn, { current: chat.model, onPick: setModel }));
+  C.modelBtn = modelButton(chat.model, () => openModelPicker(C.modelBtn, { current: chat.model, onPick: setModel, video: true }));
   C.toolsBtn = h('button', { class: 'tool-chip', onclick: () => toolsPopover(C.toolsBtn) });
   C.docsBtn = h('button', { class: 'tool-chip', onclick: () => docsPopover(C.docsBtn) });
   C.projBtn = h('button', { class: 'tool-chip', title: 'Project folder for this chat', onclick: () => menu(C.projBtn, [
@@ -207,6 +216,7 @@ function syncControls() {
   const supports = !m || m.tools;
   clear(C.toolsBtn).append(icon('plug', 14), supports ? (active ? `Connectors · ${active}` : 'Connectors') : 'No tool support');
   C.toolsBtn.classList.toggle('on', supports && active > 0);
+  C.toolsBtn.style.display = m && m.video ? 'none' : '';
   C.toolsBtn.title = supports ? 'Choose which connectors this chat can use' : `${m.display} can't call tools, so connectors are unavailable. Pick a model with the wrench badge.`;
   const attached = (chat.library || []).filter((id) => S.library.some((l) => l.id === id)).length;
   clear(C.projBtn).append(icon('folder', 14), chat.project ? chat.project.split(/[\\/]/).filter(Boolean).pop() : '');
@@ -236,8 +246,7 @@ function syncControls() {
 async function setModel(m) {
   S.chat.model = m.name;
   await api('chats:update', { id: S.chat.id, patch: { model: m.name } });
-  const r = (S.settings.recentModels || []).filter((x) => x !== m.name);
-  S.settings.recentModels = [m.name, ...r].slice(0, 8);
+  if (!m.video) { const r = (S.settings.recentModels || []).filter((x) => x !== m.name); S.settings.recentModels = [m.name, ...r].slice(0, 8); }
   syncControls();
   refreshChats();
   if (m.fit === 'nofit') toast(`${m.display} is bigger than your memory — it will probably fail to load.`, 'err');
@@ -526,8 +535,10 @@ async function sendMessage() {
   const chat = S.chat;
   let text = C.ta.value.trim();
   if (!text && !S.attach.length && !S.files.length) return;
-  if (!chat.model) { toast('Choose a model first.', 'err'); return openModelPicker(C.modelBtn, { current: '', onPick: setModel }); }
-  if (!modelByName(chat.model) && S.models.length) { toast(chat.model.startsWith('colibri::') ? `Colibri isn't running (or doesn't serve "${chat.model.slice(9)}"). Start it from the Models screen, or choose another model.` : `"${chat.model}" isn't installed. Choose another model.`, 'err'); return openModelPicker(C.modelBtn, { current: '', onPick: setModel }); }
+  if (!chat.model) { toast('Choose a model first.', 'err'); return openModelPicker(C.modelBtn, { current: '', onPick: setModel, video: true }); }
+  const isVideoChat = String(chat.model).startsWith('comfy::');
+  if (isVideoChat && !/^\//.test(text)) { if (S.settings.comfyEnabled === false) { toast('ComfyUI is turned off in Settings.', 'err'); return; } text = '/video ' + text; C.ta.value = text; }
+  if (!isVideoChat && !modelByName(chat.model) && S.models.length) { toast(chat.model.startsWith('colibri::') ? `Colibri isn't running (or doesn't serve "${chat.model.slice(9)}"). Start it from the Models screen, or choose another model.` : `"${chat.model}" isn't installed. Choose another model.`, 'err'); return openModelPicker(C.modelBtn, { current: '', onPick: setModel }); }
   // a plain-English request to draw something: offer to send it to ComfyUI (works with any model, tools or not)
   if (!/^\//.test(text) && !S.attach.length && !S.files.length && S.settings.comfyEnabled !== false && S.settings.comfyDir
       && (/^\s*(please\s+)?(can you\s+|could you\s+)?(draw|paint|sketch)\b/i.test(text) || /\b(generate|create|make|render|design|draw|paint|animate)\b[^.\n]{0,40}\b(image|picture|photo|illustration|artwork|drawing|painting|wallpaper|video|clip|animation)\b/i.test(text))) {
@@ -543,7 +554,7 @@ async function sendMessage() {
     chat.messages.push({ id: 'tmp' + Date.now(), role: 'user', content: im[1].trim(), imageRequest: true, videoRequest: kind === 'video', ts: Date.now() });
     S.running.add(chat.id); S.live[chat.id] = { content: '', thinking: '', t0: Date.now(), notices: [] }; C.stick = true;
     renderThread(); syncControls(); renderSidebar();
-    try { await api('image:generate', { chatId: chat.id, prompt: im[1], kind }); }
+    try { await api('image:generate', { chatId: chat.id, prompt: im[1], kind, ...(kind === 'video' && isVideoChat ? { preset: chat.model.slice(7) } : {}) }); }
     catch (e) { toast(cleanErr(e), 'err'); S.running.delete(chat.id); delete S.live[chat.id]; S.chat = await api('chats:get', { id: chat.id }); renderThread(); syncControls(); renderSidebar(); }
     return;
   }

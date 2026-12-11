@@ -110,6 +110,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
   let sources = [];
 
   try {
+    if (String(chat.model).startsWith('comfy::')) throw new Error('This chat uses a video model, which makes videos instead of text replies. Describe the video you want and send it, or pick a language model from the model menu to chat.');
     if (backends.owns(chat.model)) await backends.ensureRunning((text) => emit({ type: 'notice', text }));
     await buildReg();
     if (chat.library?.length) {

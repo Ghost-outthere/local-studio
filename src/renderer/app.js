@@ -22,7 +22,7 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme
 
 async function refreshModels() {
   const r = await api('models:list');
-  S.models = r.models; S.modelsErr = r.error;
+  S.models = r.models; S.modelsErr = r.error; S.videoModels = r.video || [];
   if (S.view === 'chat' && C.modelBtn && S.chat) syncControls();
   renderNav();
 }

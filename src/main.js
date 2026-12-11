@@ -384,7 +384,8 @@ handle('models:list', async () => {
   let list = [], error = null;
   try { list = await ollama.listModels(); } catch (e) { error = String(e.message || e); }
   const ext = await backends.listModels().catch(() => []);
-  return { models: [...list, ...ext], error: list.length || ext.length ? null : error };
+  const video = await comfy.videoModels().catch(() => []);
+  return { models: [...list, ...ext], video, error: list.length || ext.length ? null : error };
 });
 handle('models:ps', async () => { try { return (await ollama.ps()).models || []; } catch { return []; } });
 handle('models:unload', ({ name }) => (backends.owns(name) ? backends.stop() : ollama.unload(name)));

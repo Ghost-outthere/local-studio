@@ -195,6 +195,17 @@ async function presets() {
   const pub = (x) => ({ id: x.id, label: x.label });
   return { image: all.filter((x) => x.kind === 'image').map(pub), video: all.filter((x) => x.kind === 'video').map(pub) };
 }
+// Video models for the model picker: live when ComfyUI is running, otherwise the last list we saw.
+async function videoModels() {
+  const c = cfg();
+  if (!c.enabled) return [];
+  try {
+    await getJson('/system_stats', 800);
+    const v = (await presets()).video;
+    store.setSettings({ comfyVideoLast: v });
+    return v;
+  } catch { return store.getSettings().comfyVideoLast || []; }
+}
 async function checkpoints() { return (await inventory()).ckpt; }
 const imgDir = () => { const d = store.p('images'); fs.mkdirSync(d, { recursive: true }); return d; };
 
@@ -274,4 +285,4 @@ function dataUrl(file) {
 }
 const filePath = (file) => path.join(imgDir(), path.basename(String(file)));
 
-module.exports = { status, start, stop, find, generate, dataUrl, filePath, launcherIn, checkpoints, presets };
+module.exports = { videoModels, status, start, stop, find, generate, dataUrl, filePath, launcherIn, checkpoints, presets };
