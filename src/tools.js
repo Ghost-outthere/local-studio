@@ -221,6 +221,17 @@ const BUILTIN = {
       },
     ],
   },
+  video: {
+    name: 'Watch video', icon: '🎬', description: 'Lets the model watch a YouTube, TikTok, Instagram or other video link: what is said, plus still frames.',
+    tools: [{
+      name: 'watch_video', risk: 'act', description: 'Watch an online video from its link (YouTube, TikTok, Instagram and most other sites). Returns the title, what is said and still frames. Use this, not web_fetch, whenever the user gives a video link.',
+      parameters: { type: 'object', properties: { url: { type: 'string', description: 'The video link' } }, required: ['url'] },
+      run: async ({ url }, { signal, chat } = {}) => {
+        const info = await require('./ollama').modelInfo(chat?.model).catch(() => null);
+        return require('./video').watch(url, { signal, canSee: !!info?.vision });
+      },
+    }],
+  },
   agents: {
     name: 'Agents', icon: '🤖', description: 'Lets the model hand a task to another local model, and set up schedules or skills for you. Creating anything asks first.',
     tools: [

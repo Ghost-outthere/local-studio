@@ -37,6 +37,7 @@ const DEFAULTS = {
     shell: { enabled: false, approval: 'ask' },
     image: { enabled: false, approval: 'smart' },
     agents: { enabled: false, approval: 'smart' },
+    video: { enabled: true, approval: 'smart' },
   },
 };
 

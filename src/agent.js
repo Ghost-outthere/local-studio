@@ -62,7 +62,7 @@ function fakeAction(text) {
 // Only PNG and JPEG can be read. A picture saved earlier in another format would fail every later message in that chat.
 const readable = (b64) => /^(iVBORw0KGgo|\/9j\/)/.test(b64);
 
-function toWire(chat) {
+function toWire(chat, canSee = true) {
   const out = [];
   let note = '';
   // App notes travel with the user's side of the conversation, so a model never sees them as something it wrote.
@@ -73,7 +73,13 @@ function toWire(chat) {
     else out.push({ role: 'user', content: note });
     note = '';
   };
+  let frames = [];
+  const showFrames = () => {
+    if (frames.length) out.push({ role: 'user', content: '(Note from Local Studio: these are the still frames from the video the tool just fetched, in order.)', images: frames });
+    frames = [];
+  };
   for (const m of chat.messages) {
+    if (m.role !== 'tool') showFrames();
     if (m.role === 'user') {
       const images = (m.images || []).filter(readable);
       const content = userText(m) + (images.length < (m.images?.length || 0) ? '\n\n(Note from Local Studio: a picture attached here was in a format that cannot be read. To use it, attach it again.)' : '');
@@ -96,8 +102,12 @@ function toWire(chat) {
       const o = { role: 'assistant', content };
       if (m.tool_calls?.length) o.tool_calls = m.tool_calls.map((t) => ({ function: { name: t.name, arguments: t.args || {} } }));
       if (o.content || o.tool_calls) out.push(o);
-    } else if (m.role === 'tool') out.push({ role: 'tool', tool_name: m.name, content: m.content || '' });
+    } else if (m.role === 'tool') {
+      out.push({ role: 'tool', tool_name: m.name, content: m.content || '' });
+      if (m.images?.length && canSee) frames.push(...m.images);
+    }
   }
+  showFrames();
   for (const o of out) delete o.appNote;
   return out;
 }
@@ -165,8 +175,10 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
     }
     for (let step = 0; step < MAX_STEPS; step++) {
       let sys = systemPrompt(chat, settings, reg, canTools, sources);
-      const wire = toWire(chat);
-      const numCtx = backends.owns(chat.model) ? (info?.ctx || 8192) : Math.min(chat.numCtx || settings.numCtx || 8192, info?.ctx || 1e9);
+      const wire = toWire(chat, info ? !!info.vision : false);
+      let numCtx = backends.owns(chat.model) ? (info?.ctx || 8192) : Math.min(chat.numCtx || settings.numCtx || 8192, info?.ctx || 1e9);
+      // video frames take room: give the model a bigger window rather than dropping the question that asked for them
+      if (!backends.owns(chat.model) && chat.messages.some((m) => m.role === 'tool' && m.images?.length)) numCtx = Math.max(numCtx, Math.min(16384, info?.ctx || 16384));
       const removed = fit(wire, sys, numCtx, 400);
       if (removed.length) {
         let sum = '';
@@ -232,7 +244,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
 
       for (const tc of asst.tool_calls) {
         const t = reg.byName[tc.name];
-        let result, status = 'done', gen;
+        let result, status = 'done', gen; let frames;
         if (!t) { result = `Error: no tool named "${tc.name}" is available.`; status = 'error'; }
         else {
           const needsOk = t.approval === 'ask' || (t.approval === 'smart' && t.risk !== 'read');
@@ -244,11 +256,11 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
           if (decision === 'deny') { result = unattended ? 'Denied: this scheduled run is not allowed to take actions.' : 'The user denied this tool call.'; status = 'denied'; }
           else {
             emit({ type: 'toolRunning', callId: tc.id });
-            try { const rr = await t.run(tc.args || {}, { signal, chat }); if (rr && typeof rr === 'object' && 'text' in rr) { gen = rr.gen; result = tools.clip(String(rr.text), 24000); } else result = tools.clip(String(rr), 24000); }
+            try { const rr = await t.run(tc.args || {}, { signal, chat }); if (rr && typeof rr === 'object' && 'text' in rr) { gen = rr.gen; frames = rr.images?.length ? rr.images : undefined; result = tools.clip(String(rr.text), 24000); } else result = tools.clip(String(rr), 24000); }
             catch (e) { if (signal.aborted) throw e; result = 'Error: ' + (e.message || e); status = 'error'; }
           }
         }
-        const tm = { id: store.uid(), role: 'tool', callId: tc.id, name: tc.name, content: result, status, ts: Date.now(), ...(gen ? { gen } : {}) };
+        const tm = { id: store.uid(), role: 'tool', callId: tc.id, name: tc.name, content: result, status, ts: Date.now(), ...(gen ? { gen } : {}), ...(frames ? { images: frames } : {}) };
         chat.messages.push(tm);
         store.saveChat(chat);
         emit({ type: 'tool', message: tm });

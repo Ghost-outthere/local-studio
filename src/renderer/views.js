@@ -530,6 +530,7 @@ function connectorCard(c) {
       card.append(row);
     }
     if (c.id === 'shell') card.append(h('div', { class: 'notice', style: { margin: '10px 0 0 48px' } }, 'Shell lets a model run commands on this PC. Every command asks first — read each one before allowing it.'));
+    if (c.id === 'video') card.append(h('div', { class: 'hint', style: { margin: '8px 0 0 48px' } }, 'Paste a link and ask about it. A model that can see and use tools, such as gemma4, works best. Uses yt-dlp and ffmpeg on this PC; videos up to 30 minutes. Private or login-only videos won’t load.'));
     if (c.id === 'agents') card.append(h('div', { class: 'hint', style: { margin: '8px 0 0 48px' } }, 'Try: “Ask the qwen model to review this code, then summarise its answer” or “Set up a daily 8:30 schedule that summarises AI news.” Helpers have no tools, and creating a schedule or skill asks first. Small models can be unreliable at delegating, so a larger tool-capable model works best.'));
     if (c.id === 'web') {
       const msg = h('span', { class: 'faint', style: { fontSize: '12.5px' } });
