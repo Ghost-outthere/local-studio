@@ -33,6 +33,9 @@ function systemPrompt(chat, settings, reg, canTools, sources) {
     parts.push('The user attached documents. Excerpts most relevant to their latest message are below. Answer from them directly and cite them like [1]; do not use web or other tools for what the excerpts already answer. If the answer is not in the excerpts, say so instead of guessing.' + '\n\n' +
       sources.map((s, i) => `[${i + 1}] ${s.name}\n${s.text}`).join('\n\n---\n\n'));
   }
+  if (!(canTools && (reg.defs || []).some((d) => /generate_(image|video)/.test(d.function?.name || d.name || '')))) {
+    parts.push('You cannot make pictures or videos in this chat. Never say or imply that you made one. If the user wants one, tell them to type /image or /video followed by a description, or to pick a video model from the model menu. Wan 2.2 and LTX are video models picked from that menu; /image and /video take only a description, never a model name.');
+  }
   for (const s of inline) parts.push(`# Skill: ${s.name}\n${tools.clip(s.body, 12000)}`);
   return parts.join('\n\n');
 }
@@ -45,16 +48,53 @@ function userText(m) {
   return (m.content ? m.content + '\n\n' : 'The user attached these files:\n\n') + blocks;
 }
 
+// Older versions described past pictures to models as this line, and some models copied it instead of making anything.
+const FAKE_IMAGE = /^\s*\[Generated an (image|video) from the prompt:/i;
+
+// A reply that only looks like it did something: a tool call or an "image made" line written as plain text.
+function fakeAction(text) {
+  const plain = String(text || '').replace(/```[\s\S]*?(```|$)/g, '').replace(/`[^`\n]*`/g, '');
+  if (FAKE_IMAGE.test(plain)) return 'No picture or video was made: the model only wrote that it had. Type /image or /video followed by a description, or pick a video model from the model menu.';
+  if (/<tool_call>\s*(<function=|\{)|<function=[\w.-]+>/.test(plain)) return 'Nothing was run: the model wrote a tool request as plain text. Check the tool is switched on under Connectors, then ask again.';
+  return '';
+}
+
 function toWire(chat) {
   const out = [];
+  let note = '';
+  // App notes travel with the user's side of the conversation, so a model never sees them as something it wrote.
+  const flush = () => {
+    if (!note) return;
+    const prev = out[out.length - 1];
+    if (prev?.role === 'user') prev.content += '\n\n' + note;
+    else out.push({ role: 'user', content: note });
+    note = '';
+  };
   for (const m of chat.messages) {
-    if (m.role === 'user') out.push({ role: 'user', content: userText(m), ...(m.images?.length ? { images: m.images } : {}) });
-    else if (m.role === 'assistant') {
-      const o = { role: 'assistant', content: m.content || (m.gen?.length ? `[Generated an image from the prompt: "${m.gen[0].prompt}"]` : '') };
+    if (m.role === 'user') {
+      const content = userText(m);
+      const prev = out[out.length - 1];
+      if (prev?.role === 'user' && prev.appNote) {
+        prev.content += '\n\n' + content;
+        if (m.images?.length) prev.images = [...(prev.images || []), ...m.images];
+        delete prev.appNote;
+      } else out.push({ role: 'user', content, ...(m.images?.length ? { images: m.images } : {}) });
+    } else if (m.role === 'assistant') {
+      if (m.gen?.length && !m.content && !m.tool_calls?.length) {
+        const kind = m.gen[0].kind === 'video' ? 'video' : 'picture';
+        note = `(Note from Local Studio: its ${kind} generator, not you, made a ${kind} for the request above and showed it to the user.)`;
+        flush();
+        if (out.length) out[out.length - 1].appNote = true;
+        continue;
+      }
+      let content = m.content || '';
+      if (FAKE_IMAGE.test(content)) content = 'I did not actually make a picture or video there.';
+      const o = { role: 'assistant', content };
       if (m.tool_calls?.length) o.tool_calls = m.tool_calls.map((t) => ({ function: { name: t.name, arguments: t.args || {} } }));
       if (o.content || o.tool_calls) out.push(o);
     } else if (m.role === 'tool') out.push({ role: 'tool', tool_name: m.name, content: m.content || '' });
   }
+  for (const o of out) delete o.appNote;
   return out;
 }
 
@@ -179,6 +219,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
       };
       if (sources.length && asst.content) asst.sources = sources.map((s) => ({ name: s.name, file: s.file, score: s.score, text: s.text.slice(0, 600) }));
       if (partial.calls.length) asst.tool_calls = partial.calls.map((c) => ({ id: store.uid(), name: c.function?.name || '', args: c.function?.arguments || {} }));
+      if (!asst.tool_calls) asst.warning = fakeAction(asst.content) || undefined;
       chat.messages.push(asst);
       store.saveChat(chat);
       emit({ type: 'assistant', message: asst });

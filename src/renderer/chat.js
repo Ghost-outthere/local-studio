@@ -743,6 +743,7 @@ function renderMsg(m, i, results, isLastAsst) {
   if (m.thinking) el.append(thinkEl(m.thinking, false, m.stats?.thinkMs ? `Thought for ${m.stats.thinkMs < 1000 ? '<1' : Math.round(m.stats.thinkMs / 1000)}s` : 'Reasoning'));
   if (m.content) el.append(h('div', { class: 'prose', html: md(m.content) }));
   if (m.gen?.length) el.append(genImages(m.gen, regenImage));
+  if (m.warning) el.append(h('div', { class: 'errbox' }, m.warning));
   if (m.sources?.length) {
     el.append(h('details', { class: 'tool srcs' },
       h('summary', {}, icon('book', 14), h('span', { class: 'nm' }, `Sources (${m.sources.length})`), h('span', { class: 'ar' }, m.sources.map((s, i) => `[${i + 1}] ${s.name}`).join('  ')), h('span', { class: 'pill' }, 'from your documents')),
