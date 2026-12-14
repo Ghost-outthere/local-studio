@@ -721,9 +721,9 @@ function thinkEl(text, open, label) {
   return d;
 }
 
-function toolCard(tc, res, live) {
-  const status = res ? res.status : live === tc.id ? 'running' : 'waiting';
-  const pill = { done: ['ok', 'done'], error: ['err', 'error'], denied: ['warn', 'denied'], running: ['acc', 'running…'], waiting: ['', 'waiting'] }[status];
+function toolCard(tc, res, live, active) {
+  const status = res ? res.status : !active ? 'stopped' : live === tc.id ? 'running' : 'waiting'; // no result and no reply under way: it was stopped
+  const pill = { done: ['ok', 'done'], error: ['err', 'error'], denied: ['warn', 'denied'], running: ['acc', 'running…'], waiting: ['', 'waiting'], stopped: ['warn', 'stopped'] }[status];
   const d = h('details', { class: 'tool' },
     h('summary', {}, icon('tool', 14), h('span', { class: 'nm' }, prettyTool(tc.name)), h('span', { class: 'ar' }, argPreview(tc.args)), h('span', { class: 'pill ' + pill[0] }, pill[1])),
     h('div', { class: 'lbl' }, 'Arguments'), h('pre', {}, JSON.stringify(tc.args || {}, null, 2)));
@@ -761,7 +761,8 @@ function renderMsg(m, i, results, isLastAsst) {
       h('summary', {}, icon('book', 14), h('span', { class: 'nm' }, `Sources (${m.sources.length})`), h('span', { class: 'ar' }, m.sources.map((s, i) => `[${i + 1}] ${s.name}`).join('  ')), h('span', { class: 'pill' }, 'from your documents')),
       m.sources.map((s, i) => h('div', {}, h('div', { class: 'lbl' }, `[${i + 1}] ${s.name} · match ${Math.round(s.score * 100)}%`), h('pre', {}, s.text)))));
   }
-  for (const tc of m.tool_calls || []) el.append(toolCard(tc, results.get(tc.id), S.live[S.chat.id]?.callId));
+  const active = S.running.has(S.chat.id) && !S.chat.messages.slice(i + 1).some((x) => x.role === 'user');
+  for (const tc of m.tool_calls || []) el.append(toolCard(tc, results.get(tc.id), S.live[S.chat.id]?.callId, active));
   const st = m.stats;
   const bits = [];
   if (st?.tps) bits.push(`${st.tps} tok/s`);
