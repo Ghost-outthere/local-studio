@@ -312,3 +312,6 @@ input.title-edit:focus { border-color: var(--accent); background: var(--bg); }
 
 .pick .pinstar { opacity: 0; margin-left: 6px; color: var(--faint); cursor: pointer; display: inline-flex; } .pick:hover .pinstar, .pinstar.on { opacity: 1; } .pinstar.on { color: #e6a700; }
 .picker-tasks { display: flex; gap: 6px; padding: 4px 10px 8px; flex-wrap: wrap; }
+.picker-cats { display: flex; flex-wrap: wrap; gap: 5px; padding: 8px 10px; border-bottom: 1px solid var(--border); flex: none; }
+.picker-cats .chip { font-size: 11.5px; padding: 2px 9px; }
+.picker-list { min-height: 0; }

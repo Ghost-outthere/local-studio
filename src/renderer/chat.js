@@ -49,13 +49,14 @@ function openModelPicker(anchor, { current, onPick, video = false }) {
   const TASKS = [['coding', 'Coding'], ['writing', 'Writing'], ['vision', 'Vision'], ['fast', 'Quick']];
   const tm = S.settings.taskModels || {};
   const taskRow = TASKS.some(([k]) => tm[k] && modelByName(tm[k])) ? h('div', { class: 'picker-tasks' }, TASKS.filter(([k]) => tm[k] && modelByName(tm[k])).map(([k, lbl]) => h('button', { class: 'chip', title: modelByName(tm[k]).display, onclick: () => pick(modelByName(tm[k])) }, lbl))) : null;
-  const pop = popover(anchor, [h('div', { class: 'picker-search' }, input), taskRow, list].filter(Boolean), { width: 460, cls: 'picker' });
-  let rows = [], sel = 0, showEmb = false;
+  const catRow = h('div', { class: 'picker-cats' });
+  const pop = popover(anchor, [h('div', { class: 'picker-search' }, input), taskRow, catRow, list].filter(Boolean), { width: 460, cls: 'picker' });
+  let rows = [], sel = 0, cat = 'all';
   const pick = (m) => { closePopover(); onPick(m); };
   const render = () => {
     const q = input.value.trim().toLowerCase();
     const terms = q.split(/\s+/).filter(Boolean);
-    const match = (m) => terms.every((t) => (m.display + ' ' + m.family + ' ' + m.params + ' ' + m.quant + ' ' + m.caps.join(' ')).toLowerCase().includes(t));
+    const match = (m) => terms.every((t) => (m.display + ' ' + m.family + ' ' + m.params + ' ' + m.quant + ' ' + m.caps.join(' ') + ' ' + modelCategories(m).map((c) => Object.fromEntries(CATEGORIES)[c]).join(' ')).toLowerCase().includes(t));
     clear(list);
     rows = [];
     const row = (m) => {
@@ -72,27 +73,27 @@ function openModelPicker(anchor, { current, onPick, video = false }) {
       if (m.chat) rows.push({ el: b, m });
       return b;
     };
-    const chats = chatModels().filter(match).sort((a, b) => a.display.localeCompare(b.display));
     const pins = (S.settings.pinnedModels || []).map(modelByName).filter((m) => m && m.chat && match(m));
-    if (pins.length) list.append(h('div', { class: 'picker-group' }, 'Pinned'), ...pins.map(row));
-    if (!q) {
+    const all = S.models.filter(match).sort((a, b) => a.display.localeCompare(b.display));
+    const groups = CATEGORIES.map(([k, label]) => [k, label, all.filter((m) => modelCategories(m).includes(k))]).filter((g) => g[2].length);
+    if (cat !== 'all' && !groups.some((g) => g[0] === cat)) cat = 'all';
+    clear(catRow).append(...[['all', 'All'], ...groups].map(([k, label]) => h('button', { class: 'chip' + (cat === k ? ' on' : ''), onclick: () => { cat = k; render(); sel = 0; hi(); input.focus(); } }, label)));
+    if (cat === 'all' && pins.length) list.append(h('div', { class: 'picker-group' }, 'Pinned'), ...pins.map(row));
+    if (!q && cat === 'all') {
       const rec = (S.settings.recentModels || []).map(modelByName).filter((m) => m && m.chat);
       if (rec.length) { list.append(h('div', { class: 'picker-group' }, 'Recent'), ...rec.slice(0, 4).map(row)); }
     }
-    const vids = video ? videoModelObjs().filter((m) => terms.every((t) => (m.display + ' video comfyui ' + m.family).toLowerCase().includes(t))) : [];
+    const vids = video && cat === 'all' ? videoModelObjs().filter((m) => terms.every((t) => (m.display + ' video comfyui ' + m.family).toLowerCase().includes(t))) : [];
     if (vids.length) list.append(h('div', { class: 'picker-group' }, 'Video models (ComfyUI) — each message makes a video'), ...vids.map((m) => {
       const b = h('button', { class: 'pick' + (m.name === current ? ' cur' : ''), onclick: () => pick(m) },
         h('div', { class: 'main' }, h('div', { class: 'nm' }, m.display), h('div', { class: 'sub' }, 'Makes a short clip from your description · 10–30 min')),
         h('div', { class: 'tags' }, h('span', { class: 'tag', title: 'Video model' }, icon('play', 14))), h('div', { class: 'sz' }, 'video'));
       rows.push({ el: b, m }); return b;
     }));
-    list.append(h('div', { class: 'picker-group' }, q ? `${chats.length} matching` : `All chat models (${chats.length})`), ...chats.map(row));
-    const emb = S.models.filter((m) => !m.chat && match(m));
-    if (emb.length) {
-      list.append(h('div', { class: 'picker-group click', onclick: () => { showEmb = !showEmb; render(); } }, icon(showEmb ? 'down' : 'right', 12), `Embedding models (${emb.length}) — not for chat`));
-      if (showEmb || q) list.append(...emb.map(row));
+    for (const [k, label, models] of groups) {
+      if (cat === 'all' || cat === k) list.append(h('div', { class: 'picker-group' }, `${label} (${models.length})${k === 'embed' ? ' — not for chat' : ''}`), ...models.map(row));
     }
-    if (!chats.length && !emb.length && !vids.length) list.append(h('div', { class: 'muted', style: { padding: '18px', textAlign: 'center' } }, S.models.length ? 'No models match.' : 'No models found. Is Ollama running?'));
+    if (!all.length && !vids.length) list.append(h('div', { class: 'muted', style: { padding: '18px', textAlign: 'center' } }, S.models.length ? 'No models match.' : 'No models found. Is Ollama running?'));
     sel = Math.max(0, rows.findIndex((r) => r.m.name === current));
     hi();
   };

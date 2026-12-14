@@ -699,6 +699,7 @@ async function viewModels() {
   const loaded = await api('models:ps');
   const loadedNames = new Set(loaded.map((m) => m.name));
   const f = S.mf || (S.mf = { q: '', cap: 'all', sort: 'name' });
+  f.cat ||= 'all';
   const total = S.models.reduce((n, m) => n + (m.cloud ? 0 : m.size), 0) / 1024 ** 3;
   const pullIn = h('input', { placeholder: 'Download a model, e.g. llama3.2:3b or qwen3:8b', style: { flex: 1 } });
   const doPull = () => { const n = pullIn.value.trim(); if (n) { api('models:pull', { name: n }); S.pulls[n] = { status: 'starting…' }; pullIn.value = ''; drawPulls(); } };
@@ -766,19 +767,25 @@ async function viewModels() {
   const capRow = h('div', { class: 'chips' }, caps.map(([v, l]) => h('button', { class: 'chip' + (f.cap === v ? ' on' : ''), onclick: () => { f.cap = v; draw(); $$('.chip', capRow).forEach((c, i) => c.classList.toggle('on', caps[i][0] === v)); } }, l)));
   const sortSel = h('select', { style: { width: 'auto' }, onchange: () => { f.sort = sortSel.value; draw(); } }, [['name', 'Name'], ['size', 'Largest first'], ['recent', 'Recently added']].map(([v, l]) => h('option', { value: v, selected: f.sort === v }, l)));
   box.append(h('div', { class: 'toolbar' }, search, capRow, h('div', { class: 'spacer' }), sortSel));
+  const catNames = Object.fromEntries(CATEGORIES);
+  const cats = [['all', 'All purposes'], ...CATEGORIES].filter(([k]) => k === 'all' || S.models.some((m) => modelCategories(m).includes(k)));
+  const catRow = h('div', { class: 'chips', style: { margin: '0 0 10px' } }, cats.map(([v, l]) => h('button', { class: 'chip' + (f.cat === v ? ' on' : ''), onclick: () => { f.cat = v; draw(); $$('.chip', catRow).forEach((c, i) => c.classList.toggle('on', cats[i][0] === v)); } },
+    v === 'all' ? l : `${l} (${S.models.filter((m) => modelCategories(m).includes(v)).length})`)));
+  box.append(catRow);
   const body = h('tbody');
   box.append(h('table', { class: 't' }, h('thead', {}, h('tr', {}, ['Model', 'Size', 'Context', 'Abilities', ''].map((t) => h('th', {}, t)))), body));
   const draw = () => {
     f.q = search.value;
     const q = f.q.toLowerCase().split(/\s+/).filter(Boolean);
     let rows = S.models.filter((m) => q.every((t) => (m.display + ' ' + m.family + ' ' + m.params).toLowerCase().includes(t)))
-      .filter((m) => f.cap === 'all' || (f.cap === 'chat' ? m.chat : f.cap === 'loaded' ? loadedNames.has(m.name) : m[f.cap]));
+      .filter((m) => f.cap === 'all' || (f.cap === 'chat' ? m.chat : f.cap === 'loaded' ? loadedNames.has(m.name) : m[f.cap]))
+      .filter((m) => f.cat === 'all' || modelCategories(m).includes(f.cat));
     rows.sort((a, b) => f.sort === 'size' ? b.size - a.size : f.sort === 'recent' ? new Date(b.modified) - new Date(a.modified) : a.display.localeCompare(b.display));
     clear(body);
     if (!rows.length) body.append(h('tr', {}, h('td', { colspan: 5, class: 'muted', style: { textAlign: 'center', padding: '28px' } }, 'No models match.')));
     for (const m of rows) {
       body.append(h('tr', {},
-        h('td', {}, h('b', {}, m.display), loadedNames.has(m.name) ? h('span', { class: 'pill ok', style: { marginLeft: 8 } }, 'loaded') : null, h('div', { class: 'faint', style: { fontSize: 12 } }, [m.params, m.quant, m.family].filter(Boolean).join(' · '))),
+        h('td', {}, h('b', {}, m.display), loadedNames.has(m.name) ? h('span', { class: 'pill ok', style: { marginLeft: 8 } }, 'loaded') : null, h('div', { class: 'faint', style: { fontSize: 12 } }, [m.params, m.quant, m.family].filter(Boolean).join(' · ')), h('div', { class: 'faint', style: { fontSize: 12 } }, modelCategories(m).map((c) => catNames[c]).join(', '))),
         h('td', {}, m.sizeLabel || (m.cloud ? 'cloud' : fmtSize(m.sizeGB))), h('td', {}, m.ctx ? Math.round(m.ctx / 1024) + 'K' : '—'), h('td', {}, h('div', { class: 'tags', style: { display: 'flex', gap: 6 } }, badges(m), m.embedding ? h('span', { class: 'pill' }, 'embedding') : null)),
         h('td', { style: { textAlign: 'right', whiteSpace: 'nowrap' } },
           loadedNames.has(m.name) && !m.provider ? h('button', { class: 'btn sm', onclick: async () => { await api('models:unload', { name: m.name }); viewModels(); } }, 'Unload') : null, ' ',
