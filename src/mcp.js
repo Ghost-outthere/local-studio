@@ -4,6 +4,10 @@ const { spawn } = require('child_process');
 const PROTOCOL = '2024-11-05';
 const quote = (a) => (/[\s"&|<>^()]/.test(a) ? `"${String(a).replace(/"/g, '\\"')}"` : String(a));
 
+// Antivirus and company proxies that scan HTTPS sign with a certificate only Windows knows about. uv and Node ship their
+// own list, so tell them to use the system's too (certificates are still checked). A connector's own env can override.
+const SYSTEM_CERTS = { UV_SYSTEM_CERTS: '1', NODE_USE_SYSTEM_CA: '1' };
+
 class McpClient {
   constructor(cfg) {
     this.cfg = cfg;
@@ -26,7 +30,7 @@ class McpClient {
       // nothing to spawn
     } else {
       const cmd = [this.cfg.command, ...(this.cfg.args || [])].map(quote).join(' ');
-      this.proc = spawn(cmd, { shell: true, windowsHide: true, env: { ...process.env, ...(this.cfg.env || {}) }, stdio: ['pipe', 'pipe', 'pipe'] });
+      this.proc = spawn(cmd, { shell: true, windowsHide: true, env: { ...SYSTEM_CERTS, ...process.env, ...(this.cfg.env || {}) }, stdio: ['pipe', 'pipe', 'pipe'] });
       this.proc.stdout.setEncoding('utf8');
       this.proc.stdout.on('data', (d) => this._onData(d));
       this.proc.stderr.setEncoding('utf8');
