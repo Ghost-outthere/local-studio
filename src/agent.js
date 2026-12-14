@@ -59,6 +59,9 @@ function fakeAction(text) {
   return '';
 }
 
+// Only PNG and JPEG can be read. A picture saved earlier in another format would fail every later message in that chat.
+const readable = (b64) => /^(iVBORw0KGgo|\/9j\/)/.test(b64);
+
 function toWire(chat) {
   const out = [];
   let note = '';
@@ -72,13 +75,14 @@ function toWire(chat) {
   };
   for (const m of chat.messages) {
     if (m.role === 'user') {
-      const content = userText(m);
+      const images = (m.images || []).filter(readable);
+      const content = userText(m) + (images.length < (m.images?.length || 0) ? '\n\n(Note from Local Studio: a picture attached here was in a format that cannot be read. To use it, attach it again.)' : '');
       const prev = out[out.length - 1];
       if (prev?.role === 'user' && prev.appNote) {
         prev.content += '\n\n' + content;
-        if (m.images?.length) prev.images = [...(prev.images || []), ...m.images];
+        if (images.length) prev.images = [...(prev.images || []), ...images];
         delete prev.appNote;
-      } else out.push({ role: 'user', content, ...(m.images?.length ? { images: m.images } : {}) });
+      } else out.push({ role: 'user', content, ...(images.length ? { images } : {}) });
     } else if (m.role === 'assistant') {
       if (m.gen?.length && !m.content && !m.tool_calls?.length) {
         const kind = m.gen[0].kind === 'video' ? 'video' : 'picture';

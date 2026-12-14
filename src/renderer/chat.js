@@ -477,14 +477,25 @@ function pickImages() {
   i.onchange = () => [...i.files].forEach(addImage);
   i.click();
 }
-function addImage(file) {
+// Models only read PNG and JPEG, so anything else (AVIF, WebP, GIF, BMP…) is converted when it is attached.
+async function addImage(file) {
   if (!file) return;
   if (file.size > 12 * 1024 * 1024) return toast('Image is larger than 12 MB.', 'err');
   const m = modelByName(S.chat.model);
   if (m && !m.vision) toast(`${m.display} can't see images. Pick a model with the eye badge.`, 'err');
+  let blob = file;
+  if (!/^image\/(png|jpeg)$/.test(file.type)) {
+    try {
+      const bmp = await createImageBitmap(file);
+      const c = h('canvas', { width: bmp.width, height: bmp.height });
+      c.getContext('2d').drawImage(bmp, 0, 0);
+      blob = await new Promise((res) => c.toBlob(res, 'image/png'));
+    } catch { blob = null; }
+    if (!blob) return toast(`${file.name || 'That picture'} couldn't be read. Save it as PNG or JPEG and attach it again.`, 'err');
+  }
   const r = new FileReader();
   r.onload = () => { S.attach.push({ url: r.result, b64: String(r.result).split(',')[1] }); renderAttachments(); };
-  r.readAsDataURL(file);
+  r.readAsDataURL(blob);
 }
 function renderAttachments() {
   if (!C.att) return;
