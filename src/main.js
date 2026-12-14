@@ -54,7 +54,7 @@ const appIcon = () => nativeImage.createFromBuffer(icon.png(256));
 
 function createWindow() {
   win = new BrowserWindow({
-    width: 1320, height: 860, minWidth: 920, minHeight: 600,
+    width: 1320, height: 860, minWidth: 640, minHeight: 420,
     backgroundColor: store.getSettings().theme === 'light' ? '#faf9f5' : '#1f1e1b',
     title: 'Local Studio', icon: appIcon(), show: false, autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
