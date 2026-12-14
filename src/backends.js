@@ -2,6 +2,7 @@
 // a local engine for very large open models. Its models appear next to the Ollama ones, named "colibri::<id>".
 // chat() takes Ollama-shaped requests and yields Ollama-shaped parts, so the agent loop needs no changes.
 const fs = require('fs');
+const longFetch = require('./longfetch');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
@@ -115,7 +116,7 @@ async function* chat(body, signal) {
   if (body.think !== undefined) { req.enable_thinking = !!body.think; req.reasoning_effort = body.think ? 'medium' : 'none'; }
 
   let r;
-  try { r = await fetch(c.url + '/v1/chat/completions', { method: 'POST', headers: headers(), body: JSON.stringify(req), signal }); }
+  try { r = await longFetch(c.url + '/v1/chat/completions', { method: 'POST', headers: headers(), body: JSON.stringify(req), signal }); }
   catch (e) { if (signal?.aborted) throw e; throw new Error(`Can't reach Colibri at ${c.url} — is it running? Start it from the Models screen. (${e.cause?.code || e.message})`); }
   if (!r.ok) {
     const msg = await readError(r);

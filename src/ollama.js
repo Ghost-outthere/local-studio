@@ -2,6 +2,7 @@
 const os = require('os');
 const store = require('./store');
 const backends = require('./backends');
+const longFetch = require('./longfetch');
 
 let host = 'http://127.0.0.1:11434';
 const setHost = (h) => { host = (h || host).replace(/\/+$/, ''); };
@@ -19,7 +20,7 @@ async function j(path, opts = {}) {
 const post = (path, body, signal) => j(path, { method: 'POST', body: JSON.stringify(body), signal });
 
 async function* ndjson(path, body, signal) {
-  const r = await fetch(host + path, { method: 'POST', body: JSON.stringify(body), signal, headers: { 'content-type': 'application/json' } });
+  const r = await longFetch(host + path, { method: 'POST', body: JSON.stringify(body), signal, headers: { 'content-type': 'application/json' } });
   if (!r.ok) {
     let t = await r.text();
     try { t = JSON.parse(t).error || t; } catch {}
