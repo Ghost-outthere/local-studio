@@ -26,6 +26,7 @@ async function getJson(p, ms = 2500) {
 
 // ---------------- model list ----------------
 let cache = [];
+const noPictures = new Set(); // models whose server turned out to be unable to read pictures (missing add-ons)
 const NO_TOOLS = /inkling|olmoe/i;           // engines whose API refuses tool declarations (Colibri docs)
 const THINKS = /qwen3[68]|qwen36|glm|kimi|mimo|deepseek/i;
 
@@ -38,7 +39,7 @@ async function listModels() {
     cache = (m.data || []).map((x) => {
       const mods = x.input_modalities || h.input_modalities || ['text'];
       const ctx = x.context_length || x.max_model_len || h.context_tokens || 0;
-      const vision = mods.includes('image');
+      const vision = mods.includes('image') && !noPictures.has(PREFIX + x.id);
       const tools = !NO_TOOLS.test(arch + ' ' + x.id);
       const thinking = THINKS.test(arch + ' ' + x.id);
       const caps = ['completion', ...(vision ? ['vision'] : []), ...(tools ? ['tools'] : []), ...(thinking ? ['thinking'] : [])];
@@ -76,12 +77,41 @@ const markNoTools = (name) => { const m = info(name); if (m) m.tools = false; };
 const markNoThinking = (name) => { const m = info(name); if (m) m.thinking = false; };
 
 // ---------------- chat ----------------
+// Colibri refuses a request over 4 MB and closes the connection while it is still being sent, which looks like it is
+// not running. One phone photo or screenshot can pass that, so large pictures are made smaller before they are sent.
+const MAX_BODY = 4 * 1024 * 1024;
+const BIG_IMAGE = 500 * 1024; // base64 characters; anything longer is redrawn as a smaller JPEG
+function shrink(b64) {
+  if (b64.length <= BIG_IMAGE) return b64;
+  try {
+    const { nativeImage } = require('electron');
+    let img = nativeImage.createFromBuffer(Buffer.from(b64, 'base64'));
+    if (img.isEmpty()) return b64;
+    const { width, height } = img.getSize();
+    const scale = 1280 / Math.max(width, height);
+    if (scale < 1) img = img.resize({ width: Math.round(width * scale), height: Math.round(height * scale), quality: 'best' });
+    const out = img.toJPEG(85).toString('base64');
+    return out.length < b64.length ? out : b64;
+  } catch { return b64; }
+}
+// Pictures ready for this model: none for a text-only one, smaller ones otherwise, and the oldest left out if they
+// still don't fit.
+function fitImages(messages, vision) {
+  const note = (m, text) => ({ ...m, images: m.images?.length ? m.images : undefined, content: `${m.content || ''}\n(Note from Local Studio: ${text})`.trim() });
+  const out = messages.map((m) => (!m.images?.length ? m : !vision ? note({ ...m, images: [] }, 'a picture was attached here, but you cannot see pictures in this chat.') : { ...m, images: m.images.map(shrink) }));
+  const size = () => out.reduce((n, m) => n + JSON.stringify(m.content || '').length + (m.images || []).reduce((a, b) => a + b.length, 0), 0);
+  const last = out.map((m) => !!m.images?.length).lastIndexOf(true);
+  for (let i = 0; i < last && size() > MAX_BODY * 0.9; i++) if (out[i].images?.length) out[i] = note({ ...out[i], images: [] }, 'an earlier picture was left out to keep the request small enough.');
+  return out;
+}
+const mime = (b64) => (b64.startsWith('/9j/') ? 'image/jpeg' : 'image/png');
+
 function toOpenAI(messages) {
   const out = [], pending = [];
   let n = 0;
   for (const m of messages) {
     if (m.role === 'user') {
-      if (m.images?.length) out.push({ role: 'user', content: [{ type: 'text', text: m.content || '' }, ...m.images.map((b) => ({ type: 'image_url', image_url: { url: 'data:image/png;base64,' + b } }))] });
+      if (m.images?.length) out.push({ role: 'user', content: [{ type: 'text', text: m.content || '' }, ...m.images.map((b) => ({ type: 'image_url', image_url: { url: `data:${mime(b)};base64,${b}` } }))] });
       else out.push({ role: 'user', content: m.content || '' });
     } else if (m.role === 'assistant') {
       const o = { role: 'assistant', content: m.content || '' };
@@ -110,16 +140,32 @@ async function readError(r) {
 
 async function* chat(body, signal) {
   const c = cfg();
-  const req = { model: bare(body.model), messages: toOpenAI(body.messages), stream: true, stream_options: { include_usage: true } };
+  if (!info(body.model)) await listModels();
+  const req = { model: bare(body.model), messages: toOpenAI(fitImages(body.messages, info(body.model)?.vision !== false)), stream: true, stream_options: { include_usage: true } };
   if (body.options?.temperature != null) req.temperature = body.options.temperature;
   if (body.tools?.length) req.tools = body.tools;
   if (body.think !== undefined) { req.enable_thinking = !!body.think; req.reasoning_effort = body.think ? 'medium' : 'none'; }
 
   let r;
-  try { r = await longFetch(c.url + '/v1/chat/completions', { method: 'POST', headers: headers(), body: JSON.stringify(req), signal }); }
-  catch (e) { if (signal?.aborted) throw e; throw new Error(`Can't reach Colibri at ${c.url} — is it running? Start it from the Models screen. (${e.cause?.code || e.message})`); }
+  const payload = JSON.stringify(req);
+  const tooBig = 'This chat is too large for Colibri, which accepts 4 MB per request. Start a new chat, or attach a smaller file.';
+  if (Buffer.byteLength(payload) > MAX_BODY && !process.env.COLI_MAX_BODY) throw new Error(tooBig);
+  try { r = await longFetch(c.url + '/v1/chat/completions', { method: 'POST', headers: headers(), body: payload, signal }); }
+  catch (e) {
+    if (signal?.aborted) throw e;
+    const code = e.cause?.code || e.message;
+    if (/ECONNRESET|EPIPE/.test(code)) throw new Error(`Colibri dropped the connection before answering (${code}). It may have been restarting or switching models. Try again.`);
+    throw new Error(`Can't reach Colibri at ${c.url} — is it running? Start it from the Models screen. (${code})`);
+  }
   if (!r.ok) {
     const msg = await readError(r);
+    // Colibri lists a model as able to see, but its Python lacks what it needs to read pictures: go on without them
+    if (/image support needs/i.test(msg) && !noPictures.has(body.model)) {
+      noPictures.add(body.model);
+      const m = info(body.model); if (m) m.vision = false;
+      yield* chat(body, signal);
+      return;
+    }
     if (req.tools && /tool/i.test(msg) && r.status === 400) throw new Error('This model does not support tools: ' + msg);
     if (r.status === 401 || r.status === 403) throw new Error('Colibri rejected the API key — check it in Settings → Colibri. ' + msg);
     if (r.status === 429 || r.status === 503) throw new Error('Colibri is busy with another request. Try again in a moment. ' + msg);
