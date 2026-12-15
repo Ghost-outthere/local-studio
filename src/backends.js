@@ -94,15 +94,34 @@ function shrink(b64) {
     return out.length < b64.length ? out : b64;
   } catch { return b64; }
 }
-// Pictures ready for this model: none for a text-only one, smaller ones otherwise, and the oldest left out if they
-// still don't fit.
+// Colibri takes one picture per request. Several that arrived together (the stills of a video) become one grid.
+function grid(images) {
+  if (images.length < 2) return images[0];
+  const { nativeImage } = require('electron');
+  const pics = images.map((b) => nativeImage.createFromBuffer(Buffer.from(b, 'base64'))).filter((p) => !p.isEmpty()).map((p) => p.resize({ width: Math.min(512, p.getSize().width), quality: 'best' }));
+  if (pics.length < 2) return images[0];
+  const cols = Math.ceil(Math.sqrt(pics.length)), rows = Math.ceil(pics.length / cols), gap = 8;
+  const cw = Math.max(...pics.map((p) => p.getSize().width)), ch = Math.max(...pics.map((p) => p.getSize().height));
+  const width = cols * cw + (cols - 1) * gap, height = rows * ch + (rows - 1) * gap;
+  const sheet = Buffer.alloc(width * height * 4, 255); // white between the pictures
+  pics.forEach((p, n) => {
+    const { width: w, height: h } = p.getSize(), px = p.toBitmap();
+    const left = (n % cols) * (cw + gap), top = Math.floor(n / cols) * (ch + gap);
+    for (let y = 0; y < h; y++) px.copy(sheet, ((top + y) * width + left) * 4, y * w * 4, (y + 1) * w * 4);
+  });
+  return nativeImage.createFromBitmap(sheet, { width, height }).toJPEG(85).toString('base64');
+}
+// Pictures ready for this model: none for a text-only one, otherwise just the newest, made small enough to send.
 function fitImages(messages, vision) {
-  const note = (m, text) => ({ ...m, images: m.images?.length ? m.images : undefined, content: `${m.content || ''}\n(Note from Local Studio: ${text})`.trim() });
-  const out = messages.map((m) => (!m.images?.length ? m : !vision ? note({ ...m, images: [] }, 'a picture was attached here, but you cannot see pictures in this chat.') : { ...m, images: m.images.map(shrink) }));
-  const size = () => out.reduce((n, m) => n + JSON.stringify(m.content || '').length + (m.images || []).reduce((a, b) => a + b.length, 0), 0);
-  const last = out.map((m) => !!m.images?.length).lastIndexOf(true);
-  for (let i = 0; i < last && size() > MAX_BODY * 0.9; i++) if (out[i].images?.length) out[i] = note({ ...out[i], images: [] }, 'an earlier picture was left out to keep the request small enough.');
-  return out;
+  const note = (m, images, text) => ({ ...m, images, content: `${m.content || ''}\n(Note from Local Studio: ${text})`.trim() });
+  const last = messages.map((m) => !!m.images?.length).lastIndexOf(true);
+  return messages.map((m, i) => {
+    if (!m.images?.length) return m;
+    if (!vision) return note(m, undefined, 'a picture was attached here, but you cannot see pictures in this chat.');
+    if (i !== last) return note(m, undefined, 'an earlier picture was here. Only the newest one can be shown to you.');
+    const one = shrink(grid(m.images));
+    return m.images.length > 1 ? note(m, [one], `the ${m.images.length} pictures are combined into one grid, in order from left to right, then top to bottom.`) : { ...m, images: [one] };
+  });
 }
 const mime = (b64) => (b64.startsWith('/9j/') ? 'image/jpeg' : 'image/png');
 
