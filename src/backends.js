@@ -130,7 +130,8 @@ function toOpenAI(messages) {
   let n = 0;
   for (const m of messages) {
     if (m.role === 'user') {
-      if (m.images?.length) out.push({ role: 'user', content: [{ type: 'text', text: m.content || '' }, ...m.images.map((b) => ({ type: 'image_url', image_url: { url: `data:${mime(b)};base64,${b}` } }))] });
+      // the picture goes before the words: the other way round, Colibri's model often misses a picture sent later in a chat
+      if (m.images?.length) out.push({ role: 'user', content: [...m.images.map((b) => ({ type: 'image_url', image_url: { url: `data:${mime(b)};base64,${b}` } })), { type: 'text', text: m.content || '' }] });
       else out.push({ role: 'user', content: m.content || '' });
     } else if (m.role === 'assistant') {
       const o = { role: 'assistant', content: m.content || '' };
