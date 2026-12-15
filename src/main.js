@@ -359,6 +359,7 @@ handle('code:run', async ({ lang, code }) => {
 handle('colibri:status', () => backends.status());
 handle('colibri:start', () => backends.start());
 handle('colibri:stop', () => backends.stop());
+handle('colibri:use', ({ id }) => backends.use(id));
 handle('update:state', () => updater.getState());
 handle('update:check', () => updater.check());
 handle('update:install', () => updater.install(() => { quitting = true; }));

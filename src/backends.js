@@ -5,7 +5,7 @@ const fs = require('fs');
 const longFetch = require('./longfetch');
 const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 const store = require('./store');
 
 const PREFIX = 'colibri::';
@@ -173,6 +173,42 @@ async function* chat(body, signal) {
 }
 
 // ---------------- install / lifecycle ----------------
+// ---------------- models on this PC ----------------
+// Colibri loads one model at a time. Every folder next to the one `coli setup` chose is another it can load.
+function setup() {
+  try { return JSON.parse(fs.readFileSync(setupFile(), 'utf8')); } catch { return {}; }
+}
+function folderSize(dir) {
+  let n = 0;
+  try {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const f = path.join(dir, e.name);
+      if (e.isDirectory()) n += folderSize(f);
+      else { try { n += fs.statSync(f).size; } catch {} }
+    }
+  } catch {}
+  return n;
+}
+function modelsOnDisk() {
+  const def = setup().model_dir;
+  if (!def) return [];
+  const root = path.dirname(def);
+  let names = [];
+  try { names = fs.readdirSync(root).filter((n) => fs.existsSync(path.join(root, n, 'config.json'))); } catch {}
+  return names.map((id) => ({ id, dir: path.join(root, id), sizeGB: folderSize(path.join(root, id)) / 2 ** 30, isDefault: path.join(root, id) === path.resolve(def) }));
+}
+// which folder the running server was started with (it may have been started outside this app)
+function runningDir() {
+  if (process.platform !== 'win32') return Promise.resolve('');
+  const ps = "Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | ForEach-Object { $_.CommandLine } | Where-Object { $_ -match 'coli\"? (web|serve) ' }";
+  return new Promise((resolve) => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true, timeout: 15000 }, (err, out) => {
+      const m = /--model\s+(?:"([^"]+)"|(\S+))/.exec(err ? '' : String(out));
+      resolve(m ? m[1] || m[2] : '');
+    });
+  });
+}
+
 const setupFile = () => path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'colibri', 'setup.json');
 function installInfo() {
   try {
@@ -191,6 +227,12 @@ async function status() {
     out.running = true; out.health = { arch: h.arch, ctx: h.context_tokens, active: h.scheduler?.active, queued: h.scheduler?.queued, gpu: h.system?.gpus?.[0] };
     out.models = (await listModels()).map((m) => m.display);
   } catch (e) { out.error = String(e.message || e); }
+  if (inst.installed) {
+    out.disk = modelsOnDisk();
+    const dir = out.running ? await runningDir() : '';
+    out.loaded = dir ? out.disk.find((m) => path.resolve(m.dir).toLowerCase() === path.resolve(dir).toLowerCase())?.id || '' : '';
+    out.chosen = out.disk.find((m) => m.id === store.getSettings().colibriModel)?.id || out.disk.find((m) => m.isDefault)?.id || '';
+  }
   return out;
 }
 const run = (cmd, args) => new Promise((resolve) => {
@@ -198,15 +240,49 @@ const run = (cmd, args) => new Promise((resolve) => {
   let out = ''; p.stdout.on('data', (d) => (out += d)); p.stderr.on('data', (d) => (out += d));
   p.on('close', (code) => resolve({ code, out: out.trim() })); p.on('error', (e) => resolve({ code: -1, out: String(e) }));
 });
-async function start() {
+async function start({ quiet = false } = {}) {
   const inst = installInfo();
   if (!inst.installed) throw new Error('Colibri isn’t installed. Run START-HERE.bat in the Colibri folder first.');
   if ((await status()).running) return { already: true };
+  const picked = modelsOnDisk().find((m) => m.id === store.getSettings().colibriModel && !m.isDefault);
+  let args = quiet ? ['start', '--no-browser'] : ['start'];
+  if (picked) {
+    // the same command `coli start` runs, with another model folder. Colibri's own setup is left as it is.
+    const s = setup();
+    args = ['web', '--model', picked.dir, '--host', s.host || '127.0.0.1', '--port', String(s.port || 8000), ...(s.backend === 'cuda' ? ['--gpu', 'auto', '--auto-tier'] : []), '--no-browser'];
+  }
+  const logFile = path.join(os.tmpdir(), 'ls-colibri-start.log');
+  const log = fs.openSync(logFile, 'w');
   // detached: it keeps running after Local Studio closes, like starting it by hand
-  const p = spawn('cmd.exe', ['/c', inst.cmd, 'start'], { windowsHide: true, detached: true, stdio: 'ignore' });
+  const p = spawn('cmd.exe', ['/c', inst.cmd, ...args], { windowsHide: true, detached: true, stdio: ['ignore', log, log], env: { ...(setup().env || {}), ...process.env, PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8' } });
+  fs.closeSync(log);
+  let ended = null;
+  p.on('exit', (code) => { ended = code; });
   p.unref();
-  for (let i = 0; i < 150; i++) { await new Promise((r) => setTimeout(r, 2000)); if ((await status()).running) return { started: true }; }
-  throw new Error('Colibri was started but did not answer within 5 minutes. Check its log with “coli logs”.');
+  const why = () => {
+    try {
+      const lines = fs.readFileSync(logFile, 'utf8').replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      return (lines.filter((l) => /error|fail|not enough|out of memory|cannot|unsupported|stopped/i.test(l)).pop() || lines.pop() || '').slice(0, 300);
+    } catch { return ''; }
+  };
+  for (let i = 0; i < 450; i++) { // a very large model can take many minutes
+    await new Promise((r) => setTimeout(r, 2000));
+    if ((await status()).running) return { started: true };
+    if (ended !== null) throw new Error(`Colibri could not load ${picked?.id || 'its model'}. ${why() || 'It stopped with code ' + ended + '.'}`);
+  }
+  throw new Error('Colibri was started but did not answer within 15 minutes. ' + why());
+}
+// load a different model: stop what is running, then start with the chosen folder
+async function use(id) {
+  if (!modelsOnDisk().some((m) => m.id === id)) throw new Error('That model folder isn’t there any more.');
+  const before = await status();
+  if (before.running && before.loaded === id) return { already: true };
+  if (before.running) {
+    await stop();
+    if ((await status()).running) throw new Error('Colibri did not stop, so the model was not changed. If it was started from an administrator window, stop it there.');
+  }
+  store.setSettings({ colibriModel: id });
+  return start({ quiet: true });
 }
 async function stop() {
   const inst = installInfo();
@@ -218,4 +294,4 @@ async function stop() {
   return { code: r.code, output: r.out.slice(-300) };
 }
 
-module.exports = { ensureRunning, PREFIX, owns, bare, listModels, info, markNoTools, markNoThinking, chat, status, start, stop, installInfo, toOpenAI };
+module.exports = { ensureRunning, PREFIX, owns, bare, listModels, info, markNoTools, markNoThinking, chat, status, start, stop, use, modelsOnDisk, installInfo, toOpenAI };

@@ -22,7 +22,7 @@ const DEFAULTS = {
   embedModel: '', ragTopK: 5,
   voiceEngine: 'windows', micDevice: '', ttsVoice: '', ttsRate: 1, autoRead: false, autoSend: false,
   updateUrl: '', autoUpdate: true,
-  colibriEnabled: true, colibriUrl: 'http://127.0.0.1:8000', colibriKey: '', colibriLast: [],
+  colibriEnabled: true, colibriUrl: 'http://127.0.0.1:8000', colibriKey: '', colibriLast: [], colibriModel: '',
   memoryEnabled: true,
   quickEnabled: true, quickHotkey: 'Control+Shift+Space', digest: [],
   comfyEnabled: true, comfyUrl: 'http://127.0.0.1:8188', comfyDir: '', comfyCheckpoint: '', comfyImagePreset: '', comfyVideoPreset: '', comfyFree: true, comfyVideoLast: [], comfySize: 1024,

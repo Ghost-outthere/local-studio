@@ -736,6 +736,20 @@ async function viewModels() {
         st.running ? h('button', { class: 'btn', onclick: async (e) => { const b = e.currentTarget; if (await confirmBox('Stop Colibri?', 'This unloads its model from memory. Any other app using Colibri stops too. You can start it again here.', 'Stop', false)) { b.disabled = true; b.textContent = 'Stopping…'; try { await api('colibri:stop'); await refreshModels(); } catch (err) { toast(cleanErr(err), 'err'); } viewModels(); } } }, 'Stop') : null,
         st.running && st.install?.browser ? h('button', { class: 'btn', onclick: () => openLink(st.install.browser) }, 'Open Colibri') : null,
         !st.installed && st.enabled ? h('button', { class: 'btn', onclick: () => openLink('https://github.com/JustVugg/colibri') }, 'Get Colibri') : null)));
+    if (st.enabled && st.installed && (st.disk || []).length > 1) {
+      const current = st.running ? st.loaded : st.chosen;
+      const pick = h('select', { class: 'coli-model', style: { width: 'auto' } }, st.disk.map((m) => h('option', { value: m.id, selected: m.id === current }, `${m.id} · ${m.sizeGB.toFixed(0)} GB`)));
+      const load = h('button', { class: 'btn coli-load', onclick: async () => {
+        const id = pick.value;
+        if (st.running && id === st.loaded) return toast(`${id} is already loaded.`);
+        if (st.running && !(await confirmBox('Switch Colibri’s model?', `Colibri loads one model at a time. It restarts with ${id}, and any other app using Colibri is interrupted meanwhile.`, 'Switch', false))) return;
+        load.disabled = pick.disabled = true;
+        load.textContent = 'Loading… (a large model takes several minutes)';
+        try { await api('colibri:use', { id }); await refreshModels(); toast(`Colibri is running ${id}. Choose it in a chat’s model menu.`); } catch (err) { toast(cleanErr(err), 'err'); }
+        viewModels();
+      } }, 'Load');
+      colibri.append(h('div', { class: 'row', style: { margin: '10px 0 0 48px' } }, h('span', { class: 'muted', style: { fontSize: '13px' } }, 'Model'), pick, load));
+    }
     if (st.error && st.enabled && st.installed && !st.running) colibri.append(h('div', { class: 'hint', style: { margin: '6px 0 0 48px' } }, 'Not answering at ' + st.url));
   };
   drawColibri();
