@@ -175,7 +175,7 @@ function renderChat() {
   C.thread = h('div', { class: 'thread' });
   C.scroller = h('div', { class: 'scroller' }, C.thread);
   C.stick = true;
-  C.scroller.addEventListener('scroll', () => { C.stick = C.scroller.scrollTop + C.scroller.clientHeight >= C.scroller.scrollHeight - 90; });
+  keepAtBottom();
 
   C.ta = h('textarea', { rows: 1, placeholder: 'Message your local model…   (Enter to send, Shift+Enter for a new line, / for commands, + to add files)', spellcheck: true });
   C.ta.addEventListener('input', () => { autosize(); slashCheck(); });
@@ -202,6 +202,19 @@ function renderChat() {
   C.ta.focus();
 }
 
+// The chat follows new content until you scroll up. Pictures and videos load after the messages are drawn and then
+// grow, so it follows on every change of size, not only when a message arrives.
+function keepAtBottom() {
+  const s = C.scroller;
+  const near = () => s.scrollTop + s.clientHeight >= s.scrollHeight - 90;
+  C.lastTop = 0;
+  s.addEventListener('scroll', () => { if (near()) C.stick = true; else if (s.scrollTop < C.lastTop) C.stick = false; C.lastTop = s.scrollTop; });
+  // opening reasoning or a tool step should show what was opened, not jump past it
+  C.thread.addEventListener('click', (e) => { if (e.target.closest('summary')) { C.stick = false; setTimeout(() => { C.stick = near(); }, 60); } });
+  const watch = new ResizeObserver(() => { if (C.stick) toBottom(); });
+  watch.observe(C.thread); watch.observe(s);
+}
+function toBottom() { C.scroller.scrollTop = C.scroller.scrollHeight; C.lastTop = C.scroller.scrollTop; }
 function autosize() { C.ta.style.height = 'auto'; C.ta.style.height = Math.min(C.ta.scrollHeight, 240) + 'px'; }
 
 function syncControls() {
@@ -732,6 +745,9 @@ function toolCard(tc, res, live, active) {
   return d;
 }
 
+// when a message was written, e.g. "Dec 14, 2026, 10:41 PM"
+const msgTime = (ts) => (ts ? new Date(ts).toLocaleString([], { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');
+
 function renderMsg(m, i, results, isLastAsst) {
   if (m.role === 'user') {
     const shown = m._shown || (m.images || []).map((b) => 'data:image/png;base64,' + b);
@@ -741,6 +757,7 @@ function renderMsg(m, i, results, isLastAsst) {
       m.files?.length ? h('div', { class: 'chips', style: { justifyContent: 'flex-end', marginBottom: '4px' } }, m.files.map((f) => h('span', { class: 'pill', title: f.name }, icon('file', 11), f.name))) : null,
       m.skills?.length ? h('div', { class: 'chips', style: { justifyContent: 'flex-end', marginBottom: '4px' } }, m.skills.map((s) => h('span', { class: 'pill acc' }, icon('sparkles', 11), s))) : null,
       m.content ? h('div', { class: 'bubble' }, m.content) : null,
+      m.ts ? h('div', { class: 'stats' }, msgTime(m.ts)) : null,
       h('div', { class: 'acts' },
         h('button', { class: 'icon-btn', title: 'Copy', onclick: () => { navigator.clipboard.writeText(m.content || ''); toast('Copied'); } }, icon('copy', 14)),
         starBtn(m), branchBtn(m),
@@ -748,7 +765,7 @@ function renderMsg(m, i, results, isLastAsst) {
         h('button', { class: 'icon-btn', title: 'Edit and resend', onclick: () => editFrom(i) }, icon('edit', 14))));
     return el;
   }
-  if (m.role === 'error') return h('div', { class: 'errbox' }, m.content);
+  if (m.role === 'error') return h('div', {}, h('div', { class: 'errbox' }, m.content), m.ts ? h('div', { class: 'stats' }, msgTime(m.ts)) : null);
   if (m.role !== 'assistant') return null;
   const mm = modelByName(m.model);
   const el = h('div', { class: 'msg assistant' + (m.starred ? ' starred' : '') }, h('div', { class: 'who' }, icon('cpu', 12), mm ? mm.display : m.model || 'Assistant'));
@@ -765,6 +782,7 @@ function renderMsg(m, i, results, isLastAsst) {
   for (const tc of m.tool_calls || []) el.append(toolCard(tc, results.get(tc.id), S.live[S.chat.id]?.callId, active));
   const st = m.stats;
   const bits = [];
+  if (m.ts) bits.push(msgTime(m.ts));
   if (st?.tps) bits.push(`${st.tps} tok/s`);
   if (st?.tokens) bits.push(`${st.tokens} tokens`);
   if (st?.totalMs) bits.push(`${(st.totalMs / 1000).toFixed(1)}s`);
@@ -792,7 +810,7 @@ function renderThread(forceBottom) {
   msgs.forEach((m, i) => { const el = renderMsg(m, i, results, i === lastAsst); if (el) C.thread.append(el); });
   for (const a of S.approvals.filter((x) => x.chatId === chat.id)) C.thread.append(approvalCard(a));
   if (running) { C.live = buildLive(); C.thread.append(C.live.el); updateLive(); } else C.live = null;
-  if (forceBottom || C.stick) C.scroller.scrollTop = C.scroller.scrollHeight;
+  if (forceBottom || C.stick) toBottom();
 }
 
 function welcome() {
@@ -854,7 +872,7 @@ function updateLive() {
   const waitingApproval = S.approvals.some((a) => a.chatId === S.chatId);
   V.typing.style.display = L.content ? 'none' : '';
   V.tl.textContent = waitingApproval ? 'Waiting for your approval…' : L.callId && !L.content ? 'Running tool…' : L.thinking ? 'Thinking…' : secs >= 3 ? `Waiting for ${m ? m.display : 'the model'}${secs >= 8 ? ' (large models take a while to load)' : ''}… ${secs}s` : 'Thinking…';
-  if (C.stick) C.scroller.scrollTop = C.scroller.scrollHeight;
+  if (C.stick) toBottom();
 }
 setInterval(() => { if (C.live) updateLive(); }, 1000);
 
