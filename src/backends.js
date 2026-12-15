@@ -66,7 +66,7 @@ async function listModels() {
 }
 // Start Colibri if it is installed but not answering (used before a chat with one of its models).
 async function ensureRunning(notice) {
-  if ((await status()).running) return;
+  if (!loading && (await status({ quick: true })).running) return;
   if (!installInfo().installed) throw new Error('Colibri isn’t installed.');
   notice?.('Colibri is stopped — starting it now. Loading the model takes a minute or two…');
   await start();
@@ -218,7 +218,15 @@ function installInfo() {
     return { installed: !!cmd, cmd, model: s.model?.name || '', backend: s.backend || '', gpu: s.gpu || '', port: s.port || 8000, browser: s.urls?.browser || '' };
   } catch { return { installed: false }; }
 }
-async function status() {
+// Only one load at a time: a second one started on top of it would fight for the same port and memory.
+let loading = null; // { id, promise }
+const folderId = (dir) => (dir ? path.basename(dir) : '');
+function track(id, work) {
+  const promise = work().finally(() => { loading = null; });
+  loading = { id, promise };
+  return promise;
+}
+async function status({ quick = false } = {}) {
   const c = cfg(), inst = installInfo();
   const out = { enabled: c.enabled, url: c.url, installed: inst.installed, install: inst, running: false };
   if (!c.enabled) return out;
@@ -227,9 +235,12 @@ async function status() {
     out.running = true; out.health = { arch: h.arch, ctx: h.context_tokens, active: h.scheduler?.active, queued: h.scheduler?.queued, gpu: h.system?.gpus?.[0] };
     out.models = (await listModels()).map((m) => m.display);
   } catch (e) { out.error = String(e.message || e); }
+  if (quick) return out;
   if (inst.installed) {
     out.disk = modelsOnDisk();
-    const dir = out.running ? await runningDir() : '';
+    const dir = await runningDir();
+    // a server process that isn't answering yet is still loading, whoever started it
+    out.loading = loading ? loading.id : !out.running ? folderId(dir) : '';
     out.loaded = dir ? out.disk.find((m) => path.resolve(m.dir).toLowerCase() === path.resolve(dir).toLowerCase())?.id || '' : '';
     out.chosen = out.disk.find((m) => m.id === store.getSettings().colibriModel)?.id || out.disk.find((m) => m.isDefault)?.id || '';
   }
@@ -240,10 +251,23 @@ const run = (cmd, args) => new Promise((resolve) => {
   let out = ''; p.stdout.on('data', (d) => (out += d)); p.stderr.on('data', (d) => (out += d));
   p.on('close', (code) => resolve({ code, out: out.trim() })); p.on('error', (e) => resolve({ code: -1, out: String(e) }));
 });
-async function start({ quiet = false } = {}) {
+function start(opts) {
+  if (loading) return loading.promise; // e.g. a chat asking while the Models screen is loading one
+  const chosen = modelsOnDisk().find((m) => m.id === store.getSettings().colibriModel) || modelsOnDisk().find((m) => m.isDefault);
+  return track(chosen?.id || 'its model', () => launch(opts));
+}
+async function launch({ quiet = false } = {}) {
   const inst = installInfo();
   if (!inst.installed) throw new Error('Colibri isn’t installed. Run START-HERE.bat in the Colibri folder first.');
-  if ((await status()).running) return { already: true };
+  if ((await status({ quick: true })).running) return { already: true };
+  // already on its way up (started by hand, or before this app was restarted): wait for that one
+  if (await runningDir()) {
+    for (let i = 0; i < 450 && await runningDir(); i++) {
+      await new Promise((r) => setTimeout(r, 2000));
+      if ((await status({ quick: true })).running) return { started: true };
+    }
+    if ((await status({ quick: true })).running) return { started: true };
+  }
   const picked = modelsOnDisk().find((m) => m.id === store.getSettings().colibriModel && !m.isDefault);
   let args = quiet ? ['start', '--no-browser'] : ['start'];
   if (picked) {
@@ -267,29 +291,41 @@ async function start({ quiet = false } = {}) {
   };
   for (let i = 0; i < 450; i++) { // a very large model can take many minutes
     await new Promise((r) => setTimeout(r, 2000));
-    if ((await status()).running) return { started: true };
+    if ((await status({ quick: true })).running) return { started: true };
     if (ended !== null) throw new Error(`Colibri could not load ${picked?.id || 'its model'}. ${why() || 'It stopped with code ' + ended + '.'}`);
   }
   throw new Error('Colibri was started but did not answer within 15 minutes. ' + why());
 }
 // load a different model: stop what is running, then start with the chosen folder
-async function use(id) {
-  if (!modelsOnDisk().some((m) => m.id === id)) throw new Error('That model folder isn’t there any more.');
-  const before = await status();
-  if (before.running && before.loaded === id) return { already: true };
-  if (before.running) {
-    await stop();
-    if ((await status()).running) throw new Error('Colibri did not stop, so the model was not changed. If it was started from an administrator window, stop it there.');
+function use(id) {
+  if (loading) {
+    if (loading.id === id) return loading.promise;
+    return Promise.reject(new Error(`Colibri is still loading ${loading.id}. Wait for it to finish, then switch.`));
   }
-  store.setSettings({ colibriModel: id });
-  return start({ quiet: true });
+  if (!modelsOnDisk().some((m) => m.id === id)) return Promise.reject(new Error('That model folder isn’t there any more.'));
+  return track(id, async () => {
+    const before = await status();
+    const other = before.running ? '' : folderId(await runningDir()); // one started outside this run of the app
+    if (other && other !== id) throw new Error(`Colibri is still loading ${other}. Wait for it to finish, then switch.`);
+    if (before.running && before.loaded === id) return { already: true };
+    if (before.running) {
+      await halt();
+      if ((await status({ quick: true })).running) throw new Error('Colibri did not stop, so the model was not changed. If it was started from an administrator window, stop it there.');
+    }
+    store.setSettings({ colibriModel: id });
+    return launch({ quiet: true });
+  });
 }
-async function stop() {
+function stop() {
+  if (loading) return Promise.reject(new Error(`Colibri is still loading ${loading.id}. Wait for it to finish, then stop it.`));
+  return halt();
+}
+async function halt() {
   const inst = installInfo();
   if (!inst.installed) throw new Error('Colibri isn’t installed.');
   const r = await run(inst.cmd, ['stop']);
   // `coli stop` can return before the server has gone: wait until it stops answering
-  for (let i = 0; i < 30; i++) { if (!(await status()).running) break; await new Promise((x) => setTimeout(x, 1000)); }
+  for (let i = 0; i < 30; i++) { if (!(await status({ quick: true })).running) break; await new Promise((x) => setTimeout(x, 1000)); }
   cache = [];
   return { code: r.code, output: r.out.slice(-300) };
 }

@@ -724,20 +724,22 @@ async function viewModels() {
   const drawColibri = async () => {
     let st; try { st = await api('colibri:status'); } catch (e) { st = { error: cleanErr(e) }; }
     clear(colibri);
-    const pill = !st.enabled ? h('span', { class: 'pill' }, 'Off in Settings') : st.running ? h('span', { class: 'pill ok' }, 'Running') : st.installed ? h('span', { class: 'pill warn' }, 'Not running') : h('span', { class: 'pill' }, 'Not installed');
-    const detail = !st.enabled ? 'Turned off. Enable it in Settings → Colibri.'
+    const busy = st.enabled && st.loading;
+    const pill = busy ? h('span', { class: 'pill acc' }, 'Loading…') : !st.enabled ? h('span', { class: 'pill' }, 'Off in Settings') : st.running ? h('span', { class: 'pill ok' }, 'Running') : st.installed ? h('span', { class: 'pill warn' }, 'Not running') : h('span', { class: 'pill' }, 'Not installed');
+    const detail = busy ? `Loading ${st.loading}. A large model takes several minutes; you can use the rest of the app meanwhile.`
+      : !st.enabled ? 'Turned off. Enable it in Settings → Colibri.'
       : st.running ? `${(st.models || []).join(', ') || 'model loaded'} · ${st.health?.ctx ? Math.round(st.health.ctx / 1024) + 'K context · ' : ''}${st.health?.queued ? st.health.queued + ' queued' : st.health?.active ? 'generating' : 'idle'}${st.health?.gpu ? ' · ' + st.health.gpu.name : ''}`
       : st.installed ? `${st.install.model || 'Colibri'} is installed (${st.install.backend || 'cpu'}). Start it to use its models in any chat.`
       : 'Colibri runs very large open models from disk on a normal PC. Install it from github.com/JustVugg/colibri (run START-HERE.bat), then come back here.';
     colibri.append(h('div', { class: 'top' }, h('div', { class: 'em' }, '🐦'),
       h('div', { style: { flex: 1, minWidth: 0 } }, h('div', { class: 'ti' }, 'Colibri ', pill), h('div', { class: 'ds' }, detail)),
       h('div', { class: 'row' },
-        st.enabled && st.installed && !st.running ? h('button', { class: 'btn primary', onclick: async (e) => { e.target.disabled = true; e.target.textContent = 'Starting… (loading the model takes a minute)'; try { await api('colibri:start'); await refreshModels(); toast('Colibri is running.'); } catch (err) { toast(cleanErr(err), 'err'); } viewModels(); } }, icon('play', 13), 'Start') : null,
-        st.running ? h('button', { class: 'btn', onclick: async (e) => { const b = e.currentTarget; if (await confirmBox('Stop Colibri?', 'This unloads its model from memory. Any other app using Colibri stops too. You can start it again here.', 'Stop', false)) { b.disabled = true; b.textContent = 'Stopping…'; try { await api('colibri:stop'); await refreshModels(); } catch (err) { toast(cleanErr(err), 'err'); } viewModels(); } } }, 'Stop') : null,
+        !busy && st.enabled && st.installed && !st.running ? h('button', { class: 'btn primary', onclick: async (e) => { e.target.disabled = true; e.target.textContent = 'Starting… (loading the model takes a minute)'; try { await api('colibri:start'); await refreshModels(); toast('Colibri is running.'); } catch (err) { toast(cleanErr(err), 'err'); } viewModels(); } }, icon('play', 13), 'Start') : null,
+        !busy && st.running ? h('button', { class: 'btn', onclick: async (e) => { const b = e.currentTarget; if (await confirmBox('Stop Colibri?', 'This unloads its model from memory. Any other app using Colibri stops too. You can start it again here.', 'Stop', false)) { b.disabled = true; b.textContent = 'Stopping…'; try { await api('colibri:stop'); await refreshModels(); } catch (err) { toast(cleanErr(err), 'err'); } viewModels(); } } }, 'Stop') : null,
         st.running && st.install?.browser ? h('button', { class: 'btn', onclick: () => openLink(st.install.browser) }, 'Open Colibri') : null,
         !st.installed && st.enabled ? h('button', { class: 'btn', onclick: () => openLink('https://github.com/JustVugg/colibri') }, 'Get Colibri') : null)));
     if (st.enabled && st.installed && (st.disk || []).length > 1) {
-      const current = st.running ? st.loaded : st.chosen;
+      const current = busy ? st.loading : st.running ? st.loaded : st.chosen;
       const pick = h('select', { class: 'coli-model', style: { width: 'auto' } }, st.disk.map((m) => h('option', { value: m.id, selected: m.id === current }, `${m.id} · ${m.sizeGB.toFixed(0)} GB`)));
       const load = h('button', { class: 'btn coli-load', onclick: async () => {
         const id = pick.value;
@@ -747,10 +749,13 @@ async function viewModels() {
         load.textContent = 'Loading… (a large model takes several minutes)';
         try { await api('colibri:use', { id }); await refreshModels(); toast(`Colibri is running ${id}. Choose it in a chat’s model menu.`); } catch (err) { toast(cleanErr(err), 'err'); }
         viewModels();
-      } }, 'Load');
+      } }, busy ? 'Loading…' : 'Load');
+      if (busy) load.disabled = pick.disabled = true;
       colibri.append(h('div', { class: 'row', style: { margin: '10px 0 0 48px' } }, h('span', { class: 'muted', style: { fontSize: '13px' } }, 'Model'), pick, load));
     }
-    if (st.error && st.enabled && st.installed && !st.running) colibri.append(h('div', { class: 'hint', style: { margin: '6px 0 0 48px' } }, 'Not answering at ' + st.url));
+    // look again until the load has finished, as long as this card is still on screen
+    if (busy) setTimeout(() => { if (colibri.isConnected) drawColibri(); }, 4000);
+    if (!busy && st.error && st.enabled && st.installed && !st.running) colibri.append(h('div', { class: 'hint', style: { margin: '6px 0 0 48px' } }, 'Not answering at ' + st.url));
   };
   drawColibri();
 
