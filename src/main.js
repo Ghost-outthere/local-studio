@@ -363,7 +363,10 @@ handle('colibri:use', ({ id }) => backends.use(id));
 // social accounts (YouTube, TikTok): secrets stay in the main process; the page only ever sees names and yes/no flags
 handle('social:status', () => require('./social').status());
 handle('social:save', ({ platform, clientId, clientSecret }) => require('./social').saveKeys(platform, { clientId, clientSecret }));
-handle('social:signin', ({ platform }) => require('./social').signIn(platform));
+handle('social:signin', async ({ platform }) => {
+  try { const r = await require('./social').signIn(platform); log('INFO', `social sign-in ${platform}: connected ${r.added.map((a) => a.name).join(', ')}`); return r; }
+  catch (e) { log('ERROR', `social sign-in ${platform}: ${e.message}`); throw e; }
+});
 handle('social:cancel', () => require('./social').cancelSignIn());
 handle('social:signout', ({ id }) => require('./social').signOut(id));
 handle('social:rename', ({ id, label }) => require('./social').renameAccount(id, label));

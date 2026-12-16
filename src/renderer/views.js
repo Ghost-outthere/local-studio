@@ -573,6 +573,7 @@ const SOCIAL = {
     limits: 'One sign-in adds every Page you tick, plus the Instagram account linked to each. Sign in again to add more. While the app is in development mode it only works for people with a role on it, which is fine for your own accounts. Instagram Reels go live immediately (Instagram has no private option); Facebook videos are saved unpublished unless you ask for public.',
   },
 };
+const SOCIAL_ERR = {}; // the last sign-in problem per platform, kept on screen until the next try
 function socialPanel(card) {
   const box = h('div', { style: { margin: '10px 0 0 48px', display: 'grid', gap: '14px' } }, h('div', { class: 'muted' }, 'Loading…'));
   card.append(box);
@@ -588,10 +589,11 @@ function socialPanel(card) {
       signin.title = P.add;
       signin.onclick = async () => {
         if (!(await saveKeys())) return;
+        delete SOCIAL_ERR[id];
         signin.disabled = true; signin.textContent = 'Finish in your browser…'; msg.style.color = ''; msg.textContent = 'A browser tab opened. Sign in there and allow access.';
         msg.after(h('button', { class: 'btn sm ghost', onclick: () => api('social:cancel') }, 'Cancel'));
         try { const r = await api('social:signin', { platform: id }); toast('Connected: ' + r.added.map((a) => a.name).join(', ')); S.connectors = await api('connectors:list'); }
-        catch (e) { toast(cleanErr(e).slice(0, 300), 'err'); }
+        catch (e) { SOCIAL_ERR[id] = cleanErr(e).slice(0, 500); toast(SOCIAL_ERR[id].slice(0, 300), 'err'); }
         viewConnectors();
       };
       const redirect = P.redirect && st.redirects[P.redirect];
@@ -604,6 +606,7 @@ function socialPanel(card) {
       box.append(h('div', { style: { border: '1px solid var(--border)', borderRadius: '10px', padding: '12px', display: 'grid', gap: '8px' } },
         h('div', { class: 'row' }, h('b', {}, P.name), h('span', { class: 'pill' + (mine.length ? ' ok' : '') }, mine.length ? `${mine.length} connected` : 'Not connected')),
         ...rows,
+        SOCIAL_ERR[id] ? h('div', { class: 'notice', style: { color: 'var(--danger)' } }, 'Sign-in did not finish: ' + SOCIAL_ERR[id]) : null,
         h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' } }, key, sec),
         h('div', { class: 'row', style: { flexWrap: 'wrap' } }, signin, h('button', { class: 'btn sm', onclick: async () => { if (await saveKeys()) { msg.style.color = 'var(--ok)'; msg.textContent = 'Saved (encrypted on this PC).'; } } }, 'Save keys'), msg),
         h('details', {}, h('summary', { style: { cursor: 'pointer' } }, `How to get the ${P.id[0].toLowerCase()} and secret`), steps, h('div', { style: { marginTop: '6px' } }, h('a', { href: '#', onclick: (e) => { e.preventDefault(); openLink(P.link[1]); } }, P.link[0]))),

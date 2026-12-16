@@ -143,13 +143,13 @@ function authorize({ name, port, hosts = ['127.0.0.1'], host, callbackPath, stat
     const handler = (req, res) => {
       const u = new URL(req.url, 'http://127.0.0.1');
       if (u.pathname.replace(/\/$/, '') !== callbackPath.replace(/\/$/, '')) { res.writeHead(404); return res.end(); }
-      const page = (msg) => { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', connection: 'close' }); res.end(`<!doctype html><meta charset="utf-8"><title>Local Studio</title><body style="font:16px system-ui;background:#1b1b1d;color:#eee;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center"><h2>${msg}</h2><p>You can close this tab and go back to Local Studio.</p></div>`); };
+      const page = (msg) => { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', connection: 'close' }); res.end(`<!doctype html><meta charset="utf-8"><title>Local Studio</title><body style="font:16px system-ui;background:#1b1b1d;color:#eee;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center"><h2>${msg}</h2><p>Go back to Local Studio. It finishes the sign-in there and tells you if anything went wrong. You can close this tab.</p></div>`); };
       if (u.searchParams.get('state') !== state) { page('That sign-in did not match. Please try again from Local Studio.'); return finish(reject, new Error('The sign-in answer did not match this request, so it was ignored. Try again.')); }
       const err = u.searchParams.get('error');
       if (err) { page('Sign-in was not completed.'); return finish(reject, new Error(`${name} sign-in was not completed (${u.searchParams.get('error_description') || u.searchParams.get('error_reason') || err}).`)); }
       const c = u.searchParams.get('code');
       if (!c) { page('No sign-in code arrived.'); return finish(reject, new Error('No sign-in code arrived.')); }
-      page(`${name} is connected`);
+      page('Sign-in received');
       finish(resolve, { code: c, redirect });
     };
     const timer = setTimeout(() => finish(reject, new Error('Sign-in timed out after 5 minutes. Try again.')), 5 * 60000);
