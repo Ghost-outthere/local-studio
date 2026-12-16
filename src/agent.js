@@ -113,11 +113,43 @@ function toWire(chat, canSee = true) {
 }
 
 // Drop the oldest messages until the conversation fits the context window. Returns what was removed.
+// Tool descriptions are sent with every request and can be large (a connector like Metricool is about 16,000 tokens).
+// When they would not fit the window, grow it: enough for the tools, the instructions and some conversation.
+const MAX_GROWN_CTX = 32768;
+function roomForTools(numCtx, toolTokens, sysTokens, modelMax) {
+  if (!toolTokens || toolTokens + sysTokens + 2000 <= numCtx * 0.85) return numCtx;
+  const need = Math.ceil((toolTokens + sysTokens + 3000) / 0.85 / 4096) * 4096;
+  return Math.max(numCtx, Math.min(need, MAX_GROWN_CTX, modelMax || MAX_GROWN_CTX));
+}
+
+// When even the largest window we will use cannot hold every tool, send whole connectors: the ones your messages name
+// first, then as many others as fit, smallest first. Returns the definitions to send and the connectors left out.
+function pickTools(reg, budget, userText) {
+  const size = (d) => estTokens(JSON.stringify(d));
+  if (reg.defs.reduce((n, d) => n + size(d), 0) <= budget) return { defs: reg.defs, dropped: [] };
+  const groups = new Map();
+  for (const d of reg.defs) {
+    const name = reg.byName[d.function.name]?.connectorName || 'Other';
+    const g = groups.get(name) || groups.set(name, { name, defs: [], size: 0 }).get(name);
+    g.defs.push(d); g.size += size(d);
+  }
+  const said = String(userText || '').toLowerCase();
+  const named = (g) => { const n = g.name.toLowerCase(); const first = n.split(/[^a-z0-9]+/)[0]; return said.includes(n) || (first.length >= 5 && said.includes(first)); };
+  const order = [...groups.values()].sort((a, b) => named(b) - named(a) || a.size - b.size);
+  let used = 0; const keep = new Set(), dropped = [];
+  for (const g of order) {
+    if (used + g.size <= budget) { used += g.size; g.defs.forEach((d) => keep.add(d)); }
+    else dropped.push(g.name);
+  }
+  return { defs: reg.defs.filter((d) => keep.has(d)), dropped };
+}
+
 function fit(wire, sys, numCtx, reserve = 0) {
   const budget = Math.floor(numCtx * 0.85) - reserve;
   let total = estTokens(sys) + wire.reduce((n, m) => n + estTokens(m.content) + (m.images?.length || 0) * 600 + estTokens(JSON.stringify(m.tool_calls || '')), 0);
   const removed = [];
-  while (total > budget && wire.length > 1) {
+  const asked = [...wire].reverse().find((m) => m.role === 'user' && !String(m.content).startsWith('(Note from Local Studio'));
+  while (total > budget && wire.length > 1 && wire[0] !== asked) { // never drop the question being answered
     const m = wire.shift();
     total -= estTokens(m.content) + (m.images?.length || 0) * 600;
     removed.push(m);
@@ -179,7 +211,20 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
       let numCtx = backends.owns(chat.model) ? (info?.ctx || 8192) : Math.min(chat.numCtx || settings.numCtx || 8192, info?.ctx || 1e9);
       // video frames take room: give the model a bigger window rather than dropping the question that asked for them
       if (!backends.owns(chat.model) && chat.messages.some((m) => m.role === 'tool' && m.images?.length)) numCtx = Math.max(numCtx, Math.min(16384, info?.ctx || 16384));
-      const removed = fit(wire, sys, numCtx, 400);
+      let sendDefs = canTools ? reg.defs : [];
+      if (!backends.owns(chat.model) && sendDefs.length) {
+        const picked = pickTools(reg, Math.floor(Math.min(MAX_GROWN_CTX, info?.ctx || MAX_GROWN_CTX) * 0.65), chat.messages.filter((m) => m.role === 'user').map((m) => m.content).join('\n'));
+        sendDefs = picked.defs;
+        if (step === 0 && picked.dropped.length) emit({ type: 'notice', text: `Too many connector tools for this model, so these were left out of this reply: ${picked.dropped.join(', ')}. To use one, name it in your message, or switch others off under Connectors.` });
+      }
+      const toolTokens = sendDefs.length ? estTokens(JSON.stringify(sendDefs)) : 0;
+      if (!backends.owns(chat.model)) {
+        const asked = numCtx;
+        numCtx = roomForTools(numCtx, toolTokens, estTokens(sys), info?.ctx);
+        if (step === 0 && numCtx > asked) emit({ type: 'notice', text: `The switched-on connectors need more room, so this reply uses a ${numCtx}-token context window instead of ${asked}. It may be slower; switching off connectors you don’t need avoids that.` });
+      }
+      if (step === 0 && toolTokens + estTokens(sys) > numCtx * 0.85) emit({ type: 'notice', text: `This model’s ${numCtx}-token window is too small for the switched-on connectors. Switch some off under Connectors, or pick a model with a larger context.` });
+      const removed = fit(wire, sys, numCtx, 400 + toolTokens);
       if (removed.length) {
         let sum = '';
         try { sum = await summarize(chat, toWire(chat).slice(0, removed.length), signal); } catch (e) { if (signal.aborted) throw e; }
@@ -194,7 +239,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
         options: { temperature: chat.temperature ?? settings.temperature, num_ctx: numCtx },
         keep_alive: settings.keepAlive || '10m',
       };
-      if (canTools && reg.defs.length) body.tools = reg.defs;
+      if (sendDefs.length) body.tools = sendDefs;
       if (useThink !== undefined) body.think = useThink;
 
       partial = { content: '', thinking: '', calls: [], final: null, t0: Date.now(), tFirst: 0 };
@@ -301,4 +346,4 @@ function autoTitle(chat) {
   store.saveChat(chat);
 }
 
-module.exports = { run };
+module.exports = { run, roomForTools, pickTools };
