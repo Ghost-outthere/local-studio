@@ -233,7 +233,7 @@ const BUILTIN = {
     }],
   },
   social: {
-    name: 'Social accounts', icon: '📣', description: 'Lets the model look at your YouTube and TikTok accounts (stats, videos, comments) and upload or post videos. Every upload or post asks you first.',
+    name: 'Social accounts', icon: '📣', description: 'Lets the model look at your YouTube, TikTok, Facebook Page and Instagram accounts (stats, posts, comments), and upload or post videos. You can connect several accounts of each kind. Every upload or post asks you first.',
     get tools() { return require('./social').tools; },
   },
   agents: {

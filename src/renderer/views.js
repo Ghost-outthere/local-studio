@@ -552,19 +552,25 @@ function connectorCard(c) {
   return card;
 }
 
-// ---- Social accounts (YouTube, TikTok) ----
+// ---- Social accounts (YouTube, TikTok, Facebook, Instagram) ----
 const SOCIAL = {
   youtube: {
-    name: 'YouTube', id: ['Client ID', 'Client secret'],
+    name: 'YouTube', kinds: ['youtube'], id: ['Client ID', 'Client secret'], add: 'Add a YouTube channel',
     steps: ['In the Google Cloud console, make a project and switch on “YouTube Data API v3”.', 'Set up the OAuth consent screen (type External) and add your own Google account as a test user.', 'Credentials → Create credentials → OAuth client ID → application type “Desktop app”. Paste its client ID and secret here.'],
     link: ['Open Google Cloud', 'https://console.cloud.google.com/apis/library/youtube.googleapis.com'],
-    limits: 'Uploads from a project that has not passed YouTube’s API audit are forced to private. While the app is in Google’s “Testing” state, Google also signs you out about every 7 days. Reading stats and comments works normally.',
+    limits: 'To add another channel, press the button again and pick it in Google’s account chooser. Uploads from a project that has not passed YouTube’s API audit are forced to private. While the app is in Google’s “Testing” state, Google also signs you out about every 7 days. Reading stats and comments works normally.',
   },
   tiktok: {
-    name: 'TikTok', id: ['Client key', 'Client secret'],
+    name: 'TikTok', kinds: ['tiktok'], id: ['Client key', 'Client secret'], add: 'Add a TikTok account', redirect: 'tiktok',
     steps: ['At developers.tiktok.com make an app and add the products “Login Kit” and “Content Posting API” (scopes user.info.basic, user.info.stats, video.list, video.publish).', 'Register this exact sign-in address (Login Kit → Redirect URI):', 'Copy the app’s client key and secret here. While the app is unapproved, add your TikTok account as a target user in the sandbox.'],
     link: ['Open TikTok for Developers', 'https://developers.tiktok.com/apps/'],
-    limits: 'Until TikTok approves the app, posts can only be private (visible to you only). TikTok reviews each app before it may post publicly.',
+    limits: 'To add another account, press the button again and sign in as the other account. Until TikTok approves the app, posts can only be private (visible to you only). TikTok reviews each app before it may post publicly.',
+  },
+  meta: {
+    name: 'Facebook and Instagram', kinds: ['facebook', 'instagram'], id: ['App ID', 'App secret'], add: 'Add Pages and Instagram accounts', redirect: 'meta',
+    steps: ['At developers.facebook.com make an app (type “Business”) and add the product “Facebook Login”. Add yourself under App roles if you are not the owner.', 'In Facebook Login → Settings, add this to “Valid OAuth Redirect URIs”:', 'Settings → Basic: copy the App ID and App secret here. Press the button, and tick every Page (and linked Instagram account) you want to use. Instagram accounts must be Business or Creator accounts linked to a Facebook Page.'],
+    link: ['Open Meta for Developers', 'https://developers.facebook.com/apps/'],
+    limits: 'One sign-in adds every Page you tick, plus the Instagram account linked to each. Sign in again to add more. While the app is in development mode it only works for people with a role on it, which is fine for your own accounts. Instagram Reels go live immediately (Instagram has no private option); Facebook videos are saved unpublished unless you ask for public.',
   },
 };
 function socialPanel(card) {
@@ -572,32 +578,38 @@ function socialPanel(card) {
   card.append(box);
   const draw = (st) => {
     clear(box);
-    for (const id of ['youtube', 'tiktok']) {
-      const P = SOCIAL[id], x = st[id];
+    for (const id of ['youtube', 'tiktok', 'meta']) {
+      const P = SOCIAL[id], x = st.apps[id], mine = st.accounts.filter((a) => P.kinds.includes(a.platform));
       const key = h('input', { value: x.clientId, placeholder: P.id[0], style: { width: '100%' }, spellcheck: false });
       const sec = h('input', { type: 'password', placeholder: x.hasSecret ? 'saved — type to replace' : P.id[1], style: { width: '100%' }, autocomplete: 'off' });
       const msg = h('span', { class: 'faint', style: { fontSize: '12.5px' } });
       const saveKeys = async () => { try { st = await api('social:save', { platform: id, clientId: key.value, clientSecret: sec.value }); sec.value = ''; return true; } catch (e) { msg.style.color = 'var(--danger)'; msg.textContent = cleanErr(e); return false; } };
-      const signin = h('button', { class: 'btn sm primary' }, icon('plug', 13), x.signedIn ? 'Sign in again' : 'Sign in');
+      const signin = h('button', { class: 'btn sm primary' }, icon('plug', 13), mine.length ? 'Add another' : 'Sign in');
+      signin.title = P.add;
       signin.onclick = async () => {
         if (!(await saveKeys())) return;
         signin.disabled = true; signin.textContent = 'Finish in your browser…'; msg.style.color = ''; msg.textContent = 'A browser tab opened. Sign in there and allow access.';
-        const cancel = h('button', { class: 'btn sm ghost', onclick: () => api('social:cancel') }, 'Cancel');
-        msg.after(cancel);
-        try { const r = await api('social:signin', { platform: id }); toast(`${P.name} connected${r.name ? ' as ' + r.name : ''}.`); S.connectors = await api('connectors:list'); }
+        msg.after(h('button', { class: 'btn sm ghost', onclick: () => api('social:cancel') }, 'Cancel'));
+        try { const r = await api('social:signin', { platform: id }); toast('Connected: ' + r.added.map((a) => a.name).join(', ')); S.connectors = await api('connectors:list'); }
         catch (e) { toast(cleanErr(e).slice(0, 300), 'err'); }
         viewConnectors();
       };
-      const out = x.signedIn ? h('button', { class: 'btn sm ghost', onclick: async () => { if (await confirmBox(`Sign out of ${P.name}?`, 'The saved sign-in is deleted from this PC and revoked with ' + P.name + '.', 'Sign out')) { await api('social:signout', { platform: id }); viewConnectors(); } } }, 'Sign out') : null;
-      const steps = h('ol', { style: { margin: '6px 0 0 18px', padding: 0, display: 'grid', gap: '4px' } }, P.steps.map((t, i) => h('li', {}, t, id === 'tiktok' && i === 1 ? h('div', { class: 'row', style: { marginTop: '4px' } }, h('code', { style: { userSelect: 'all' } }, st.redirects.tiktok), h('button', { class: 'btn sm', onclick: () => { navigator.clipboard.writeText(st.redirects.tiktok); toast('Copied'); } }, 'Copy')) : null)));
+      const redirect = P.redirect && st.redirects[P.redirect];
+      const steps = h('ol', { style: { margin: '6px 0 0 18px', padding: 0, display: 'grid', gap: '4px' } }, P.steps.map((t, i) => h('li', {}, t, redirect && i === 1 ? h('div', { class: 'row', style: { marginTop: '4px' } }, h('code', { style: { userSelect: 'all' } }, redirect), h('button', { class: 'btn sm', onclick: () => { navigator.clipboard.writeText(redirect); toast('Copied'); } }, 'Copy')) : null)));
+      const rows = mine.map((a) => {
+        const label = h('input', { value: a.label, style: { flex: 1, minWidth: '120px' }, title: 'The name the models use to pick this account. Click to rename.', onchange: async (e) => { try { await api('social:rename', { id: a.id, label: e.target.value }); } catch (er) { toast(cleanErr(er), 'err'); } } });
+        const out = h('button', { class: 'btn sm ghost', onclick: async () => { if (await confirmBox(`Remove ${a.label}?`, 'The saved sign-in is deleted from this PC' + (a.platform === 'youtube' || a.platform === 'tiktok' ? ' and revoked with ' + P.name : '') + (a.platform === 'facebook' ? '. Its linked Instagram account is removed too' : '') + '.', 'Remove')) { await api('social:signout', { id: a.id }); viewConnectors(); } } }, 'Remove');
+        return h('div', { class: 'row' }, h('span', { class: 'pill ok' }, { youtube: 'YouTube', tiktok: 'TikTok', facebook: 'Facebook Page', instagram: 'Instagram' }[a.platform]), label, out);
+      });
       box.append(h('div', { style: { border: '1px solid var(--border)', borderRadius: '10px', padding: '12px', display: 'grid', gap: '8px' } },
-        h('div', { class: 'row' }, h('b', {}, P.name), x.signedIn ? h('span', { class: 'pill ok' }, 'Connected' + (x.name ? ' · ' + x.name : '')) : h('span', { class: 'pill' }, 'Not connected')),
+        h('div', { class: 'row' }, h('b', {}, P.name), h('span', { class: 'pill' + (mine.length ? ' ok' : '') }, mine.length ? `${mine.length} connected` : 'Not connected')),
+        ...rows,
         h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' } }, key, sec),
-        h('div', { class: 'row', style: { flexWrap: 'wrap' } }, signin, out, h('button', { class: 'btn sm', onclick: async () => { if (await saveKeys()) { msg.style.color = 'var(--ok)'; msg.textContent = 'Saved (encrypted on this PC).'; } } }, 'Save keys'), msg),
+        h('div', { class: 'row', style: { flexWrap: 'wrap' } }, signin, h('button', { class: 'btn sm', onclick: async () => { if (await saveKeys()) { msg.style.color = 'var(--ok)'; msg.textContent = 'Saved (encrypted on this PC).'; } } }, 'Save keys'), msg),
         h('details', {}, h('summary', { style: { cursor: 'pointer' } }, `How to get the ${P.id[0].toLowerCase()} and secret`), steps, h('div', { style: { marginTop: '6px' } }, h('a', { href: '#', onclick: (e) => { e.preventDefault(); openLink(P.link[1]); } }, P.link[0]))),
         h('div', { class: 'hint' }, P.limits)));
     }
-    box.append(h('div', { class: 'hint' }, 'You sign in yourself in your own browser; Local Studio never sees your password. The keys and sign-in tokens are stored encrypted by Windows and are not included in backups. Listing videos and stats runs without asking; every upload or post asks you first.'));
+    box.append(h('div', { class: 'hint' }, 'You sign in yourself in your own browser; Local Studio never sees your password. The keys and sign-in tokens are stored encrypted by Windows and are not included in backups. With several accounts connected, the model asks which one you mean. Listing videos, posts and stats runs without asking; every upload or post asks you first.'));
   };
   api('social:status').then(draw).catch((e) => { clear(box); box.append(h('div', { class: 'muted' }, cleanErr(e))); });
 }
