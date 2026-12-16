@@ -583,7 +583,7 @@ function socialPanel(card) {
       const key = h('input', { value: x.clientId, placeholder: P.id[0], style: { width: '100%' }, spellcheck: false });
       const sec = h('input', { type: 'password', placeholder: x.hasSecret ? 'saved — type to replace' : P.id[1], style: { width: '100%' }, autocomplete: 'off' });
       const msg = h('span', { class: 'faint', style: { fontSize: '12.5px' } });
-      const saveKeys = async () => { try { st = await api('social:save', { platform: id, clientId: key.value, clientSecret: sec.value }); sec.value = ''; return true; } catch (e) { msg.style.color = 'var(--danger)'; msg.textContent = cleanErr(e); return false; } };
+      const saveKeys = async () => { try { st = await api('social:save', { platform: id, clientId: key.value, clientSecret: sec.value }); sec.value = ''; if (st.apps[id].hasSecret) sec.placeholder = 'saved — type to replace'; return true; } catch (e) { msg.style.color = 'var(--danger)'; msg.textContent = cleanErr(e); return false; } };
       const signin = h('button', { class: 'btn sm primary' }, icon('plug', 13), mine.length ? 'Add another' : 'Sign in');
       signin.title = P.add;
       signin.onclick = async () => {
