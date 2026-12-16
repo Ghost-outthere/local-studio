@@ -870,8 +870,8 @@ function updateLive() {
   if (L.content) { V.prose.innerHTML = md(L.content); V.prose.classList.add('cursor'); } else V.prose.classList.remove('cursor');
   const secs = Math.floor((Date.now() - L.t0) / 1000);
   const waitingApproval = S.approvals.some((a) => a.chatId === S.chatId);
-  V.typing.style.display = L.content ? 'none' : '';
-  V.tl.textContent = waitingApproval ? 'Waiting for your approval…' : L.callId && !L.content ? 'Running tool…' : L.thinking ? 'Thinking…' : secs >= 3 ? `Waiting for ${m ? m.display : 'the model'}${secs >= 8 ? ' (large models take a while to load)' : ''}… ${secs}s` : 'Thinking…';
+  V.typing.style.display = L.content && !L.status ? 'none' : '';
+  V.tl.textContent = waitingApproval ? 'Waiting for your approval…' : L.status ? L.status :L.callId && !L.content ? 'Running tool…' : L.thinking ? 'Thinking…' : secs >= 3 ? `Waiting for ${m ? m.display : 'the model'}${secs >= 8 ? ' (large models take a while to load)' : ''}… ${secs}s` : 'Thinking…';
   if (C.stick) toBottom();
 }
 setInterval(() => { if (C.live) updateLive(); }, 1000);
@@ -917,6 +917,7 @@ function onChatEvent(e) {
     case 'delta': { const l = L(); if (e.content) l.content += e.content; if (e.thinking) l.thinking += e.thinking; if (viewing) scheduleLive(); return; }
     case 'sources': L().notices.push(`Using ${e.sources.length} passage(s) from your documents: ` + [...new Set(e.sources.map((s) => s.name))].join(', ')); if (viewing) scheduleLive(); return;
     case 'notice': L().notices.push(e.text); if (viewing) scheduleLive(); return;
+    case 'status': if (S.live[id]) { S.live[id].status = e.text; if (viewing) scheduleLive(); } return;
     case 'toolRunning': L().callId = e.callId; if (viewing) renderThread(); return;
     case 'assistant': case 'tool':
       if (viewing && !S.chat.messages.some((m) => m.id === e.message.id)) S.chat.messages.push(e.message);

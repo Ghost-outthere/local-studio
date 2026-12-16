@@ -238,6 +238,38 @@ async function* chat(body, signal) {
   yield { done: true, prompt_eval_count: usage?.prompt_tokens || 0, eval_count: usage?.completion_tokens || 0, eval_duration: tFirst ? (Date.now() - tFirst) * 1e6 : 0, load_duration: 0 };
 }
 
+// ---------------- what it is doing ----------------
+// A large model can read a long chat for many minutes before the first word, and sends nothing meanwhile. Its /health
+// does say what it is working on, so that is asked every couple of seconds and turned into a line for the chat.
+const took = (s) => (s < 60 ? `${Math.floor(s)}s` : s < 3600 ? `${Math.floor(s / 60)}m ${Math.floor(s % 60)}s` : `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`);
+const count = (n) => Math.round(n || 0).toLocaleString('en-US');
+
+function describe(h) {
+  const live = h?.live?.[0];
+  if (!live) return h?.scheduler?.queued ? 'Waiting for Colibri to finish another request…' : '';
+  const waiting = h.scheduler?.queued ? ` · ${h.scheduler.queued} more waiting its turn` : '';
+  if (live.state === 'writing') {
+    const speed = live.tok_s_now || live.tok_s;
+    return `Colibri is writing · ${count(live.tokens)} tokens${speed ? ` at ${speed.toFixed(1)} a second` : ''}${waiting}`;
+  }
+  return `Colibri is reading your chat · ${count(live.prompt_tokens)} tokens · ${took(live.elapsed_s || 0)} so far${waiting}`;
+}
+
+// Calls report(line) until the returned function is called. '' means there is nothing to add.
+function watch(report, { every = 2000, quiet = 30000, timeout = 5000 } = {}) {
+  let timer = null, done = false, last = Date.now();
+  const tick = async () => {
+    let line = null;
+    try { line = describe(await getJson('/health', timeout)); last = Date.now(); }
+    catch { if (Date.now() - last >= quiet) line = `Colibri hasn’t answered for ${took((Date.now() - last) / 1000)}. It may have stopped. Press stop to give up.`; }
+    if (done) return;
+    if (line !== null) report(line);
+    timer = setTimeout(tick, every);
+  };
+  timer = setTimeout(tick, every);
+  return () => { done = true; clearTimeout(timer); };
+}
+
 // ---------------- install / lifecycle ----------------
 // ---------------- models on this PC ----------------
 // Colibri loads one model at a time. Every folder next to the one `coli setup` chose is another it can load.
@@ -396,4 +428,4 @@ async function halt() {
   return { code: r.code, output: r.out.slice(-300) };
 }
 
-module.exports = { ensureRunning, PREFIX, owns, bare, listModels, info, markNoTools, markNoThinking, chat, status, start, stop, use, modelsOnDisk, installInfo, toOpenAI };
+module.exports = { ensureRunning, PREFIX, owns, bare, listModels, info, markNoTools, markNoThinking, chat, status, start, stop, use, modelsOnDisk, installInfo, toOpenAI, watch, describe };

@@ -243,6 +243,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
       if (useThink !== undefined) body.think = useThink;
 
       partial = { content: '', thinking: '', calls: [], final: null, t0: Date.now(), tFirst: 0 };
+      const unwatch = backends.owns(chat.model) ? backends.watch((text) => emit({ type: 'status', text })) : null;
       try {
         for await (const part of ollama.chat(body, signal)) {
           const m = part.message || {};
@@ -265,6 +266,8 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
           useThink = undefined; ollama.markNoThinking(chat.model); step--; continue;
         }
         throw err;
+      } finally {
+        unwatch?.();
       }
 
       const f = partial.final || {};
