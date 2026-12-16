@@ -531,6 +531,7 @@ function connectorCard(c) {
     }
     if (c.id === 'shell') card.append(h('div', { class: 'notice', style: { margin: '10px 0 0 48px' } }, 'Shell lets a model run commands on this PC. Every command asks first — read each one before allowing it.'));
     if (c.id === 'video') card.append(h('div', { class: 'hint', style: { margin: '8px 0 0 48px' } }, 'Paste a link and ask about it. A model that can see and use tools, such as gemma4, works best. Uses yt-dlp and ffmpeg on this PC; videos up to 30 minutes. Private or login-only videos won’t load.'));
+    if (c.id === 'social') socialPanel(card);
     if (c.id === 'agents') card.append(h('div', { class: 'hint', style: { margin: '8px 0 0 48px' } }, 'Try: “Ask the qwen model to review this code, then summarise its answer” or “Set up a daily 8:30 schedule that summarises AI news.” Helpers have no tools, and creating a schedule or skill asks first. Small models can be unreliable at delegating, so a larger tool-capable model works best.'));
     if (c.id === 'web') {
       const msg = h('span', { class: 'faint', style: { fontSize: '12.5px' } });
@@ -549,6 +550,56 @@ function connectorCard(c) {
     if (c.id === 'web') card.append(h('div', { class: 'hint', style: { margin: '8px 0 0 48px' } }, 'Fetched pages are untrusted text. A page could try to instruct the model, so keep approvals on when combining Web with Files or Shell.'));
   }
   return card;
+}
+
+// ---- Social accounts (YouTube, TikTok) ----
+const SOCIAL = {
+  youtube: {
+    name: 'YouTube', id: ['Client ID', 'Client secret'],
+    steps: ['In the Google Cloud console, make a project and switch on “YouTube Data API v3”.', 'Set up the OAuth consent screen (type External) and add your own Google account as a test user.', 'Credentials → Create credentials → OAuth client ID → application type “Desktop app”. Paste its client ID and secret here.'],
+    link: ['Open Google Cloud', 'https://console.cloud.google.com/apis/library/youtube.googleapis.com'],
+    limits: 'Uploads from a project that has not passed YouTube’s API audit are forced to private. While the app is in Google’s “Testing” state, Google also signs you out about every 7 days. Reading stats and comments works normally.',
+  },
+  tiktok: {
+    name: 'TikTok', id: ['Client key', 'Client secret'],
+    steps: ['At developers.tiktok.com make an app and add the products “Login Kit” and “Content Posting API” (scopes user.info.basic, user.info.stats, video.list, video.publish).', 'Register this exact sign-in address (Login Kit → Redirect URI):', 'Copy the app’s client key and secret here. While the app is unapproved, add your TikTok account as a target user in the sandbox.'],
+    link: ['Open TikTok for Developers', 'https://developers.tiktok.com/apps/'],
+    limits: 'Until TikTok approves the app, posts can only be private (visible to you only). TikTok reviews each app before it may post publicly.',
+  },
+};
+function socialPanel(card) {
+  const box = h('div', { style: { margin: '10px 0 0 48px', display: 'grid', gap: '14px' } }, h('div', { class: 'muted' }, 'Loading…'));
+  card.append(box);
+  const draw = (st) => {
+    clear(box);
+    for (const id of ['youtube', 'tiktok']) {
+      const P = SOCIAL[id], x = st[id];
+      const key = h('input', { value: x.clientId, placeholder: P.id[0], style: { width: '100%' }, spellcheck: false });
+      const sec = h('input', { type: 'password', placeholder: x.hasSecret ? 'saved — type to replace' : P.id[1], style: { width: '100%' }, autocomplete: 'off' });
+      const msg = h('span', { class: 'faint', style: { fontSize: '12.5px' } });
+      const saveKeys = async () => { try { st = await api('social:save', { platform: id, clientId: key.value, clientSecret: sec.value }); sec.value = ''; return true; } catch (e) { msg.style.color = 'var(--danger)'; msg.textContent = cleanErr(e); return false; } };
+      const signin = h('button', { class: 'btn sm primary' }, icon('plug', 13), x.signedIn ? 'Sign in again' : 'Sign in');
+      signin.onclick = async () => {
+        if (!(await saveKeys())) return;
+        signin.disabled = true; signin.textContent = 'Finish in your browser…'; msg.style.color = ''; msg.textContent = 'A browser tab opened. Sign in there and allow access.';
+        const cancel = h('button', { class: 'btn sm ghost', onclick: () => api('social:cancel') }, 'Cancel');
+        msg.after(cancel);
+        try { const r = await api('social:signin', { platform: id }); toast(`${P.name} connected${r.name ? ' as ' + r.name : ''}.`); S.connectors = await api('connectors:list'); }
+        catch (e) { toast(cleanErr(e).slice(0, 300), 'err'); }
+        viewConnectors();
+      };
+      const out = x.signedIn ? h('button', { class: 'btn sm ghost', onclick: async () => { if (await confirmBox(`Sign out of ${P.name}?`, 'The saved sign-in is deleted from this PC and revoked with ' + P.name + '.', 'Sign out')) { await api('social:signout', { platform: id }); viewConnectors(); } } }, 'Sign out') : null;
+      const steps = h('ol', { style: { margin: '6px 0 0 18px', padding: 0, display: 'grid', gap: '4px' } }, P.steps.map((t, i) => h('li', {}, t, id === 'tiktok' && i === 1 ? h('div', { class: 'row', style: { marginTop: '4px' } }, h('code', { style: { userSelect: 'all' } }, st.redirects.tiktok), h('button', { class: 'btn sm', onclick: () => { navigator.clipboard.writeText(st.redirects.tiktok); toast('Copied'); } }, 'Copy')) : null)));
+      box.append(h('div', { style: { border: '1px solid var(--border)', borderRadius: '10px', padding: '12px', display: 'grid', gap: '8px' } },
+        h('div', { class: 'row' }, h('b', {}, P.name), x.signedIn ? h('span', { class: 'pill ok' }, 'Connected' + (x.name ? ' · ' + x.name : '')) : h('span', { class: 'pill' }, 'Not connected')),
+        h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' } }, key, sec),
+        h('div', { class: 'row', style: { flexWrap: 'wrap' } }, signin, out, h('button', { class: 'btn sm', onclick: async () => { if (await saveKeys()) { msg.style.color = 'var(--ok)'; msg.textContent = 'Saved (encrypted on this PC).'; } } }, 'Save keys'), msg),
+        h('details', {}, h('summary', { style: { cursor: 'pointer' } }, `How to get the ${P.id[0].toLowerCase()} and secret`), steps, h('div', { style: { marginTop: '6px' } }, h('a', { href: '#', onclick: (e) => { e.preventDefault(); openLink(P.link[1]); } }, P.link[0]))),
+        h('div', { class: 'hint' }, P.limits)));
+    }
+    box.append(h('div', { class: 'hint' }, 'You sign in yourself in your own browser; Local Studio never sees your password. The keys and sign-in tokens are stored encrypted by Windows and are not included in backups. Listing videos and stats runs without asking; every upload or post asks you first.'));
+  };
+  api('social:status').then(draw).catch((e) => { clear(box); box.append(h('div', { class: 'muted' }, cleanErr(e))); });
 }
 
 function connectorForm(c, preset) {

@@ -360,6 +360,12 @@ handle('colibri:status', () => backends.status());
 handle('colibri:start', () => backends.start());
 handle('colibri:stop', () => backends.stop());
 handle('colibri:use', ({ id }) => backends.use(id));
+// social accounts (YouTube, TikTok): secrets stay in the main process; the page only ever sees names and yes/no flags
+handle('social:status', () => require('./social').status());
+handle('social:save', ({ platform, clientId, clientSecret }) => require('./social').saveKeys(platform, { clientId, clientSecret }));
+handle('social:signin', ({ platform }) => require('./social').signIn(platform));
+handle('social:cancel', () => require('./social').cancelSignIn());
+handle('social:signout', ({ platform }) => require('./social').signOut(platform));
 handle('update:state', () => updater.getState());
 handle('update:check', () => updater.check());
 handle('update:install', () => updater.install(() => { quitting = true; }));

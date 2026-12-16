@@ -232,6 +232,10 @@ const BUILTIN = {
       },
     }],
   },
+  social: {
+    name: 'Social accounts', icon: '📣', description: 'Lets the model look at your YouTube and TikTok accounts (stats, videos, comments) and upload or post videos. Every upload or post asks you first.',
+    get tools() { return require('./social').tools; },
+  },
   agents: {
     name: 'Agents', icon: '🤖', description: 'Lets the model hand a task to another local model, and set up schedules or skills for you. Creating anything asks first.',
     tools: [

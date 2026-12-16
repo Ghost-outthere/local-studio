@@ -38,6 +38,7 @@ const DEFAULTS = {
     image: { enabled: false, approval: 'smart' },
     agents: { enabled: false, approval: 'smart' },
     video: { enabled: true, approval: 'smart' },
+    social: { enabled: false, approval: 'smart' },
   },
 };
 

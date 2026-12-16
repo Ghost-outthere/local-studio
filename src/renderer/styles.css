@@ -200,6 +200,7 @@ table.t tr:hover td { background: var(--panel); }
 .prose h1 { font-size: 1.4em; } .prose h2 { font-size: 1.22em; } .prose h3 { font-size: 1.08em; }
 .prose ul, .prose ol { padding-left: 1.5em; margin: .5em 0; } .prose li { margin: .15em 0; }
 .prose blockquote { margin: .7em 0; padding: 2px 14px; border-left: 3px solid var(--accent); color: var(--muted); }
+.page a { color: var(--accent); text-decoration: none; } .page a:hover { text-decoration: underline; }
 .prose a { color: var(--accent); text-decoration: none; } .prose a:hover { text-decoration: underline; }
 .prose code { font: 12.5px "Cascadia Code", Consolas, monospace; background: var(--panel2); padding: 1px 6px; border-radius: 5px; }
 .prose hr { border: 0; border-top: 1px solid var(--border); margin: 1.2em 0; }
