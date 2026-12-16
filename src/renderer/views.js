@@ -429,6 +429,7 @@ async function pasteConnector(text) {
 function addFromDirectory(item) {
   const run = async (values) => {
     const r = await api('connectors:addFromCatalog', { id: item.id, values });
+    if (r.needsSignIn) return signInConnector(r.id, item.name);
     if (r.ok) toast(`${item.name} connected — ${r.tools.length} tool${r.tools.length === 1 ? '' : 's'} ready`); else toast(`${item.name}: ${r.error}`, 'err');
     viewConnectors();
   };
@@ -503,6 +504,17 @@ function statusPill(c) {
   return h('span', { class: 'pill' }, 'Connecting…');
 }
 
+// Sign in to a remote service in your browser. The reason for a failure stays on the connector until the next try.
+const CONNECTOR_ERR = {}, CONNECTOR_WAIT = new Set();
+async function signInConnector(id, name) {
+  delete CONNECTOR_ERR[id]; CONNECTOR_WAIT.add(id);
+  toast(`A browser tab opens. Sign in to ${name} there and allow access.`);
+  setTimeout(() => CONNECTOR_WAIT.has(id) && viewConnectors(), 100);
+  try { const r = await api('connectors:signin', { id }); toast(`${name} connected — ${r.tools.length} tools ready`); }
+  catch (e) { CONNECTOR_ERR[id] = cleanErr(e).slice(0, 400); toast(CONNECTOR_ERR[id], 'err'); }
+  CONNECTOR_WAIT.delete(id);
+  viewConnectors();
+}
 function connectorCard(c) {
   const save = async (patch) => { await api('connectors:save', { connector: { ...c, ...patch } }); S.connectors = await api('connectors:list'); };
   const approval = h('select', { style: { width: 'auto', padding: '3px 8px', fontSize: '12.5px' }, onchange: (e) => save({ approval: e.target.value }) },
@@ -520,6 +532,14 @@ function connectorCard(c) {
     c.kind === 'custom' ? h('button', { class: 'btn sm ghost', onclick: () => connectorForm(c) }, icon('edit', 13), 'Edit') : null,
     c.kind === 'custom' ? h('button', { class: 'btn sm ghost', onclick: async () => { if (await confirmBox('Remove this connector?', c.name)) { await api('connectors:delete', { id: c.id }); viewConnectors(); } } }, icon('trash', 13), 'Remove') : null);
   const card = h('div', { class: 'card' }, top, meta);
+  if (c.signIn || CONNECTOR_WAIT.has(c.id)) {
+    const waiting = CONNECTOR_WAIT.has(c.id);
+    meta.append(waiting ? h('button', { class: 'btn sm ghost', onclick: () => api('connectors:cancelsignin') }, 'Cancel sign-in')
+      : c.signedIn ? h('button', { class: 'btn sm ghost', onclick: async () => { if (await confirmBox(`Sign out of ${c.name}?`, 'The saved sign-in is deleted from this PC.', 'Sign out')) { await api('connectors:signout', { id: c.id }); viewConnectors(); } } }, 'Sign out')
+      : h('button', { class: 'btn sm primary', onclick: () => signInConnector(c.id, c.name) }, icon('plug', 13), 'Sign in'));
+    if (waiting) card.append(h('div', { class: 'hint', style: { margin: '8px 0 0 48px' } }, 'Waiting for you to finish signing in in your browser…'));
+  }
+  if (CONNECTOR_ERR[c.id]) card.append(h('div', { class: 'notice', style: { margin: '10px 0 0 48px', color: 'var(--danger)' } }, 'Sign-in did not finish: ' + CONNECTOR_ERR[c.id]));
   if (c.kind === 'builtin') {
     card.append(h('div', { class: 'meta', style: { marginLeft: '48px' } }, c.tools.map((t) => h('span', { class: 'pill', title: t.description }, icon(t.risk === 'read' ? 'eye' : 'bolt', 11), t.name))));
     if (c.id === 'files') {

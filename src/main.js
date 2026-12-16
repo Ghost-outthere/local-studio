@@ -666,7 +666,21 @@ handle('tool:answer', ({ id, decision }) => {
 });
 
 // connectors
-handle('connectors:list', () => tools.allConnectors());
+// remote services you sign in to in the browser get a Sign in / Sign out button
+handle('connectors:list', () => {
+  const oauth = require('./mcp-oauth');
+  return tools.allConnectors().map((c) => (c.type !== 'http' ? c : { ...c, signedIn: oauth.has(c.url), signIn: !!catalog.get(c.catalogId)?.oauth || oauth.has(c.url) || /sign in/i.test(c.status?.error || '') }));
+});
+handle('connectors:signin', async ({ id }) => {
+  const c = tools.allConnectors().find((x) => x.id === id);
+  if (!c || c.type !== 'http') throw new Error('Unknown connector');
+  try { await require('./mcp-oauth').signIn(c.url); }
+  catch (e) { log('ERROR', `connector sign-in ${c.name}: ${e.message}`); throw e; }
+  log('INFO', `connector sign-in ${c.name}: signed in`);
+  return testConnector(id);
+});
+handle('connectors:cancelsignin', () => require('./mcp-oauth').cancel());
+handle('connectors:signout', ({ id }) => { const c = tools.allConnectors().find((x) => x.id === id); if (c?.url) require('./mcp-oauth').signOut(c.url); mcp.drop(id); return true; });
 handle('connectors:save', ({ connector }) => {
   const c = connector;
   const s = store.getSettings();
@@ -681,7 +695,7 @@ handle('connectors:save', ({ connector }) => {
   }
   return true;
 });
-handle('connectors:delete', ({ id }) => { store.saveConnectors(store.connectors().filter((c) => c.id !== id)); mcp.drop(id); });
+handle('connectors:delete', ({ id }) => { const gone = store.connectors().find((c) => c.id === id); if (gone?.url && !store.connectors().some((c) => c.id !== id && c.url === gone.url)) require('./mcp-oauth').signOut(gone.url); store.saveConnectors(store.connectors().filter((c) => c.id !== id)); mcp.drop(id); });
 // ---- easier connector setup: directory, paste-to-add, prerequisite checks, readable errors ----
 const NEEDS = {
   node: { label: 'Node.js', cmds: ['npx', 'node', 'npm'], url: 'https://nodejs.org/en/download', winget: 'OpenJS.NodeJS.LTS' },
@@ -740,6 +754,7 @@ handle('connectors:addFromCatalog', async ({ id, values }) => {
   for (const f of item.fields) if (!String(values?.[f.key] || '').trim()) throw new Error(`${f.label} is required.`);
   const cfg = item.build(Object.fromEntries(Object.entries(values || {}).map(([k, v]) => [k, String(v).trim()])));
   const rec = saveCustom({ ...cfg, name: item.name, catalogId: id, icon: item.icon, description: item.description });
+  if (item.oauth && !require('./mcp-oauth').has(rec.url)) return { id: rec.id, ok: false, needsSignIn: true };
   try { const r = await testConnector(rec.id); return { id: rec.id, ok: true, tools: r.tools }; } catch (e) { return { id: rec.id, ok: false, error: e.message }; }
 });
 handle('connectors:parse', ({ text }) => {

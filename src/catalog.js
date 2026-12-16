@@ -2,6 +2,11 @@
 // field.kind: 'folder' (folder picker) | 'secret' | 'text'. build(values) -> connector config.
 const DIR = [
   {
+    id: 'metricool', name: 'Metricool', icon: '📊', category: 'Social', needs: null, oauth: true,
+    description: 'Your Facebook, Instagram and other networks through your Metricool account: stats, and scheduling posts. You sign in on Metricool’s page. What you ask about goes to Metricool.',
+    fields: [], build: () => ({ type: 'http', url: 'https://ai.metricool.com/mcp' }),
+  },
+  {
     id: 'memory', name: 'Memory', icon: '🧠', category: 'Productivity', needs: 'node',
     description: 'Lets the model remember people, projects and facts across chats (a small knowledge graph stored on this PC).',
     fields: [], build: () => ({ type: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-memory'] }),

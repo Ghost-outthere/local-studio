@@ -85,9 +85,13 @@ class McpClient {
   async _httpSend(obj, expectId) {
     const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...(this.cfg.headers || {}) };
     if (this.sessionId) headers['mcp-session-id'] = this.sessionId;
-    const r = await fetch(this.cfg.url, { method: 'POST', headers, body: JSON.stringify(obj) });
+    // a service you signed in to under Connectors gets its token; a header typed by hand wins
+    if (!Object.keys(headers).some((k) => k.toLowerCase() === 'authorization')) { const t = await require('./mcp-oauth').getToken(this.cfg.url); if (t) headers.authorization = 'Bearer ' + t; }
+    // Electron's fetch trusts the certificates Windows does (antivirus and company proxies that scan HTTPS)
+    const r = await (require('electron').net?.fetch || fetch)(this.cfg.url, { method: 'POST', headers, body: JSON.stringify(obj) });
     const sid = r.headers.get('mcp-session-id');
     if (sid) this.sessionId = sid;
+    if (r.status === 401 && /bearer|oauth|resource_metadata/i.test(r.headers.get('www-authenticate') || '')) throw new Error('This service needs you to sign in. Press “Sign in” on it under Connectors.');
     if (!r.ok && r.status !== 202) throw new Error(`HTTP ${r.status}: ${(await r.text()).slice(0, 300)}`);
     if (expectId === undefined) { try { await r.text(); } catch {} return null; }
     const ct = r.headers.get('content-type') || '';
