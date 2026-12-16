@@ -430,7 +430,9 @@ handle('chats:branch', ({ id, msgId }) => {
   const i = src.messages.findIndex((m) => m.id === msgId);
   if (i < 0) throw new Error('Message not found');
   const msgs = JSON.parse(JSON.stringify(src.messages.slice(0, i + 1)));
-  const c = store.createChat({ model: src.model, system: src.system, library: src.library, toolsOff: src.toolsOff, think: src.think, title: 'Branch: ' + src.title.slice(0, 44), messages: msgs });
+  // the branch keeps everything that shapes a reply: model, instructions, documents, tools, project and model settings
+  const kept = Object.fromEntries(['model', 'system', 'library', 'toolsOff', 'think', 'project', 'temperature', 'numCtx'].filter((k) => src[k] !== undefined).map((k) => [k, JSON.parse(JSON.stringify(src[k]))]));
+  const c = store.createChat({ ...kept, title: 'Branch: ' + src.title.slice(0, 44), messages: msgs });
   send('chats:changed');
   return c;
 });
