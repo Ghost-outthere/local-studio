@@ -33,6 +33,10 @@ async function refreshChats() {
   try { S.chats = await api('chats:list'); } finally { chatsBusy = false; }
   renderSidebar();
 }
+async function refreshQueueCount() {
+  try { S.queued = (await api('queue:list')).filter((p) => p.targets.some((t) => t.status !== 'posted')).length; } catch { S.queued = 0; }
+  renderNav();
+}
 async function refreshScheduleCount() {
   try { S.activeSchedules = (await api('schedules:list')).filter((s) => s.enabled).length; } catch { S.activeSchedules = 0; }
   renderNav();
@@ -86,6 +90,7 @@ const NAV = [
   ['compare', 'branch', 'Compare', () => ''],
   ['notes', 'bulb', 'Memory', () => ''],
   ['schedules', 'clock', 'Schedules', () => S.activeSchedules || ''],
+  ['queue', 'send', 'Post queue', () => S.queued || ''],
   ['library', 'book', 'Library', () => S.library.length || ''],
   ['connectors', 'plug', 'Connectors', () => S.connectors.filter((c) => c.enabled).length || ''],
   ['skills', 'sparkles', 'Skills', () => S.skills.filter?.((s) => s.enabled).length || ''],
@@ -103,7 +108,7 @@ function renderNav() {
   }
 }
 
-const VIEWS = { usage: () => viewUsage(), compare: () => viewCompare(), notes: () => viewNotes(), schedules: () => viewSchedules(), library: () => viewLibrary(), connectors: () => viewConnectors(), skills: () => viewSkills(), plugins: () => viewPlugins(), models: () => viewModels(), settings: () => viewSettings() };
+const VIEWS = { queue: () => viewQueue(), usage: () => viewUsage(), compare: () => viewCompare(), notes: () => viewNotes(), schedules: () => viewSchedules(), library: () => viewLibrary(), connectors: () => viewConnectors(), skills: () => viewSkills(), plugins: () => viewPlugins(), models: () => viewModels(), settings: () => viewSettings() };
 async function openFromSearch(id, q) {
   await openChat(id);
   setTimeout(() => { try { window.getSelection().removeAllRanges(); window.find(q, false, false, true); } catch {} }, 250);
@@ -149,7 +154,9 @@ async function go(view) {
   api('update:state').then(onUpdateState).catch(() => {});
   window.ls.on('chats:changed', () => refreshChats());
   window.ls.on('schedules:changed', () => { refreshScheduleCount(); if (S.view === 'schedules') viewSchedules(); });
-  window.ls.on('navigate', (n) => n.chat && refreshChats().then(() => openChat(n.chat)));
+  window.ls.on('navigate', (n) => (n.view ? go(n.view) : n.chat && refreshChats().then(() => openChat(n.chat))));
+  window.ls.on('queue:changed', () => { refreshQueueCount(); if (S.view === 'queue') viewQueue(); });
+  refreshQueueCount();
 
   const first = S.chats.find((c) => !c.scheduleId) || S.chats[0];
   if (first) await openChat(first.id); else await newChat();

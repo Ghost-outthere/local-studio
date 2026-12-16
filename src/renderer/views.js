@@ -996,7 +996,7 @@ async function viewSettings() {
         draw();
         return wrap;
       })()),
-      row('Keep running in the tray', 'Closing the window keeps schedules running while any are active.', toggle(s.trayMode, (v) => set({ trayMode: v }))),
+      row('Keep running in the tray', 'Closing the window keeps schedules running, and queued posts going out, while there are any.', toggle(s.trayMode, (v) => set({ trayMode: v }))),
       row('Start with Windows', 'Starts hidden in the tray so schedules run after a reboot.', toggle(s.launchAtLogin, (v) => set({ launchAtLogin: v })))),
     h('div', { class: 'sect' }, h('h3', {}, 'Quick ask'),
       row('Quick-ask hotkey', 'Press it anywhere in Windows to open a small box, ask a question and get an answer with your default model. The chat is saved here.', toggle(s.quickEnabled !== false, async (v) => { await set({ quickEnabled: v }); const r = await api('quick:rebind'); if (v && !r.ok) toast('That hotkey is taken by another program. Pick a different one.', 'err'); })),

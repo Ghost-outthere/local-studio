@@ -544,4 +544,4 @@ const tools = [
     run: on('instagram', (a, args, ctx) => instagramReel(a, args, ctx)) },
 ];
 
-module.exports = { status, saveKeys, signIn, cancelSignIn, signOut, renameAccount, tools, TIKTOK_REDIRECT, META_REDIRECT };
+module.exports = { status, saveKeys, signIn, cancelSignIn, signOut, renameAccount, tools, TIKTOK_REDIRECT, META_REDIRECT, videoFile };

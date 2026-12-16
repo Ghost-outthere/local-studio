@@ -1,0 +1,121 @@
+// Post queue: videos you approve now and Local Studio uploads at the time you chose, while it is running.
+// Only the Post queue screen adds to it; no model tool can.
+const fs = require('fs');
+const path = require('path');
+const social = () => require('./social'); // loaded on first use
+
+const LATE_MS = 60 * 60000; // more than this late (PC off or app closed): ask instead of posting at an odd hour
+const TOOL = { youtube: 'youtube_upload', tiktok: 'tiktok_post_video', facebook: 'facebook_post_video', instagram: 'instagram_post_reel' };
+const TIKTOK_PRIVACY = ['SELF_ONLY', 'MUTUAL_FOLLOW_FRIENDS', 'FOLLOWER_OF_CREATOR', 'PUBLIC_TO_EVERYONE'];
+
+let file = '', items = [], timer = null, busy = false, onChange = () => {}, notify = () => {};
+
+function save() {
+  fs.writeFileSync(file + '.tmp', JSON.stringify(items, null, 2));
+  fs.renameSync(file + '.tmp', file);
+  onChange();
+}
+function load(dir) {
+  file = path.join(dir, 'post-queue.json');
+  try { items = JSON.parse(fs.readFileSync(file, 'utf8')); if (!Array.isArray(items)) throw new Error('not a list'); }
+  catch (e) { if (e.code !== 'ENOENT') { try { fs.copyFileSync(file, file + '.bad'); } catch {} } items = []; }
+  // the app closed in the middle of an upload: it may or may not have gone through, so never repeat it by itself
+  let cut = false;
+  for (const it of items) for (const t of it.targets) if (t.status === 'posting') { t.status = 'unknown'; t.result = 'Local Studio closed while this was uploading. Check the account before posting it again.'; cut = true; }
+  if (cut) save();
+}
+
+const list = () => [...items].sort((a, b) => a.when - b.when);
+const pending = () => items.filter((it) => it.targets.some((t) => t.status === 'waiting' || t.status === 'posting')).length;
+
+const text = (v, n) => String(v || '').trim().slice(0, n);
+function fieldsFor(platform, f, label) {
+  if (platform === 'youtube') {
+    const title = text(f.title, 100);
+    if (!title) throw new Error(`${label}: give the YouTube video a title.`);
+    if (typeof f.made_for_kids !== 'boolean') throw new Error(`${label}: say whether the video is made for kids (YouTube requires it).`);
+    return { title, description: text(f.description, 5000), made_for_kids: f.made_for_kids, privacy: ['private', 'unlisted', 'public'].includes(f.privacy) ? f.privacy : 'private' };
+  }
+  if (platform === 'tiktok') return { title: text(f.title, 2200), privacy: TIKTOK_PRIVACY.includes(f.privacy) ? f.privacy : 'SELF_ONLY' };
+  if (platform === 'facebook') return { title: text(f.title, 250), description: text(f.description, 5000), visibility: f.visibility === 'public' ? 'public' : 'draft' };
+  return { caption: text(f.caption, 2200) };
+}
+
+function add({ path: p, when, targets } = {}, now = Date.now()) {
+  const video = social().videoFile(p);
+  const at = Number(when);
+  if (!Number.isFinite(at) || at < now - 5 * 60000) throw new Error('Choose a time that is not in the past.');
+  if (!targets?.length) throw new Error('Choose at least one account.');
+  const accounts = social().status().accounts;
+  const out = targets.map((t) => {
+    const a = accounts.find((x) => x.id === t.accountId);
+    if (!a) throw new Error('One of those accounts is no longer connected.');
+    if (a.platform === 'instagram' && (!/\.(mp4|mov)$/i.test(video.abs) || video.size > 300 * 1024 * 1024)) throw new Error('Instagram Reels must be .mp4 or .mov and at most 300 MB.');
+    if (a.platform === 'facebook' && video.size > 1024 * 1024 * 1024) throw new Error('Facebook videos posted this way can be at most 1 GB.');
+    return { accountId: a.id, platform: a.platform, label: a.label, fields: fieldsFor(a.platform, t.fields || {}, a.label), status: 'waiting', result: '' };
+  });
+  const item = { id: now.toString(36) + Math.random().toString(36).slice(2, 7), path: video.abs, size: video.size, mtime: fs.statSync(video.abs).mtimeMs, when: at, created: now, targets: out };
+  items.push(item);
+  save();
+  return item;
+}
+
+function remove(id) {
+  const it = items.find((x) => x.id === id);
+  if (it?.targets.some((t) => t.status === 'posting')) throw new Error('This one is uploading right now. Remove it when it has finished.');
+  items = items.filter((x) => x.id !== id);
+  save();
+  return true;
+}
+
+// "Post now": everything on this video that has not been posted goes back in the queue, due immediately
+function runNow(id) {
+  const it = items.find((x) => x.id === id);
+  if (!it) throw new Error('That post is no longer in the queue.');
+  for (const t of it.targets) if (t.status !== 'posted' && t.status !== 'posting') { t.status = 'waiting'; t.result = ''; }
+  it.when = Date.now();
+  save();
+  tick();
+  return true;
+}
+
+async function postTarget(it, t) {
+  const st = fs.statSync(it.path, { throwIfNoEntry: false });
+  if (!st) throw new Error('The video file is no longer there: ' + it.path);
+  if (st.size !== it.size || Math.abs(st.mtimeMs - it.mtime) > 1000) throw new Error('The video file changed after you approved it, so it was not posted. Add it to the queue again.');
+  const tool = social().tools.find((x) => x.name === TOOL[t.platform]);
+  return tool.run({ ...t.fields, account: t.accountId, path: it.path }, {});
+}
+
+async function tick(now = Date.now()) {
+  if (busy) return;
+  busy = true;
+  try {
+    let missed = 0;
+    for (const it of items) if (now - it.when > LATE_MS) for (const t of it.targets) if (t.status === 'waiting') { t.status = 'missed'; t.result = 'Local Studio was not running at the set time. Press “Post now” if you still want it.'; missed++; }
+    if (missed) { save(); notify('Post queue', `${missed} post(s) missed their time and were not posted.`); }
+    for (;;) {
+      const it = list().find((x) => x.when <= Date.now() && x.targets.some((t) => t.status === 'waiting'));
+      if (!it) break;
+      const t = it.targets.find((x) => x.status === 'waiting');
+      t.status = 'posting';
+      save(); // written before the upload starts, so a crash cannot lead to a second post
+      try { t.result = String(await postTarget(it, t)); t.status = 'posted'; }
+      catch (e) { t.status = 'failed'; t.result = String(e.message || e).slice(0, 600); }
+      t.at = Date.now();
+      save();
+      notify(t.status === 'posted' ? `Posted to ${t.label}` : `Post to ${t.label} failed`, t.status === 'posted' ? path.basename(it.path) : t.result);
+    }
+  } finally { busy = false; }
+}
+
+function start(dir, opts = {}) {
+  onChange = opts.onChange || onChange;
+  notify = opts.notify || notify;
+  load(dir);
+  timer = setInterval(() => tick().catch(() => {}), 20000);
+  setTimeout(() => tick().catch(() => {}), 3000);
+}
+const stop = () => clearInterval(timer);
+
+module.exports = { start, stop, load, tick, list, pending, add, remove, runNow };

@@ -17,6 +17,7 @@ const icon = require('./icon');
 const rag = require('./rag');
 const voice = require('./voice');
 const updater = require('./updater');
+const postqueue = require('./postqueue');
 const catalog = require('./catalog');
 const backends = require('./backends');
 const notes = require('./notes');
@@ -79,7 +80,7 @@ function createWindow() {
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/i.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:')) { e.preventDefault(); if (/^https?:/i.test(url)) shell.openExternal(url); } });
   win.on('close', (e) => {
-    if (!quitting && store.getSettings().trayMode && scheduler.activeCount() > 0) { e.preventDefault(); win.hide(); }
+    if (!quitting && store.getSettings().trayMode && (scheduler.activeCount() > 0 || postqueue.pending() > 0)) { e.preventDefault(); win.hide(); }
   });
   if (process.argv.includes('--dev')) win.webContents.openDevTools({ mode: 'detach' });
 }
@@ -90,6 +91,7 @@ function createTray() {
   const menu = () => Menu.buildFromTemplate([
     { label: 'Open Local Studio', click: showWin },
     { label: `${scheduler.activeCount()} active schedule(s)`, enabled: false },
+    { label: `${postqueue.pending()} video(s) waiting to post`, enabled: false },
     { type: 'separator' },
     { label: 'Quit', click: () => { quitting = true; app.quit(); } },
   ]);
@@ -849,6 +851,32 @@ handle('schedules:delete', ({ id }) => scheduler.remove(id));
 handle('schedules:toggle', ({ id, enabled }) => scheduler.setEnabled(id, enabled));
 handle('schedules:run', ({ id }) => { scheduler.execute(id, true); return true; });
 
+// ---------- post queue ----------
+handle('queue:list', () => postqueue.list());
+handle('queue:add', ({ post }) => { const it = postqueue.add(post); log('INFO', `post queue: added ${path.basename(it.path)} for ${it.targets.map((t) => t.label).join(', ')}`); return it; });
+handle('queue:remove', ({ id }) => postqueue.remove(id));
+handle('queue:run', ({ id }) => postqueue.runNow(id));
+handle('queue:pickFile', async () => {
+  const r = await dialog.showOpenDialog(win, { title: 'Choose a video to post', properties: ['openFile'], filters: [{ name: 'Video', extensions: ['mp4', 'mov', 'webm', 'mkv', 'm4v'] }] });
+  return r.canceled ? '' : r.filePaths[0];
+});
+// a model writes a title and caption for each chosen account, from your description (it cannot watch the video)
+handle('queue:draft', async ({ model, about, targets }) => {
+  if (!String(about || '').trim()) throw new Error('Say what is in the video first.');
+  if (backends.owns(model)) await backends.ensureRunning(() => {});
+  const info = await ollama.modelInfo(model);
+  const settings = store.getSettings();
+  const ask = `Write a title and a caption for posting one short video to these accounts:\n${targets.map((t, i) => `${i}: ${t.platform} account "${t.label}"`).join('\n')}\n\nWhat is in the video: ${String(about).slice(0, 2000)}\n\nSuit each platform. Title under 90 characters. Caption of one to three sentences with a few hashtags. Do not invent facts that are not in the description. Answer with JSON only, keyed by the account number: {"0":{"title":"...","caption":"..."}}`;
+  const body = { model, messages: [{ role: 'user', content: ask }], options: { temperature: 0.7, num_ctx: backends.owns(model) ? undefined : Math.min(settings.numCtx || 8192, info?.ctx || 1e9) }, keep_alive: settings.keepAlive || '10m' };
+  if (info?.thinking) body.think = false;
+  let out = '';
+  for await (const part of ollama.chat(body, AbortSignal.timeout(6 * 60000))) out += part.message?.content || '';
+  let j = null;
+  try { j = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)); } catch {}
+  if (!j) throw new Error('The model did not answer in the expected form. Try again or pick another model.');
+  return targets.map((t, i) => ({ title: String(j[i]?.title || ''), caption: String(j[i]?.caption || '') }));
+});
+
 // ---------- lifecycle ----------
 app.on('second-instance', showWin);
 app.whenReady().then(() => {
@@ -868,7 +896,11 @@ app.whenReady().then(() => {
   if (process.argv.includes('--hidden')) win.once('ready-to-show', () => win.hide());
   updater.init(send);
   scheduler.start({ runJob: runScheduled, onChange: () => send('schedules:changed') });
+  postqueue.start(app.getPath('userData'), {
+    onChange: () => send('queue:changed'),
+    notify: (title, body) => { log(/failed|missed/.test(title + body) ? 'ERROR' : 'INFO', `post queue: ${title} — ${String(body).slice(0, 200)}`); if (Notification.isSupported()) { const n = new Notification({ title, body: String(body).replace(/\s+/g, ' ').slice(0, 160), icon: appIcon() }); n.on('click', () => { showWin(); send('navigate', { view: 'queue' }); }); n.show(); } },
+  });
   if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs });
 });
-app.on('before-quit', () => { quitting = true; scheduler.stop(); mcp.closeAll(); for (const r of runs.values()) r.ac.abort(); });
-app.on('window-all-closed', () => { if (quitting || scheduler.activeCount() === 0 || !store.getSettings().trayMode) app.quit(); });
+app.on('before-quit', () => { quitting = true; scheduler.stop(); postqueue.stop(); mcp.closeAll(); for (const r of runs.values()) r.ac.abort(); });
+app.on('window-all-closed', () => { if (quitting || (scheduler.activeCount() === 0 && postqueue.pending() === 0) || !store.getSettings().trayMode) app.quit(); });
