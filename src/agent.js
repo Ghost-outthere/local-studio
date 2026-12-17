@@ -144,6 +144,15 @@ function pickTools(reg, budget, userText) {
   return { defs: reg.defs.filter((d) => keep.has(d)), dropped };
 }
 
+// Whether the user's words name a connector: its whole name, the part in brackets, or a long enough first word.
+function namesConnector(name, text) {
+  const n = String(name).toLowerCase();
+  const base = n.replace(/\(.*?\)/g, '').trim(), extra = (n.match(/\((.*?)\)/) || [])[1], first = base.split(/[^a-z0-9]+/)[0];
+  const said = String(text || '').toLowerCase();
+  return [base, extra, first.length >= 5 ? first : ''].filter(Boolean)
+    .some((w) => new RegExp(`(?<![a-z0-9])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9])`).test(said));
+}
+
 function fit(wire, sys, numCtx, reserve = 0) {
   const budget = Math.floor(numCtx * 0.85) - reserve;
   let total = estTokens(sys) + wire.reduce((n, m) => n + estTokens(m.content) + (m.images?.length || 0) * 600 + estTokens(JSON.stringify(m.tool_calls || '')), 0);
@@ -189,8 +198,12 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
   let reg = { defs: [], byName: {}, skills: [] };
   emit({ type: 'start', model: chat.model });
 
+  // Colibri reads every tool description from disk before its first word, many minutes for a full set of connectors, so
+  // its chats only get the ones the user has named. Looking at every message keeps a named one for the follow-ups.
   const buildReg = async () => {
-    reg = await tools.build({ chat, warn: (text) => emit({ type: 'notice', text }) });
+    const said = chat.messages.filter((m) => m.role === 'user').map((m) => m.content).join('\n');
+    const only = backends.owns(chat.model) ? (c) => namesConnector(c.name, said) : undefined;
+    reg = await tools.build({ chat, warn: (text) => emit({ type: 'notice', text }), only });
   };
   let partial = null;
   let sources = [];
@@ -199,6 +212,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
     if (String(chat.model).startsWith('comfy::')) throw new Error('This chat uses a video model, which makes videos instead of text replies. Describe the video you want and send it, or pick a language model from the model menu to chat.');
     if (backends.owns(chat.model)) await backends.ensureRunning((text) => emit({ type: 'notice', text }));
     await buildReg();
+    if (canTools && reg.left.length) emit({ type: 'notice', text: 'Connectors are left out of Colibri chats to keep them quick. To use one, name it in your message (for example “search the web”).' });
     if (chat.library?.length) {
       const lastUser = [...chat.messages].reverse().find((m) => m.role === 'user');
       try { sources = await rag.search(chat.library, lastUser?.content || ''); }
@@ -349,4 +363,4 @@ function autoTitle(chat) {
   store.saveChat(chat);
 }
 
-module.exports = { run, roomForTools, pickTools };
+module.exports = { run, roomForTools, pickTools, namesConnector };

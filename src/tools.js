@@ -364,7 +364,8 @@ function projectContext(chat) {
   return `The user is working in the project folder "${path.basename(root)}" (${root}). Use the file tools (list_dir, read_file, search_text, edit_file, write_file) with paths relative to it; read before you edit, prefer small edit_file changes over rewriting whole files, and explain what you change. Folder overview:\n${lines.join('\n')}${notes}`;
 }
 
-async function build({ chat, warn = () => {} }) {
+// `only` narrows the switched-on connectors further; the ones it turns down are not even started, and are listed in `left`.
+async function build({ chat, warn = () => {}, only }) {
   const off = new Set(chat.toolsOff || []);
   const defs = [];
   const byName = {};
@@ -375,7 +376,9 @@ async function build({ chat, warn = () => {} }) {
     defs.push({ type: 'function', function: { name: n, description: (def.description || '').slice(0, 900), parameters: def.parameters || { type: 'object', properties: {} } } });
   };
 
-  const conns = allConnectors().filter((c) => c.enabled && !off.has(c.id));
+  const on = allConnectors().filter((c) => c.enabled && !off.has(c.id));
+  const conns = only ? on.filter(only) : on;
+  const left = on.filter((c) => !conns.includes(c)).map((c) => c.name);
   await Promise.all(conns.map(async (c) => {
     if (c.kind === 'builtin') return;
     try { c._tools = await mcp.tools(c); } catch (e) { warn(`Connector "${c.name}" failed: ${e.message}`); c._tools = []; }
@@ -418,7 +421,7 @@ async function build({ chat, warn = () => {} }) {
       },
     });
   }
-  return { defs, byName, skills: enabledSkills };
+  return { defs, byName, skills: enabledSkills, left };
 }
 
 module.exports = { testTor, projectContext, build, allConnectors, BUILTIN, clip };
