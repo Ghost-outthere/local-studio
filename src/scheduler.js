@@ -36,6 +36,7 @@ let queue = Promise.resolve();
 const running = new Set();
 let runJob = async () => ({});
 let onChange = () => {};
+let isPaused = () => false;
 
 function normalize(s) {
   const next = s.enabled ? computeNext(s) : null;
@@ -96,6 +97,7 @@ function execute(id, manual = false) {
 }
 
 function tick() {
+  if (isPaused()) return; // held by hand; what came due meanwhile is caught up on resume, as after a closed app
   const now = Date.now();
   for (const s of store.schedules()) {
     if (!s.enabled || running.has(s.id) || !s.nextRun) continue;
@@ -119,6 +121,7 @@ function tick() {
 
 function start(opts) {
   runJob = opts.runJob;
+  isPaused = opts.paused || (() => false);
   onChange = opts.onChange || (() => {});
   // make sure every enabled schedule has a nextRun
   const all = store.schedules();

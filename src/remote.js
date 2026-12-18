@@ -121,7 +121,7 @@ const routes = {
     const waiting = queue.filter((it) => it.targets.some((t) => t.status === 'waiting')), next = Math.min(...waiting.map((it) => Number(it.when) || Infinity));
     const soon = Math.min(...sched.filter((s) => s.enabled && s.nextRun).map((s) => s.nextRun));
     return {
-      version: deps.version, colibri,
+      version: deps.version, colibri, paused: await deps.call('pause:get'),
       gpu: g ? { name: clip(g.name, 40), util: g.util == null ? null : Math.round(g.util), used: round1(g.used), total: round1(g.total), temp: g.temp == null ? null : Math.round(g.temp), power: g.power == null ? null : Math.round(g.power) } : null,
       loaded: ps.map((m) => clip(m.name, 60)).slice(0, 6),
       work: { replies: deps.runningIds().length, approvals: deps.approvals().length, tasks: sched.filter((s) => s.enabled).length, nextTask: Number.isFinite(soon) ? soon : 0, posts: waiting.length, nextPost: Number.isFinite(next) ? next : 0 },
@@ -158,10 +158,11 @@ const routes = {
   unload: async ({ name }) => { await deps.call('models:unload', { name: need(name, 'The model') }); return true; },
   colibri: async () => { const s = await deps.call('colibri:status'); return { enabled: s.enabled, installed: s.installed, running: s.running, loading: s.loading || '', models: s.models || [] }; },
   colibriStart: async () => { deps.call('colibri:start').catch((e) => deps.log('ERROR', 'phone access: Colibri did not start: ' + e.message)); return true; },
-  tasks: async () => ({ schedules: (await deps.call('schedules:list')).map((s) => ({ id: s.id, name: s.name, describe: s.describe, enabled: s.enabled, nextRun: s.nextRun })), digest: (deps.settings().digest || []).slice(0, 15).map((d) => ({ name: d.name, chatId: d.chatId, ts: d.ts, error: d.error, snippet: d.snippet })) }),
+  tasks: async () => ({ paused: (await deps.call('pause:get')).tasks, schedules: (await deps.call('schedules:list')).map((s) => ({ id: s.id, name: s.name, describe: s.describe, enabled: s.enabled, nextRun: s.nextRun })), digest: (deps.settings().digest || []).slice(0, 15).map((d) => ({ name: d.name, chatId: d.chatId, ts: d.ts, error: d.error, snippet: d.snippet })) }),
   runTask: async ({ id }) => { await deps.call('schedules:run', { id: need(id, 'The task') }); return true; },
   toggleTask: async ({ id, enabled }) => { await deps.call('schedules:toggle', { id: need(id, 'The task'), enabled: !!enabled }); return true; },
   queue: async () => ({
+    paused: (await deps.call('pause:get')).queue,
     items: (await deps.call('queue:list')).map((it) => ({ id: it.id, name: path.basename(it.path), when: it.when, targets: it.targets.map((t) => ({ label: t.label, platform: t.platform, status: t.status, result: t.result, title: t.fields?.title || t.fields?.caption || '' })) })),
     accounts: (await deps.call('social:status')).accounts.map((a) => ({ id: a.id, platform: a.platform, label: a.label })),
   }),
@@ -250,6 +251,18 @@ const routes = {
     if (r !== 'sent') throw new Refused(502, r === 'gone' ? 'This phone’s alert address has expired. Switch alerts off and on again.' : 'The alert could not be delivered. Check that the PC has internet.');
     return true;
   },
+  // ---- holding things: nothing is removed, it just does not run until resumed ----
+  setPause: async ({ queue, tasks }) => deps.call('pause:set', { queue: queue === undefined ? undefined : !!queue, tasks: tasks === undefined ? undefined : !!tasks }),
+  stopAll: async () => {
+    const ids = deps.runningIds(), asked = approvals().length;
+    for (const a of approvals()) await deps.call('tool:answer', { id: a.id, decision: 'deny' }).catch(() => {});
+    for (const id of ids) await deps.call('chat:stop', { chatId: id }).catch(() => {});
+    const p = await deps.call('pause:set', { queue: true, tasks: true });
+    const uploading = (await deps.call('queue:list')).filter((it) => it.targets.some((t) => t.status === 'posting')).length;
+    deps.log('INFO', `phone access: stop everything (${ids.length} repl${ids.length === 1 ? 'y' : 'ies'} stopped, ${asked} request(s) denied, ${uploading} upload(s) already running)`);
+    return { replies: ids.length, asked, uploading, ...p };
+  },
+  resumeAll: async () => deps.call('pause:set', { queue: false, tasks: false }),
   queueDraft: async ({ model, about, targets }) => deps.call('queue:draft', { model: need(model, 'The model'), about: String(about || ''), targets: (Array.isArray(targets) ? targets : []).slice(0, 12).map((t) => ({ platform: String(t.platform), label: String(t.label) })) }),
 };
 

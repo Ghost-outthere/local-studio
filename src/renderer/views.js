@@ -150,8 +150,11 @@ async function viewUsage() {
 async function viewSchedules() {
   const list = await api('schedules:list');
   const add = h('button', { class: 'btn primary', onclick: () => scheduleForm() }, icon('plus', 15), 'New schedule');
-  const el = page('Schedules', 'Run a prompt automatically — every few minutes, daily, weekly or once. Each run opens as its own separate chat, so results never mix. Local Studio has to be running (it keeps going in the tray when you close the window).', add);
+  const held = await api('pause:get');
+  const holdBtn = h('button', { class: 'btn' + (held.tasks ? ' primary' : ''), title: held.tasks ? 'Let schedules run again' : 'Hold every schedule without changing any', onclick: async () => { await api('pause:set', { tasks: !held.tasks }); } }, held.tasks ? 'Resume tasks' : 'Pause all tasks');
+  const el = page('Schedules', 'Run a prompt automatically — every few minutes, daily, weekly or once. Each run opens as its own separate chat, so results never mix. Local Studio has to be running (it keeps going in the tray when you close the window).', h('div', { class: 'row' }, holdBtn, add));
   const box = $('.page-in', el);
+  if (held.tasks) box.append(h('div', { class: 'notice', dataset: { held: '1' }, style: { marginBottom: '12px' } }, 'Scheduled tasks are paused. None will start until you resume. Ones that come due meanwhile run when you resume, as after a closed app, unless set not to catch up. “Run now” still works.'));
   const dg = await api('digest:list');
   if (dg.length) {
     const unseen = dg.filter((d) => !d.seen).length;

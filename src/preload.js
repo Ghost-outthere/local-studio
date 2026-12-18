@@ -11,7 +11,7 @@ const INVOKE = new Set([
   'memory:list', 'memory:add', 'memory:update', 'memory:remove', 'prompts:list', 'prompts:save', 'prompts:remove', 'chats:searchText', 'chats:branch', 'chat:star', 'code:save', 'compare:run', 'compare:stop', 'chats:fromCompare', 'stats:usage', 'skills:catalog', 'skills:installStarter', 'backup:export', 'backup:import', 'plugins:catalog', 'plugins:installFromCatalog', 'tor:test', 'comfy:status', 'comfy:start', 'comfy:stop', 'comfy:find', 'comfy:browse', 'image:get', 'image:save', 'image:generate', 'quick:ask', 'quick:open', 'quick:hide', 'quick:rebind', 'digest:list', 'digest:markSeen', 'digest:clear', 'digest:summarize', 'logs:get', 'logs:clear', 'logs:add', 'chats:pickProject', 'chats:editMessage', 'chats:exportDoc', 'code:run', 'files:pick', 'files:read', 'plugins:list', 'plugins:install', 'plugins:remove', 'plugins:toggle',
   'library:list', 'library:create', 'library:rename', 'library:delete', 'library:pick', 'library:addPaths', 'library:removeSource', 'library:reindex', 'library:search', 'library:embedModels',
   'voice:transcribe', 'colibri:status', 'colibri:start', 'colibri:stop', 'colibri:use', 'social:status', 'social:save', 'social:signin', 'social:cancel', 'social:signout', 'social:rename', 'update:state', 'update:check', 'update:install',
-  'queue:list', 'queue:add', 'queue:remove', 'queue:run', 'queue:pickFile', 'queue:draft',
+  'pause:get', 'pause:set', 'queue:list', 'queue:add', 'queue:remove', 'queue:run', 'queue:pickFile', 'queue:draft',
   'schedules:list', 'schedules:save', 'schedules:delete', 'schedules:toggle', 'schedules:run',
   'remote:status', 'remote:set', 'remote:pair', 'remote:revoke', 'remote:serve',
 ]);

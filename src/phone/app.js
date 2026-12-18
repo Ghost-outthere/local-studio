@@ -189,11 +189,13 @@ const COLIBRI = { idle: ['Idle', 'ok'], busy: ['Busy', 'warn'], loading: ['Start
 function drawStatus(card, s) {
   clear(card);
   if (!s) return put(card, h('div', { class: 'muted' }, 'Can’t reach your PC right now.'));
-  const c = s.colibri, g = s.gpu, w = s.work;
+  const c = s.colibri, g = s.gpu, w = s.work, hold = s.paused?.queue || s.paused?.tasks;
   const bits = [c ? `Colibri ${COLIBRI[c.state][0].toLowerCase()}` : null, g ? `GPU ${g.temp ?? '?'}°C` : null, w.replies ? `${w.replies} replying` : null].filter(Boolean);
-  put(card, h('div', { class: 'row' }, h('b', { class: 'grow' }, 'Your PC'), c ? h('span', { class: 'pill ' + COLIBRI[c.state][1] }, COLIBRI[c.state][0]) : null, h('span', { class: 'muted' }, P.statusOpen ? '▴' : '▾')),
+  put(card, h('div', { class: 'row' }, h('b', { class: 'grow' }, 'Your PC'), hold ? h('span', { class: 'pill warn' }, 'Paused') : null, c ? h('span', { class: 'pill ' + COLIBRI[c.state][1] }, COLIBRI[c.state][0]) : null, h('span', { class: 'muted' }, P.statusOpen ? '▴' : '▾')),
     h('div', { class: 'muted' }, bits.join(' · ') || 'Local Studio is running.'));
   if (c?.line) put(card, h('div', {}, c.line));
+  if (hold) put(card, h('div', {}, [s.paused.queue ? 'Posting is held.' : '', s.paused.tasks ? 'Scheduled tasks are held.' : ''].filter(Boolean).join(' ')),
+    h('button', { class: 'btn sm primary', dataset: { resume: '1' }, onclick: (e) => { e.stopPropagation(); attempt(async () => { await call('resumeAll'); toast('Posting and tasks are running again.'); card._s = await call('status'); drawStatus(card, card._s); }); } }, 'Resume everything'));
   if (!P.statusOpen) return;
   const line = (k, v) => v ? h('div', { class: 'row' }, h('span', { class: 'muted grow' }, k), h('span', {}, v)) : null;
   put(card,
@@ -205,7 +207,13 @@ function drawStatus(card, s) {
     line('Replies running', String(w.replies)), line('Waiting for you', w.approvals ? `${w.approvals} to approve` : null),
     line('Scheduled tasks', w.tasks ? `${w.tasks} on${w.nextTask ? ' · next ' + whenIn(w.nextTask) : ''}` : 'None on'),
     line('Posts waiting', w.posts ? `${w.posts}${w.nextPost ? ' · next ' + whenIn(w.nextPost) : ''}` : 'None'),
-    line('Local Studio', 'Version ' + s.version));
+    line('Local Studio', 'Version ' + s.version),
+    h('button', { class: 'btn danger', dataset: { stopall: '1' }, style: { marginTop: '10px' }, onclick: (e) => { e.stopPropagation(); attempt(async () => {
+      if (!(await confirmBox('Stop everything?', 'This stops any reply being written, holds every waiting post and pauses scheduled tasks, until you press Resume. Nothing is deleted. An upload that has already started will finish.', 'Stop everything', true))) return;
+      const r = await call('stopAll');
+      toast(`Stopped ${r.replies} repl${r.replies === 1 ? 'y' : 'ies'}. Posting and tasks are paused${r.uploading ? `. ${r.uploading} upload${r.uploading === 1 ? '' : 's'} already running will finish` : ''}.`);
+      card._s = await call('status'); drawStatus(card, card._s); await refresh();
+    }); } }, 'Stop everything'));
 }
 async function statusCard() {
   const card = h('div', { class: 'card tap', onclick: () => { P.statusOpen = !P.statusOpen; drawStatus(card, card._s); } });
@@ -337,6 +345,9 @@ async function viewQueue() {
   if (!q || P.tab !== 'queue') return;
   P.editing = false;
   const main = frame('Post queue', { action: q.accounts.length ? h('button', { class: 'btn primary sm', onclick: () => newPost(q.accounts) }, 'New post') : null });
+  put(main, q.accounts.length || q.items.length ? h('div', { class: 'card' + (q.paused ? ' ask' : '') }, h('div', { class: 'row' }, h('b', { class: 'grow' }, q.paused ? 'Posting is paused' : 'Posting is on'),
+      h('button', { class: 'btn sm' + (q.paused ? ' primary' : ''), onclick: () => attempt(async () => { await call('setPause', { queue: !q.paused }); await viewQueue(); }) }, q.paused ? 'Resume posting' : 'Pause posting')),
+    h('div', { class: 'muted' }, q.paused ? 'Nothing goes out until you resume. A post that came due meanwhile goes out when you resume, unless then more than an hour late. Then it is held for you. “Post now” on one video still works.' : 'Waiting posts go out at their time. Pause holds them all without removing any.')) : null);
   if (!q.accounts.length) main.append(h('div', { class: 'muted' }, 'Connect social accounts on your PC first.'));
   if (!q.items.length) main.append(h('div', { class: 'muted' }, 'Nothing in the queue.'));
   for (const it of q.items) {
@@ -433,6 +444,9 @@ async function viewTasks() {
   const t = await attempt(() => call('tasks'));
   if (!t || P.tab !== 'tasks') return;
   const main = frame('Tasks');
+  put(main, t.schedules.length ? h('div', { class: 'card' + (t.paused ? ' ask' : '') }, h('div', { class: 'row' }, h('b', { class: 'grow' }, t.paused ? 'Tasks are paused' : 'Tasks are on'),
+      h('button', { class: 'btn sm' + (t.paused ? ' primary' : ''), onclick: () => attempt(async () => { await call('setPause', { tasks: !t.paused }); await viewTasks(); }) }, t.paused ? 'Resume tasks' : 'Pause all tasks')),
+    h('div', { class: 'muted' }, t.paused ? 'None will start until you resume. Ones that came due meanwhile run when you resume. “Run now” still works.' : 'Pause holds every schedule without changing any.')) : null);
   if (!t.schedules.length) main.append(h('div', { class: 'muted' }, 'No scheduled tasks. Make them on your PC.'));
   main.append(...t.schedules.map((s) => h('div', { class: 'card' },
     h('b', {}, s.name), h('div', { class: 'muted' }, s.enabled ? s.describe : 'Switched off'),

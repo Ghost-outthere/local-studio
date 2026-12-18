@@ -8,7 +8,7 @@ const LATE_MS = 60 * 60000; // more than this late (PC off or app closed): ask i
 const TOOL = { youtube: 'youtube_upload', tiktok: 'tiktok_post_video', facebook: 'facebook_post_video', instagram: 'instagram_post_reel' };
 const TIKTOK_PRIVACY = ['SELF_ONLY', 'MUTUAL_FOLLOW_FRIENDS', 'FOLLOWER_OF_CREATOR', 'PUBLIC_TO_EVERYONE'];
 
-let file = '', items = [], timer = null, busy = false, onChange = () => {}, notify = () => {};
+let file = '', items = [], timer = null, busy = false, onChange = () => {}, notify = () => {}, isPaused = () => false;
 
 function save() {
   fs.writeFileSync(file + '.tmp', JSON.stringify(items, null, 2));
@@ -75,7 +75,7 @@ function runNow(id) {
   for (const t of it.targets) if (t.status !== 'posted' && t.status !== 'posting') { t.status = 'waiting'; t.result = ''; }
   it.when = Date.now();
   save();
-  tick();
+  tick(Date.now(), id); // only this one: pressing the button is a choice even while the rest is held
   return true;
 }
 
@@ -87,15 +87,16 @@ async function postTarget(it, t) {
   return tool.run({ ...t.fields, account: t.accountId, path: it.path }, {});
 }
 
-async function tick(now = Date.now()) {
-  if (busy) return;
+async function tick(now = Date.now(), onlyId = '') {
+  if (busy) { if (onlyId) setTimeout(() => tick(Date.now(), onlyId).catch(() => {}), 2000); return; }
+  if (isPaused() && !onlyId) return; // held by hand: nothing goes out and nothing is written off as missed
   busy = true;
   try {
     let missed = 0;
-    for (const it of items) if (now - it.when > LATE_MS) for (const t of it.targets) if (t.status === 'waiting') { t.status = 'missed'; t.result = 'Local Studio was not running at the set time. Press “Post now” if you still want it.'; missed++; }
+    if (!onlyId) for (const it of items) if (now - it.when > LATE_MS) for (const t of it.targets) if (t.status === 'waiting') { t.status = 'missed'; t.result = 'Local Studio was not running at the set time. Press “Post now” if you still want it.'; missed++; }
     if (missed) { save(); notify('Post queue', `${missed} post(s) missed their time and were not posted.`); }
     for (;;) {
-      const it = list().find((x) => x.when <= Date.now() && x.targets.some((t) => t.status === 'waiting'));
+      const it = list().find((x) => (!onlyId || x.id === onlyId) && x.when <= Date.now() && x.targets.some((t) => t.status === 'waiting'));
       if (!it) break;
       const t = it.targets.find((x) => x.status === 'waiting');
       t.status = 'posting';
@@ -112,6 +113,7 @@ async function tick(now = Date.now()) {
 function start(dir, opts = {}) {
   onChange = opts.onChange || onChange;
   notify = opts.notify || notify;
+  isPaused = opts.paused || isPaused;
   load(dir);
   timer = setInterval(() => tick().catch(() => {}), 20000);
   setTimeout(() => tick().catch(() => {}), 3000);

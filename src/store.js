@@ -18,6 +18,7 @@ const DEFAULTS = {
   systemPrompt: '',
   trayMode: true,
   launchAtLogin: false,
+  queuePaused: false, tasksPaused: false, // held by hand: nothing is removed, it just does not run
   recentModels: [],
   embedModel: '', ragTopK: 5,
   voiceEngine: 'windows', micDevice: '', ttsVoice: '', ttsRate: 1, autoRead: false, autoSend: false,

@@ -91,8 +91,8 @@ function createTray() {
   tray.setToolTip('Local Studio');
   const menu = () => Menu.buildFromTemplate([
     { label: 'Open Local Studio', click: showWin },
-    { label: `${scheduler.activeCount()} active schedule(s)`, enabled: false },
-    { label: `${postqueue.pending()} video(s) waiting to post`, enabled: false },
+    { label: `${scheduler.activeCount()} active schedule(s)${store.getSettings().tasksPaused ? ' (paused)' : ''}`, enabled: false },
+    { label: `${postqueue.pending()} video(s) waiting to post${store.getSettings().queuePaused ? ' (paused)' : ''}`, enabled: false },
     { label: remote.on() ? 'Phone access is on' : 'Phone access is off', enabled: false },
     { type: 'separator' },
     { label: 'Quit', click: () => { quitting = true; app.quit(); } },
@@ -705,6 +705,20 @@ handle('connectors:save', ({ connector }) => {
   return true;
 });
 // on/off only (used by phone access): changes nothing else about the connector
+// Holding things by hand: nothing is removed, it just does not run until resumed.
+const pausedNow = () => { const s = store.getSettings(); return { queue: !!s.queuePaused, tasks: !!s.tasksPaused }; };
+handle('pause:get', pausedNow);
+handle('pause:set', ({ queue, tasks }) => {
+  const patch = {};
+  if (queue !== undefined) patch.queuePaused = !!queue;
+  if (tasks !== undefined) patch.tasksPaused = !!tasks;
+  store.setSettings(patch);
+  const p = pausedNow();
+  log('INFO', `paused: posts ${p.queue ? 'held' : 'running'}, scheduled tasks ${p.tasks ? 'held' : 'running'}`);
+  send('queue:changed'); send('schedules:changed');
+  if (queue === false) postqueue.tick().catch(() => {});
+  return p;
+});
 handle('connectors:toggle', ({ id, enabled }) => {
   const on = !!enabled;
   if (tools.BUILTIN[id]) store.setSettings({ builtin: { [id]: { enabled: on } } });
@@ -959,9 +973,10 @@ app.whenReady().then(() => {
   app.on('will-quit', () => globalShortcut.unregisterAll());
   if (process.argv.includes('--hidden')) win.once('ready-to-show', () => win.hide());
   updater.init(send);
-  scheduler.start({ runJob: runScheduled, onChange: () => send('schedules:changed') });
+  scheduler.start({ runJob: runScheduled, onChange: () => send('schedules:changed'), paused: () => !!store.getSettings().tasksPaused });
   postqueue.start(app.getPath('userData'), {
     onChange: () => send('queue:changed'),
+    paused: () => !!store.getSettings().queuePaused,
     notify: (title, body) => { log(/failed|missed/.test(title + body) ? 'ERROR' : 'INFO', `post queue: ${title} — ${String(body).slice(0, 200)}`); remote.alert('posts', title, ''); if (Notification.isSupported()) { const n = new Notification({ title, body: String(body).replace(/\s+/g, ' ').slice(0, 160), icon: appIcon() }); n.on('click', () => { showWin(); send('navigate', { view: 'queue' }); }); n.show(); } },
   });
   startPhoneAccess();
