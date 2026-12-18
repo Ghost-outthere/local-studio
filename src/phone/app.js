@@ -183,6 +183,39 @@ function askCard(a, showChat) {
       showChat ? h('button', { class: 'btn', onclick: () => openChat(a.chatId) }, 'Open chat') : null));
 }
 
+// ---------------- what the PC is doing ----------------
+const whenIn = (t) => { const d = new Date(t), mins = Math.round((t - Date.now()) / 60000); return mins <= 0 ? 'now' : mins < 60 ? `in ${mins} min` : d.toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }); };
+const COLIBRI = { idle: ['Idle', 'ok'], busy: ['Busy', 'warn'], loading: ['Starting', 'warn'], stopped: ['Not running', ''] };
+function drawStatus(card, s) {
+  clear(card);
+  if (!s) return put(card, h('div', { class: 'muted' }, 'Can’t reach your PC right now.'));
+  const c = s.colibri, g = s.gpu, w = s.work;
+  const bits = [c ? `Colibri ${COLIBRI[c.state][0].toLowerCase()}` : null, g ? `GPU ${g.temp ?? '?'}°C` : null, w.replies ? `${w.replies} replying` : null].filter(Boolean);
+  put(card, h('div', { class: 'row' }, h('b', { class: 'grow' }, 'Your PC'), c ? h('span', { class: 'pill ' + COLIBRI[c.state][1] }, COLIBRI[c.state][0]) : null, h('span', { class: 'muted' }, P.statusOpen ? '▴' : '▾')),
+    h('div', { class: 'muted' }, bits.join(' · ') || 'Local Studio is running.'));
+  if (c?.line) put(card, h('div', {}, c.line));
+  if (!P.statusOpen) return;
+  const line = (k, v) => v ? h('div', { class: 'row' }, h('span', { class: 'muted grow' }, k), h('span', {}, v)) : null;
+  put(card,
+    line('Colibri', c ? `${COLIBRI[c.state][0]}${c.queued ? ` · ${c.queued} waiting` : ''}${c.models?.length ? ' · ' + c.models.join(', ') : ''}` : null),
+    line('Graphics card', g ? g.name : null), line('Card use', g && g.util != null ? `${g.util}%` : null),
+    line('Card memory', g && g.used != null && g.total != null ? `${g.used} of ${g.total} GB` : null),
+    line('Card temperature', g && g.temp != null ? `${g.temp}°C` : null), line('Card power', g && g.power != null ? `${g.power} W` : null),
+    line('In memory', s.loaded.length ? s.loaded.join(', ') : null),
+    line('Replies running', String(w.replies)), line('Waiting for you', w.approvals ? `${w.approvals} to approve` : null),
+    line('Scheduled tasks', w.tasks ? `${w.tasks} on${w.nextTask ? ' · next ' + whenIn(w.nextTask) : ''}` : 'None on'),
+    line('Posts waiting', w.posts ? `${w.posts}${w.nextPost ? ' · next ' + whenIn(w.nextPost) : ''}` : 'None'),
+    line('Local Studio', 'Version ' + s.version));
+}
+async function statusCard() {
+  const card = h('div', { class: 'card tap', onclick: () => { P.statusOpen = !P.statusOpen; drawStatus(card, card._s); } });
+  const load = async () => { try { card._s = await call('status'); } catch { card._s = null; } if (card.isConnected || !card._drawn) { card._drawn = true; drawStatus(card, card._s); } };
+  await load();
+  clearInterval(P.statusT);
+  P.statusT = setInterval(() => { if (!card.isConnected) return clearInterval(P.statusT); if (!document.hidden) load(); }, 5000);
+  return card;
+}
+
 // ---------------- chats ----------------
 async function loadModels() { P.models = (await attempt(() => call('models'))) || P.models; }
 async function viewChats() {
@@ -195,7 +228,7 @@ async function viewChats() {
     await openChat(c.id);
   }) }, 'New chat') });
   main.append(...P.state.approvals.map((a) => askCard(a, true)));
-  put(main, await alertNudge());
+  put(main, await statusCard(), await alertNudge());
   if (P.tab !== 'chats' || P.chatId) return;
   if (!list.length) main.append(h('div', { class: 'muted' }, 'No chats yet.'));
   main.append(...list.map((c) => h('button', { class: 'card tap', onclick: () => openChat(c.id) },
@@ -261,8 +294,22 @@ function composer(running) {
   const say = h('textarea', { id: 'say', rows: 2, placeholder: 'Message your model…', value: P.draft[id] || '', dataset: { chat: id } });
   say.addEventListener('input', () => { P.draft[id] = say.value; });
   const thumbs = h('div', { class: 'thumbs' });
-  const showThumbs = () => clear(thumbs).append(...P.attach.map((url, i) => h('img', { src: url, title: 'Tap to remove', onclick: () => { P.attach.splice(i, 1); showThumbs(); } })));
-  const pick = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: () => attempt(async () => { for (const f of pick.files) if (P.attach.length < 4) P.attach.push(await smaller(f)); pick.value = ''; showThumbs(); }) });
+  const sees = () => { const m = P.models.find((x) => x.name === P.chat?.model); return m ? m.vision : true; }; // unknown counts as yes
+  const note = h('div', { class: 'muted' });
+  const showThumbs = () => {
+    clear(thumbs).append(...P.attach.map((url, i) => h('img', { src: url, title: 'Tap to remove', onclick: () => { P.attach.splice(i, 1); showThumbs(); } })));
+    clear(note); if (P.attach.length && !sees()) note.append('This model can’t see pictures, so it will only get your words. Pick a model marked vision in the Models tab, or start a new chat with one.');
+  };
+  const take = (input) => attempt(async () => {
+    if (!P.models.length) await loadModels();
+    let full = false;
+    for (const f of input.files) { if (P.attach.length < 4) P.attach.push(await smaller(f)); else full = true; }
+    input.value = ''; showThumbs();
+    if (full) toast('Up to 4 photos in one message.');
+  });
+  const camera = h('input', { type: 'file', accept: 'image/*', capture: 'environment', hidden: true, onchange: () => take(camera) });
+  const pick = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true, onchange: () => take(pick) });
+  const photoMenu = h('div', { class: 'row' });
   const main = running
     ? h('button', { class: 'btn danger', onclick: () => attempt(() => call('stop', { chatId: id })) }, 'Stop')
     : h('button', { class: 'btn primary', onclick: () => attempt(async () => {
@@ -278,7 +325,7 @@ function composer(running) {
     put(clear(panel), h('div', { class: 'muted' }, list.length ? 'Connectors this chat can use' : 'No connectors are switched on. Use the Tools tab.'),
       ...list.map((c) => { const b = h('button', { class: 'btn sm' + (c.on ? ' primary' : ''), onclick: () => attempt(async () => { c.on = !c.on; await call('setChatTool', { chatId: id, id: c.id, on: c.on }); b.className = 'btn sm' + (c.on ? ' primary' : ''); b.textContent = c.on ? 'On' : 'Off'; }) }, c.on ? 'On' : 'Off'); return h('div', { class: 'row' }, h('span', { class: 'grow one' }, `${c.icon || ''} ${c.name}`), b); }));
   }) }, '🔌');
-  clear($('#foot')).append(panel, thumbs, h('div', { class: 'row' }, h('button', { class: 'btn', title: 'Add a photo', onclick: () => pick.click() }, '+'), tools, h('div', { class: 'grow' }, say), main), pick);
+  clear($('#foot')).append(panel, photoMenu, thumbs, note, h('div', { class: 'row' }, h('button', { class: 'btn', title: 'Add a photo', onclick: () => { if (photoMenu.children.length) return clear(photoMenu); put(photoMenu, h('button', { class: 'btn sm', onclick: () => { clear(photoMenu); camera.click(); } }, '📷 Take a photo'), h('button', { class: 'btn sm', onclick: () => { clear(photoMenu); pick.click(); } }, '🖼 Choose photos')); } }, '+'), tools, h('div', { class: 'grow' }, say), main), pick, camera);
   showThumbs();
 }
 

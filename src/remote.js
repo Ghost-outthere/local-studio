@@ -92,8 +92,41 @@ const pictures = (a) => (Array.isArray(a) ? a : []).filter((b) => typeof b === '
 
 const prefsOf = (p) => Object.fromEntries(KINDS.map((k) => [k, p?.[k] !== false]));
 
+// the graphics card, when Colibri is not there to report it
+let smi = { at: 0, v: null };
+function gpuNow() {
+  if (Date.now() - smi.at < 4000) return Promise.resolve(smi.v);
+  return new Promise((resolve) => {
+    execFile('nvidia-smi', ['--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw', '--format=csv,noheader,nounits'], { windowsHide: true, timeout: 3000 }, (err, out) => {
+      const f = String(out || '').split('\n')[0].split(',').map((x) => x.trim()), n = (i) => (Number.isFinite(parseFloat(f[i])) ? parseFloat(f[i]) : null);
+      smi = { at: Date.now(), v: err || f.length < 6 ? null : { name: f[0], util: n(1), used: n(2) == null ? null : n(2) / 1024, total: n(3) == null ? null : n(3) / 1024, temp: n(4), power: n(5) } };
+      resolve(smi.v);
+    });
+  });
+}
+const round1 = (x) => (Number.isFinite(x) ? Math.round(x * 10) / 10 : null);
+
 const routes = {
   state: async () => ({ version: deps.version, running: deps.runningIds(), approvals: approvals(), live: Object.fromEntries(live), shell: !shellBlocked() }),
+  // what the PC is busy with, for the phone's status card
+  status: async () => {
+    const [col, ps, sched, queue] = await Promise.all([deps.call('colibri:status').catch(() => null), deps.call('models:ps').catch(() => []), deps.call('schedules:list').catch(() => []), deps.call('queue:list').catch(() => [])]);
+    let colibri = null;
+    if (col?.enabled) {
+      if (col.running) { const busy = (col.health?.active || 0) > 0 || (col.health?.queued || 0) > 0 || !!col.health?.line; colibri = { state: busy ? 'busy' : 'idle', line: busy ? clip(col.health?.line || 'Working on a request', 160) : '', queued: col.health?.queued || 0, models: (col.models || []).slice(0, 4) }; }
+      else if (col.loading) colibri = { state: 'loading', line: 'Loading ' + clip(col.loading, 60) };
+      else if (col.installed) colibri = { state: 'stopped', line: '' };
+    }
+    const g = col?.health?.gpu ? { name: col.health.gpu.name, util: col.health.gpu.util, used: col.health.gpu.mem_used_gb, total: col.health.gpu.mem_total_gb, temp: col.health.gpu.temp, power: col.health.gpu.power_w } : await gpuNow();
+    const waiting = queue.filter((it) => it.targets.some((t) => t.status === 'waiting')), next = Math.min(...waiting.map((it) => Number(it.when) || Infinity));
+    const soon = Math.min(...sched.filter((s) => s.enabled && s.nextRun).map((s) => s.nextRun));
+    return {
+      version: deps.version, colibri,
+      gpu: g ? { name: clip(g.name, 40), util: g.util == null ? null : Math.round(g.util), used: round1(g.used), total: round1(g.total), temp: g.temp == null ? null : Math.round(g.temp), power: g.power == null ? null : Math.round(g.power) } : null,
+      loaded: ps.map((m) => clip(m.name, 60)).slice(0, 6),
+      work: { replies: deps.runningIds().length, approvals: deps.approvals().length, tasks: sched.filter((s) => s.enabled).length, nextTask: Number.isFinite(soon) ? soon : 0, posts: waiting.length, nextPost: Number.isFinite(next) ? next : 0 },
+    };
+  },
   chats: async () => (await deps.call('chats:list')).slice(0, 100).map((c) => ({ id: c.id, title: c.title, model: c.model, updated: c.updated, preview: c.preview })),
   chat: async ({ id }) => { const c = chatOf(id); return { id: c.id, title: c.title, model: c.model, messages: c.messages.slice(-60).map(message), earlier: Math.max(0, c.messages.length - 60) }; },
   // the PC's own choice of model first, as a new chat there would have

@@ -330,7 +330,7 @@ async function status({ quick = false } = {}) {
   if (!c.enabled) return out;
   try {
     const h = await getJson('/health', 3000);
-    out.running = true; out.health = { arch: h.arch, ctx: h.context_tokens, active: h.scheduler?.active, queued: h.scheduler?.queued, gpu: h.system?.gpus?.[0] };
+    out.running = true; out.health = { arch: h.arch, ctx: h.context_tokens, active: h.scheduler?.active, queued: h.scheduler?.queued, gpu: h.system?.gpus?.[0], line: describe(h) };
     out.models = (await listModels()).map((m) => m.display);
   } catch (e) { out.error = String(e.message || e); }
   if (quick) return out;
