@@ -100,6 +100,75 @@ function showPair() {
     code, h('div', { class: 'muted' }, 'A name for this phone'), name, btn));
 }
 
+// ---------------- alerts and install ----------------
+// Alerts reach this phone even with the page closed. The PC sends short titles only, never what was written.
+const canPush = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+  navigator.serviceWorker.addEventListener('message', (e) => { if (e.data?.go) goTo(e.data.go); });
+}
+let installEvent = null;
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvent = e; });
+window.addEventListener('appinstalled', () => { installEvent = null; });
+const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const KIND_LABELS = [['approvals', 'Needs your OK', 'When the model wants to use a tool and is waiting for you'], ['replies', 'Reply ready', 'When a long reply you asked for here is finished'], ['tasks', 'Tasks', 'When a scheduled task finishes or fails'], ['posts', 'Posts', 'When a queued video is posted or fails']];
+const keyBytes = (k) => { const b = atob(k.replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(b, (c) => c.charCodeAt(0)); };
+async function alertState() {
+  if (!canPush) return { ok: false };
+  const reg = await navigator.serviceWorker.ready, sub = await reg.pushManager.getSubscription();
+  const st = sub ? await call('pushStatus').catch(() => null) : null;
+  return { ok: true, reg, sub, on: !!(sub && st?.subscribed), prefs: st?.prefs || {} };
+}
+async function turnAlertsOn(reg) {
+  if ((await Notification.requestPermission()) !== 'granted') throw new Error('Alerts are blocked for this site. In Chrome’s menu choose Settings → Site settings → Notifications to allow them.');
+  const { key } = await call('pushKey');
+  (await reg.pushManager.getSubscription())?.unsubscribe();
+  let sub;
+  try { sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key) }); }
+  catch { throw new Error('This phone could not register for alerts. Check that it is online, then try again.'); }
+  await call('pushSubscribe', { subscription: sub.toJSON() });
+}
+async function turnAlertsOff(st) { await call('pushOff'); await st.sub?.unsubscribe(); }
+async function drawAlerts(box) {
+  const st = await alertState();
+  clear(box);
+  if (!st.ok) return put(box, h('div', { class: 'muted' }, 'This browser can’t show alerts. Use Chrome on Android, and open this page from its address or the Home screen icon.'));
+  const redraw = () => drawAlerts(box);
+  put(box, h('div', { class: 'row' }, h('b', { class: 'grow' }, 'Alerts'), h('span', { class: 'pill ' + (st.on ? 'ok' : '') }, st.on ? 'On' : 'Off')),
+    h('div', { class: 'muted' }, 'Your phone buzzes when something needs you, even with this page closed. Only short titles are sent, never your messages or the replies.'),
+    h('div', { class: 'row' }, h('button', { class: 'btn sm ' + (st.on ? '' : 'primary'), onclick: () => attempt(async () => { st.on ? await turnAlertsOff(st) : await turnAlertsOn(st.reg); await redraw(); }) }, st.on ? 'Switch off' : 'Switch on'),
+      st.on ? h('button', { class: 'btn sm', onclick: () => attempt(async () => { await call('pushTest'); toast('A test alert is on its way.'); }) }, 'Send a test') : null));
+  if (st.on) for (const [id, label, about] of KIND_LABELS) {
+    const on = st.prefs[id] !== false;
+    put(box, h('div', { class: 'row' }, h('div', { class: 'grow' }, h('div', {}, label), h('div', { class: 'muted' }, about)),
+      h('button', { class: 'btn sm' + (on ? ' primary' : ''), onclick: () => attempt(async () => { await call('pushPrefs', { prefs: { ...st.prefs, [id]: !on } }); await redraw(); }) }, on ? 'On' : 'Off')));
+  }
+}
+function drawInstall(box) {
+  clear(box);
+  if (standalone()) return put(box, h('div', { class: 'row' }, h('b', { class: 'grow' }, 'Home screen icon'), h('span', { class: 'pill ok' }, 'Added')));
+  put(box, h('b', {}, 'Home screen icon'),
+    h('div', { class: 'muted' }, 'Opens full screen like an app, without the browser bars.'),
+    installEvent ? h('button', { class: 'btn sm primary', onclick: async () => { installEvent.prompt(); await installEvent.userChoice.catch(() => {}); installEvent = null; drawInstall(box); } }, 'Add to Home screen')
+      : h('div', { class: 'muted' }, 'In Chrome’s menu (⋮), choose “Add to Home screen” or “Install app”.'));
+}
+// a one-time nudge on the chats screen
+async function alertNudge() {
+  if (!canPush || localStorage.getItem('ls-nudge') || Notification.permission === 'denied') return null;
+  const st = await alertState().catch(() => null);
+  if (!st?.ok || st.on) return null;
+  const card = h('div', { class: 'card' }, h('b', {}, 'Get alerts on this phone?'), h('div', { class: 'muted' }, 'Know when the model needs your OK or a long reply is ready, without keeping this page open.'),
+    h('div', { class: 'row' }, h('button', { class: 'btn sm primary', onclick: () => attempt(async () => { await turnAlertsOn(st.reg); card.remove(); toast('Alerts are on.'); }) }, 'Switch on'),
+      h('button', { class: 'btn sm', onclick: () => { localStorage.setItem('ls-nudge', '1'); card.remove(); } }, 'Not now')));
+  return card;
+}
+// what tapping an alert opens
+function goTo(g) {
+  if (!P.token) return;
+  if (g.chatId && g.kind === 'replies') { P.tab = 'chats'; drawTabs(); openChat(g.chatId); }
+  else go({ approvals: 'chats', tasks: 'tasks', posts: 'queue' }[g.kind] || 'chats');
+}
+
 // ---------------- approvals ----------------
 function askCard(a, showChat) {
   const reply = (decision) => attempt(async () => { await call('answer', { id: a.id, decision }); await refresh(); });
@@ -126,6 +195,8 @@ async function viewChats() {
     await openChat(c.id);
   }) }, 'New chat') });
   main.append(...P.state.approvals.map((a) => askCard(a, true)));
+  put(main, await alertNudge());
+  if (P.tab !== 'chats' || P.chatId) return;
   if (!list.length) main.append(h('div', { class: 'muted' }, 'No chats yet.'));
   main.append(...list.map((c) => h('button', { class: 'card tap', onclick: () => openChat(c.id) },
     h('div', { class: 'row' }, h('b', { class: 'grow one' }, c.title), P.state.running.includes(c.id) ? h('span', { class: 'pill warn' }, 'Replying') : h('span', { class: 'muted' }, ago(c.updated))),
@@ -388,10 +459,18 @@ async function viewModels() {
   const loaded = models.filter((m) => m.loaded);
   main.append(h('h3', {}, 'In memory now'), ...(loaded.length ? loaded.map((m) => h('div', { class: 'card row' }, h('span', { class: 'grow one' }, m.display),
     h('button', { class: 'btn sm', onclick: () => attempt(async () => { if (!(await confirmBox('Unload this model?', m.provider === 'colibri' ? 'This stops Colibri.' : 'It loads again the next time you use it.', 'Unload', false))) return; await call('unload', { name: m.name }); await viewModels(); }) }, 'Unload'))) : [h('div', { class: 'muted' }, 'Nothing is loaded.')]));
-  main.append(h('div', { class: 'muted', style: { marginTop: '16px' } }, `${models.length} models on your PC. Pick one inside a chat.`),
+  main.append(h('div', { class: 'muted', style: { marginTop: '16px' } }, `${models.length} models on your PC. Pick one inside a chat.`));
+  const alerts = h('div', { class: 'card stack' }), install = h('div', { class: 'card stack' });
+  main.append(h('h3', {}, 'This phone'), alerts, install);
+  drawAlerts(alerts); drawInstall(install);
+  main.append(
     h('button', { class: 'btn danger', style: { marginTop: '16px' }, onclick: async () => { if (await confirmBox('Unpair this phone?', 'You will need a new code from the PC to use it again.', 'Unpair', true)) forget(); } }, 'Unpair this phone'));
 }
 
 document.addEventListener('click', (e) => { const a = e.target.closest('a[data-ext]'); if (a) { e.preventDefault(); window.open(a.href, '_blank', 'noopener'); } });
 
-if (P.token) { go('chats'); listen(); } else showPair();
+if (P.token) {
+  go('chats'); listen();
+  const q = new URLSearchParams(location.hash.slice(1));
+  if (q.get('kind')) { goTo({ kind: q.get('kind'), chatId: q.get('chat') }); history.replaceState(null, '', location.pathname); }
+} else showPair();

@@ -1,4 +1,4 @@
-const { app, session, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, Notification, nativeImage, nativeTheme } = require('electron');
+const { app, session, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, Notification, nativeImage, nativeTheme, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -151,6 +151,7 @@ async function runScheduled(s) {
     store.setSettings({ digest: [{ id: store.uid(), name: s.name, chatId: chat.id, ts: Date.now(), error: error || '', snippet: (last?.content || '').replace(/\s+/g, ' ').slice(0, 300), seen: false }, ...(st.digest || [])].slice(0, 60) });
     if (error) log('ERROR', `schedule "${s.name}": ${error}`);
     send('schedules:changed');
+    remote.alert('tasks', error ? `${s.name} failed` : s.name, error ? 'It did not finish. Open the task to see why.' : 'Finished.');
     if (Notification.isSupported()) {
       const n = new Notification({ title: error ? `${s.name} failed` : s.name, body: error || (last?.content || 'Finished').replace(/\s+/g, ' ').slice(0, 160), icon: appIcon() });
       n.on('click', () => { showWin(); send('navigate', { chat: chat.id }); });
@@ -904,7 +905,8 @@ function keepAwake() {
 const phonePort = () => Number(store.getSettings().remotePort) || 8765;
 async function phoneStatus() {
   const s = store.getSettings();
-  return { enabled: !!s.remoteEnabled, on: remote.on(), error: remote.error(), shell: !!s.remoteShell, awake: s.remoteAwake !== false, port: phonePort(), devices: remote.devices(), tailscale: await remote.tailscale(phonePort()) };
+  const login = app.getLoginItemSettings({ args: ['--hidden'] });
+  return { enabled: !!s.remoteEnabled, on: remote.on(), error: remote.error(), shell: !!s.remoteShell, startup: { wanted: !!s.launchAtLogin, registered: !!(login.openAtLogin || login.executableWillLaunchAtLogin), packaged: app.isPackaged }, tray: s.trayMode !== false, awake: s.remoteAwake !== false, port: phonePort(), devices: remote.devices(), tailscale: await remote.tailscale(phonePort()) };
 }
 async function phoneSwitch(on) {
   if (on) await remote.start(phonePort());
@@ -932,6 +934,7 @@ function startPhoneAccess() {
     call: async (name, arg) => handlers.get(name)(arg || {}),
     runningIds: () => [...runs.keys()], approvals: () => [...pending.values()].map((p) => p.req),
     changed: () => send('remote:changed'),
+    fetch: (u, o) => net.fetch(u, o), // not the plain one: antivirus that inspects HTTPS breaks that one
     external: (chatId) => send('chat:external', { chatId }), // the window reloads a chat the phone wrote in
   });
   if (store.getSettings().remoteEnabled) phoneSwitch(true).catch((e) => log('ERROR', 'phone access: ' + e.message));
@@ -949,6 +952,7 @@ app.whenReady().then(() => {
   const allow = (wc, perm) => ((perm === 'media' || perm === 'fullscreen') && !!win && wc === win.webContents) || perm === 'clipboard-sanitized-write';
   session.defaultSession.setPermissionRequestHandler((wc, perm, cb) => cb(allow(wc, perm)));
   session.defaultSession.setPermissionCheckHandler((wc, perm) => allow(wc, perm));
+  if (app.isPackaged && s.launchAtLogin) app.setLoginItemSettings({ openAtLogin: true, args: ['--hidden'] });
   createTray();
   createWindow();
   bindQuick();
@@ -958,7 +962,7 @@ app.whenReady().then(() => {
   scheduler.start({ runJob: runScheduled, onChange: () => send('schedules:changed') });
   postqueue.start(app.getPath('userData'), {
     onChange: () => send('queue:changed'),
-    notify: (title, body) => { log(/failed|missed/.test(title + body) ? 'ERROR' : 'INFO', `post queue: ${title} — ${String(body).slice(0, 200)}`); if (Notification.isSupported()) { const n = new Notification({ title, body: String(body).replace(/\s+/g, ' ').slice(0, 160), icon: appIcon() }); n.on('click', () => { showWin(); send('navigate', { view: 'queue' }); }); n.show(); } },
+    notify: (title, body) => { log(/failed|missed/.test(title + body) ? 'ERROR' : 'INFO', `post queue: ${title} — ${String(body).slice(0, 200)}`); remote.alert('posts', title, ''); if (Notification.isSupported()) { const n = new Notification({ title, body: String(body).replace(/\s+/g, ' ').slice(0, 160), icon: appIcon() }); n.on('click', () => { showWin(); send('navigate', { view: 'queue' }); }); n.show(); } },
   });
   startPhoneAccess();
   if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs });

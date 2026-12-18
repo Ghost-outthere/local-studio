@@ -6,6 +6,7 @@ const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
+const push = require('./push');
 
 const CODE_LIFE = 10 * 60000, CODE_TRIES = 5;
 const MAX_JSON = 20 * 1024 * 1024, MAX_VIDEO = 1024 * 1024 * 1024;
@@ -15,6 +16,9 @@ const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // nothing that reads like 
 let deps = null, server = null, lastError = '', pairing = null;
 const streams = new Set(); // { res, device }
 const live = new Map(); // chatId -> what a reply in progress has said so far
+const phoneRuns = new Map(); // chatId -> when a reply asked for from the phone began, so it can say when it is ready
+const sentAt = new Map(); // device id -> recent alert times, to keep a runaway from flooding a phone
+const KINDS = ['approvals', 'replies', 'tasks', 'posts'];
 
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 const file = (n) => path.join(deps.userData, n);
@@ -86,6 +90,8 @@ function uploaded(id) {
 }
 const pictures = (a) => (Array.isArray(a) ? a : []).filter((b) => typeof b === 'string' && /^(iVBORw0KGgo|\/9j\/)[A-Za-z0-9+/=]*$/.test(b)).slice(0, 4);
 
+const prefsOf = (p) => Object.fromEntries(KINDS.map((k) => [k, p?.[k] !== false]));
+
 const routes = {
   state: async () => ({ version: deps.version, running: deps.runningIds(), approvals: approvals(), live: Object.fromEntries(live), shell: !shellBlocked() }),
   chats: async () => (await deps.call('chats:list')).slice(0, 100).map((c) => ({ id: c.id, title: c.title, model: c.model, updated: c.updated, preview: c.preview })),
@@ -97,10 +103,11 @@ const routes = {
     const t = String(text || ''), pics = pictures(images);
     if (!t.trim() && !pics.length) throw new Refused(400, 'Write something first.');
     await deps.call('chat:send', { chatId, text: t, images: pics, model: model ? String(model) : undefined, without: without() });
+    phoneRuns.set(chatId, Date.now());
     deps.external(chatId);
     return true;
   },
-  regenerate: async ({ chatId }) => { chatOf(chatId); const ok = await deps.call('chat:regenerate', { chatId, without: without() }); deps.external(chatId); return ok; },
+  regenerate: async ({ chatId }) => { chatOf(chatId); const ok = await deps.call('chat:regenerate', { chatId, without: without() }); phoneRuns.set(chatId, Date.now()); deps.external(chatId); return ok; },
   stop: async ({ chatId }) => { await deps.call('chat:stop', { chatId: need(chatId, 'The chat') }); return true; },
   answer: async ({ id, decision }) => {
     const a = approvals().find((x) => x.id === id);
@@ -186,14 +193,60 @@ const routes = {
     await deps.call('chats:update', { id: chatId, patch: { toolsOff: [...off] } });
     return true;
   },
+  // ---- alerts: the phone's browser hands over an address at its push service; we send short encrypted notes there ----
+  pushKey: async () => ({ key: push.publicKey() }),
+  pushStatus: async (_, dev) => { const d = devices().find((x) => x.id === dev.id); return { subscribed: !!d?.push, prefs: prefsOf(d?.push?.prefs) }; },
+  pushSubscribe: async ({ subscription, prefs }, dev) => {
+    if (!push.validSubscription(subscription)) throw new Refused(400, 'That phone did not give a usable alert address. Try again.');
+    const all = devices(), d = all.find((x) => x.id === dev.id);
+    d.push = { sub: { endpoint: subscription.endpoint, keys: { p256dh: subscription.keys.p256dh, auth: subscription.keys.auth } }, prefs: prefsOf(prefs) };
+    saveDevices(all); deps.changed();
+    return { prefs: d.push.prefs };
+  },
+  pushPrefs: async ({ prefs }, dev) => {
+    const all = devices(), d = all.find((x) => x.id === dev.id);
+    if (!d?.push) throw new Refused(400, 'Alerts are not switched on for this phone.');
+    d.push.prefs = prefsOf(prefs); saveDevices(all);
+    return { prefs: d.push.prefs };
+  },
+  pushOff: async (_, dev) => { const all = devices(), d = all.find((x) => x.id === dev.id); if (d) { delete d.push; saveDevices(all); deps.changed(); } return true; },
+  pushTest: async (_, dev) => {
+    const d = devices().find((x) => x.id === dev.id);
+    if (!d?.push) throw new Refused(400, 'Alerts are not switched on for this phone.');
+    const r = await deliver(d, { title: 'Local Studio', body: 'Alerts work. This is a test.', tag: 'test', data: { kind: 'test' } }, 'high', true);
+    if (r !== 'sent') throw new Refused(502, r === 'gone' ? 'This phone’s alert address has expired. Switch alerts off and on again.' : 'The alert could not be delivered. Check that the PC has internet.');
+    return true;
+  },
   queueDraft: async ({ model, about, targets }) => deps.call('queue:draft', { model: need(model, 'The model'), about: String(about || ''), targets: (Array.isArray(targets) ? targets : []).slice(0, 12).map((t) => ({ platform: String(t.platform), label: String(t.label) })) }),
 };
+
+// ---------------- alerts ----------------
+async function deliver(d, msg, urgency = 'normal', pressed = false) { // pressed: the person asked for this one, so no cap
+  const now = Date.now(), recent = (sentAt.get(d.id) || []).filter((t) => now - t < 60000);
+  if (recent.length >= 20 && !pressed) return 'failed';
+  sentAt.set(d.id, [...recent, now]);
+  const r = await push.send(d.push.sub, msg, { urgency, ttl: urgency === 'high' ? 3600 : 6 * 3600 }, deps.fetch);
+  if (r === 'gone') { const all = devices(), x = all.find((y) => y.id === d.id); if (x) { delete x.push; saveDevices(all); deps.changed(); } }
+  else if (r === 'failed') deps.log('WARN', 'phone alerts: the push service did not take a message');
+  return r;
+}
+// Only short titles travel, never what you or the model wrote.
+function alert(kind, title, body, data = {}, urgency = 'normal') {
+  if (!server || !deps) return;
+  for (const d of devices()) if (d.push && d.push.prefs?.[kind] !== false) deliver(d, { title: clip(title, 80), body: clip(body, 120), tag: kind + (data.chatId || ''), data: { kind, ...data } }, urgency).catch(() => {});
+}
 
 // ---------------- events ----------------
 // Reply progress is kept as well as passed on, so a phone that joins (or comes back) mid-reply sees what was said so far.
 function event(channel, p) {
   if (!server) return;
   let out = null;
+  if (channel === 'chat:event' && phoneRuns.has(p.chatId)) {
+    const began = phoneRuns.get(p.chatId); // chat titles come from what was typed, so they are not sent
+    if (p.type === 'error') { phoneRuns.delete(p.chatId); alert('replies', 'A reply failed', 'Tap to open the chat.', { chatId: p.chatId }); }
+    else if (p.type === 'done' || p.type === 'stopped') { phoneRuns.delete(p.chatId); if (p.type === 'done' && Date.now() - began > 15000) alert('replies', 'Your reply is ready', 'Tap to open the chat.', { chatId: p.chatId }); }
+  }
+  if (channel === 'tool:request') alert('approvals', 'Needs your OK', `${p.connector}: ${p.tool}`, { chatId: p.chatId }, 'high');
   if (channel === 'chat:event') {
     const id = p.chatId;
     if (p.type === 'start') live.set(id, { content: '', thinking: '', status: '', notices: [] });
@@ -216,11 +269,11 @@ function event(channel, p) {
 // ---------------- http ----------------
 const PAGES = {
   '/': ['phone/index.html', 'text/html'], '/app.js': ['phone/app.js', 'text/javascript'], '/style.css': ['phone/style.css', 'text/css'],
-  '/util.js': ['renderer/util.js', 'text/javascript'],
+  '/util.js': ['renderer/util.js', 'text/javascript'], '/sw.js': ['phone/sw.js', 'text/javascript'],
 };
 const HEADERS = {
   'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY', 'cache-control': 'no-store',
-  'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'",
+  'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'",
 };
 const answer = (res, status, type, body) => { res.writeHead(status, { ...HEADERS, 'content-type': type + (type.startsWith('image/') ? '' : '; charset=utf-8') }); res.end(body); };
 const json = (res, status, o) => answer(res, status, 'application/json', JSON.stringify(o ?? null));
@@ -286,10 +339,10 @@ async function handle(req, res) {
       }
     } else if (req.method === 'POST') {
       if (url.pathname === '/api/pair') return json(res, 200, pair(await readJson(req)));
-      who(req);
+      const dev = who(req);
       if (url.pathname === '/api/upload') return json(res, 200, await receiveVideo(req, url));
       const name = url.pathname.replace('/api/', '');
-      if (url.pathname.startsWith('/api/') && Object.hasOwn(routes, name)) return json(res, 200, await routes[name](await readJson(req)));
+      if (url.pathname.startsWith('/api/') && Object.hasOwn(routes, name)) return json(res, 200, await routes[name](await readJson(req), dev));
     }
     throw new Refused(404, 'Not found.');
   } catch (e) {
@@ -300,7 +353,7 @@ async function handle(req, res) {
 }
 
 // ---------------- on / off ----------------
-function init(d) { deps = d; }
+function init(d) { deps = d; push.init(d.userData); }
 async function start(port) {
   await stop();
   lastError = '';
@@ -351,5 +404,5 @@ async function unserve(port) { if ((await tailscale(port)).url) await run(['serv
 
 module.exports = {
   init, start, stop, on, event, newCode, revoke, tailscale, serve, unserve,
-  devices: () => devices().map(({ hash, ...d }) => d), error: () => lastError,
+  alert, devices: () => devices().map(({ hash, push: p, ...d }) => ({ ...d, alerts: !!p })), error: () => lastError,
 };

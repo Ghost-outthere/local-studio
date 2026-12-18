@@ -939,10 +939,20 @@ async function drawPhone(box, row = phoneRow) {
   if (p.on) box.append(row('Pair a phone', code ? 'Type this on your phone. It works once, for 10 minutes.' : 'Makes a one-time code to type on your phone.', code
     ? h('code', { dataset: { code: '1' }, style: { fontSize: '22px', letterSpacing: '2px' } }, code.code)
     : h('button', { class: 'btn', onclick: async () => { try { phoneCode = { ...(await api('remote:pair')), made: Date.now() - 1000 }; } catch (e) { toast(cleanErr(e), 'err'); } drawPhone(box); } }, 'Pair a phone')));
-  for (const d of p.devices) box.append(row(d.name, `Paired ${ago(d.created)} · last used ${ago(d.seen)}`, h('button', { class: 'btn', onclick: async () => { if (await confirmBox(`Unpair ${d.name}?`, 'It will need a new code to use Local Studio again.', 'Unpair')) { await api('remote:revoke', { id: d.id }); drawPhone(box); } } }, 'Unpair')));
+  for (const d of p.devices) box.append(row(d.name, `Paired ${ago(d.created)} · last used ${ago(d.seen)}${d.alerts ? ' · alerts on' : ''}`, h('button', { class: 'btn', onclick: async () => { if (await confirmBox(`Unpair ${d.name}?`, 'It will need a new code to use Local Studio again.', 'Unpair')) { await api('remote:revoke', { id: d.id }); drawPhone(box); } } }, 'Unpair')));
   box.append(
     row('Let the phone run Shell commands', 'Off: replies started from the phone have no Shell connector, and Shell requests can only be approved here. Other connectors work as they do on this PC.', toggle(p.shell, (v) => change({ shell: v }))),
     row('Keep this PC awake', 'A sleeping PC cannot be reached. The screen can still switch off.', toggle(p.awake, (v) => change({ awake: v }))));
+  // The phone can only reach Local Studio while it is running: closing the window or restarting the PC would cut it off.
+  const setApp = async (patch) => { try { S.settings = await api('settings:set', { patch }); } catch (e) { toast(cleanErr(e), 'err'); } drawPhone(box); };
+  box.append(
+    row('Start with Windows', 'Local Studio starts hidden in the tray when you sign in, so the phone works again after a restart.', toggle(p.startup.wanted, (v) => setApp({ launchAtLogin: v }))),
+    row('Keep running in the tray', 'Closing the window leaves phone access running. Off: closing the window quits Local Studio and the phone loses it.', toggle(p.tray, (v) => setApp({ trayMode: v }))));
+  const gaps = [];
+  if (!p.startup.wanted) gaps.push('After a restart, phone access stays off until you open Local Studio here.');
+  else if (p.startup.packaged && !p.startup.registered) gaps.push('Windows has Local Studio switched off in Task Manager → Startup apps, so it will not start by itself.');
+  if (!p.tray) gaps.push('Closing the window will quit Local Studio and cut off your phone.');
+  if (gaps.length) box.append(h('div', { class: 'notice', dataset: { startup: '1' } }, gaps.join(' ')));
 }
 
 async function viewSettings() {
