@@ -922,7 +922,8 @@ async function drawPhone(box, row = phoneRow) {
   const change = async (patch) => { try { await api('remote:set', patch); } catch (e) { toast(cleanErr(e), 'err'); } drawPhone(box); };
   clear(box).append(row('Use Local Studio from your phone', 'Chat, approve actions, post videos and check tasks while you are away. Your PC does the work, so it has to be on with Local Studio running.', toggle(p.enabled, (v) => change({ enabled: v }))));
   if (!p.enabled) return;
-  if (p.error) box.append(h('div', { class: 'notice' }, p.error));
+  // not listening (its port is taken): no address or pairing to offer, but paired phones can still be removed
+  if (!p.on) box.append(h('div', { class: 'notice' }, p.error || 'Phone access did not start.'), row('Try again', 'Close the other program first, then try again.', h('button', { class: 'btn', onclick: () => change({ enabled: true }) }, 'Try again')));
   const t = p.tailscale;
   let address;
   if (t.url) address = row('Address for your phone', 'Open this in Chrome on your phone, with Tailscale on there too. Then choose “Add to Home screen” in Chrome’s menu.', h('div', { class: 'row' }, h('code', { dataset: { address: '1' } }, t.url), h('button', { class: 'btn', onclick: () => { navigator.clipboard.writeText(t.url); toast('Address copied.'); } }, 'Copy')));
@@ -933,9 +934,9 @@ async function drawPhone(box, row = phoneRow) {
     try { const r = await api('remote:serve'); if (r.enable) { api('app:openExternal', { url: r.enable }); toast('Turn on HTTPS on the Tailscale page that opened, then press the button again.'); } } catch (err) { toast(cleanErr(err), 'err'); }
     drawPhone(box);
   } }, 'Create address'));
-  box.append(address);
+  if (p.on) box.append(address);
   const code = phoneCode && phoneCode.expires > Date.now() && !p.devices.some((d) => d.created > phoneCode.made) ? phoneCode : null;
-  box.append(row('Pair a phone', code ? 'Type this on your phone. It works once, for 10 minutes.' : 'Makes a one-time code to type on your phone.', code
+  if (p.on) box.append(row('Pair a phone', code ? 'Type this on your phone. It works once, for 10 minutes.' : 'Makes a one-time code to type on your phone.', code
     ? h('code', { dataset: { code: '1' }, style: { fontSize: '22px', letterSpacing: '2px' } }, code.code)
     : h('button', { class: 'btn', onclick: async () => { try { phoneCode = { ...(await api('remote:pair')), made: Date.now() - 1000 }; } catch (e) { toast(cleanErr(e), 'err'); } drawPhone(box); } }, 'Pair a phone')));
   for (const d of p.devices) box.append(row(d.name, `Paired ${ago(d.created)} · last used ${ago(d.seen)}`, h('button', { class: 'btn', onclick: async () => { if (await confirmBox(`Unpair ${d.name}?`, 'It will need a new code to use Local Studio again.', 'Unpair')) { await api('remote:revoke', { id: d.id }); drawPhone(box); } } }, 'Unpair')));
