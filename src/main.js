@@ -703,6 +703,18 @@ handle('connectors:save', ({ connector }) => {
   }
   return true;
 });
+// on/off only (used by phone access): changes nothing else about the connector
+handle('connectors:toggle', ({ id, enabled }) => {
+  const on = !!enabled;
+  if (tools.BUILTIN[id]) store.setSettings({ builtin: { [id]: { enabled: on } } });
+  else if (String(id).startsWith('plugin:')) store.setSettings({ pluginConnectorsOn: { [id]: on } });
+  else {
+    const all = store.connectors(), c = all.find((x) => x.id === id);
+    if (!c) throw new Error('Unknown connector');
+    c.enabled = on; store.saveConnectors(all); mcp.drop(id);
+  }
+  return true;
+});
 handle('connectors:delete', ({ id }) => { const gone = store.connectors().find((c) => c.id === id); if (gone?.url && !store.connectors().some((c) => c.id !== id && c.url === gone.url)) require('./mcp-oauth').signOut(gone.url); store.saveConnectors(store.connectors().filter((c) => c.id !== id)); mcp.drop(id); });
 // ---- easier connector setup: directory, paste-to-add, prerequisite checks, readable errors ----
 const NEEDS = {

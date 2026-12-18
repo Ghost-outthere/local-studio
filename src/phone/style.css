@@ -53,3 +53,8 @@ input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); }
 .modal-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .ico { display: inline-flex; vertical-align: middle; }
 .icon-btn { background: none; border: 0; min-width: 44px; min-height: 44px; }
+
+.seg { flex-wrap: wrap; margin-bottom: 4px; }
+.seg .btn { flex: 1; }
+.card pre { white-space: pre-wrap; word-break: break-word; max-height: 50vh; overflow: auto; }
+#tabs button { padding-left: 4px; padding-right: 4px; }

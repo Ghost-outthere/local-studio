@@ -2,7 +2,7 @@
 'use strict';
 
 const KEY = 'ls-token';
-const P = { token: localStorage.getItem(KEY) || '', tab: 'chats', chatId: null, chat: null, state: { running: [], approvals: [], live: {} }, models: [], attach: [], draft: {}, stream: null, post: { targets: {}, about: '', uploadId: '', name: '', when: '' } };
+const P = { token: localStorage.getItem(KEY) || '', tab: 'chats', sub: 'connectors', chatId: null, chat: null, state: { running: [], approvals: [], live: {} }, models: [], attach: [], draft: {}, stream: null, post: { targets: {}, about: '', uploadId: '', name: '', when: '' } };
 
 async function call(name, body) {
   let r;
@@ -72,14 +72,14 @@ function frame(title, { back, action } = {}) {
   clear($('#foot'));
   return clear($('#main'));
 }
-const TABS = [['chats', 'Chats'], ['queue', 'Post queue'], ['tasks', 'Tasks'], ['models', 'Models']];
+const TABS = [['chats', 'Chats'], ['queue', 'Posts'], ['tasks', 'Tasks'], ['tools', 'Tools'], ['models', 'Models']];
 function drawTabs() {
   const n = P.state.approvals.length;
   clear($('#tabs')).append(...TABS.map(([id, label]) => h('button', { class: P.tab === id ? 'on' : '', onclick: () => go(id) }, label, id === 'chats' && n ? ` (${n} to approve)` : '')));
 }
 function go(tab) {
   P.tab = tab; P.chatId = null; P.chat = null; P.editing = false; drawTabs();
-  ({ chats: viewChats, queue: viewQueue, tasks: viewTasks, models: viewModels })[tab]();
+  ({ chats: viewChats, queue: viewQueue, tasks: viewTasks, tools: viewTools, models: viewModels })[tab]();
 }
 
 // ---------------- pairing ----------------
@@ -200,7 +200,14 @@ function composer(running) {
       try { await call('send', { chatId: id, text: say.value, images: P.attach.map((u) => u.split(',')[1]), model: P.chat.model }); P.draft[id] = ''; say.value = ''; P.attach = []; P.state = await call('state'); await openChat(id); }
       finally { main.disabled = false; }
     }) }, 'Send');
-  clear($('#foot')).append(thumbs, h('div', { class: 'row' }, h('button', { class: 'btn', title: 'Add a photo', onclick: () => pick.click() }, '+'), h('div', { class: 'grow' }, say), main), pick);
+  const panel = h('div', { class: 'stack' });
+  const tools = h('button', { class: 'btn', title: 'Choose which connectors this chat can use', onclick: () => attempt(async () => {
+    if (panel.children.length) return clear(panel);
+    const list = await call('chatTools', { id });
+    put(clear(panel), h('div', { class: 'muted' }, list.length ? 'Connectors this chat can use' : 'No connectors are switched on. Use the Tools tab.'),
+      ...list.map((c) => { const b = h('button', { class: 'btn sm' + (c.on ? ' primary' : ''), onclick: () => attempt(async () => { c.on = !c.on; await call('setChatTool', { chatId: id, id: c.id, on: c.on }); b.className = 'btn sm' + (c.on ? ' primary' : ''); b.textContent = c.on ? 'On' : 'Off'; }) }, c.on ? 'On' : 'Off'); return h('div', { class: 'row' }, h('span', { class: 'grow one' }, `${c.icon || ''} ${c.name}`), b); }));
+  }) }, '🔌');
+  clear($('#foot')).append(panel, thumbs, h('div', { class: 'row' }, h('button', { class: 'btn', title: 'Add a photo', onclick: () => pick.click() }, '+'), tools, h('div', { class: 'grow' }, say), main), pick);
   showThumbs();
 }
 
@@ -316,6 +323,58 @@ async function viewTasks() {
       h('button', { class: 'btn sm', onclick: () => attempt(async () => { await call('toggleTask', { id: s.id, enabled: !s.enabled }); await viewTasks(); }) }, s.enabled ? 'Switch off' : 'Switch on')))));
   if (t.digest.length) main.append(h('h3', {}, 'Recent results'), ...t.digest.map((d) => h('button', { class: 'card tap', onclick: () => openChat(d.chatId) },
     h('div', { class: 'row' }, h('b', { class: 'grow one' }, d.name), h('span', { class: 'muted' }, ago(d.ts))), h('div', { class: d.error ? 'err' : 'muted' }, d.error || String(d.snippet || '').replace(/[*_`#]+/g, '')))));
+}
+// connectors, skills and plugins: switch on and off. Adding, editing and signing in happen on the PC.
+const STATE = { connected: ['Ready', 'ok'], connecting: ['Starting', 'warn'], error: ['Problem', 'err'], idle: ['', ''] };
+async function viewTools() {
+  const t = await attempt(() => call('tools'));
+  if (!t || P.tab !== 'tools') return;
+  const main = frame('Tools', { action: h('button', { class: 'btn sm', onclick: viewTools }, 'Refresh') });
+  main.append(h('div', { class: 'row seg' }, ...[['connectors', 'Connectors'], ['skills', 'Skills'], ['plugins', 'Plugins']].map(([id, label]) => h('button', { class: 'btn sm' + (P.sub === id ? ' primary' : ''), onclick: () => { P.sub = id; viewTools(); } }, label))));
+  const flip = (call_, item, extra) => attempt(async () => { await call(call_, { id: item.id, enabled: !item.enabled }); await viewTools(); });
+  if (P.sub === 'connectors') {
+    main.append(h('div', { class: 'muted' }, 'Connectors give the model things it can use on your PC. Adding or signing in to one is done on the PC.'));
+    const groups = [['Switched on', t.connectors.filter((c) => c.enabled)], ['Switched off', t.connectors.filter((c) => !c.enabled)]];
+    for (const [title, list] of groups) {
+      if (!list.length) continue;
+      main.append(h('h3', {}, title), ...list.map((c) => {
+        const [label, cls] = STATE[c.state] || STATE.idle;
+        return h('div', { class: 'card' },
+          h('div', { class: 'row' }, h('b', { class: 'grow one' }, `${c.icon || '🔌'} ${c.name}`), label && c.enabled ? h('span', { class: 'pill ' + cls }, label) : null),
+          h('div', { class: 'muted' }, [c.plugin ? `From the ${c.plugin} plugin. ` : '', c.description, c.tools ? ` ${c.tools} tools.` : ''].join('').trim()),
+          c.error ? h('div', { class: 'err' }, c.error) : null,
+          c.signedOut && c.enabled ? h('div', { class: 'muted' }, 'Needs signing in on the PC.') : null,
+          c.locked ? h('div', { class: 'muted' }, 'Shell can only be switched on at the PC.') : null,
+          h('div', { class: 'row', style: { marginTop: '8px' } },
+            c.locked ? null : h('button', { class: 'btn sm' + (c.enabled ? '' : ' primary'), onclick: () => flip('setConnector', c) }, c.enabled ? 'Switch off' : 'Switch on'),
+            c.enabled && c.id !== 'time' && c.state ? h('button', { class: 'btn sm', onclick: (e) => attempt(async () => { e.target.disabled = true; e.target.textContent = 'Testing…'; try { const r = await call('testConnector', { id: c.id }); toast(`Works: ${r.tools} tools found.`); } finally { await viewTools(); } }) }, 'Test') : null));
+      }));
+    }
+  } else if (P.sub === 'skills') {
+    main.append(h('div', { class: 'muted' }, 'Skills are instructions the model can follow when they fit. Writing your own is done on the PC.'));
+    if (!t.skills.length) main.append(h('div', { class: 'muted' }, 'No skills yet.'));
+    main.append(...t.skills.map((s) => {
+      const text = h('pre', { style: { display: 'none' } });
+      return h('div', { class: 'card' },
+        h('div', { class: 'row' }, h('b', { class: 'grow one' }, s.name), s.source !== 'You' ? h('span', { class: 'pill' }, s.source) : null),
+        h('div', { class: 'muted' }, s.description),
+        h('div', { class: 'row', style: { marginTop: '8px' } },
+          h('button', { class: 'btn sm' + (s.enabled ? '' : ' primary'), onclick: () => flip('setSkill', s) }, s.enabled ? 'Switch off' : 'Switch on'),
+          h('button', { class: 'btn sm', onclick: () => attempt(async () => { if (text.style.display === '') { text.style.display = 'none'; return; } if (!text.textContent) text.textContent = (await call('skillText', { id: s.id })).text; text.style.display = ''; }) }, 'Read')),
+        text);
+    }));
+    if (t.starters.length) main.append(h('h3', {}, 'Ready-made skills you can add'), ...t.starters.map((x) => h('div', { class: 'card' },
+      h('b', {}, x.name), h('div', { class: 'muted' }, x.description),
+      h('button', { class: 'btn sm primary', style: { marginTop: '8px' }, onclick: () => attempt(async () => { await call('installSkill', { id: x.id }); toast(`${x.name} added.`); await viewTools(); }) }, 'Add'))));
+  } else {
+    main.append(h('div', { class: 'muted' }, 'A plugin bundles skills and connectors. Installing or removing one is done on the PC.'));
+    if (!t.plugins.length) main.append(h('div', { class: 'muted' }, 'No plugins installed.'));
+    main.append(...t.plugins.map((p) => h('div', { class: 'card' },
+      h('div', { class: 'row' }, h('b', { class: 'grow one' }, p.name), p.version ? h('span', { class: 'muted' }, p.version) : null),
+      h('div', { class: 'muted' }, p.description),
+      h('div', { class: 'muted' }, `${p.skills} skills · ${p.connectors} connectors`),
+      h('button', { class: 'btn sm' + (p.enabled ? '' : ' primary'), style: { marginTop: '8px' }, onclick: () => flip('setPlugin', p) }, p.enabled ? 'Switch off' : 'Switch on'))));
+  }
 }
 async function viewModels() {
   frame('Models').append(h('div', { class: 'muted' }, 'Asking your PC…'));

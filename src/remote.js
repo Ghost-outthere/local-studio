@@ -131,6 +131,61 @@ const routes = {
   },
   queueRemove: async ({ id }) => { await deps.call('queue:remove', { id: need(id, 'The post') }); return true; },
   queueRun: async ({ id }) => { await deps.call('queue:run', { id: need(id, 'The post') }); return true; },
+  // ---- connectors, skills, plugins: switch on/off and look; adding, editing, deleting and signing in stay on the PC ----
+  tools: async () => {
+    const [conns, skills, plugins, starters] = await Promise.all([deps.call('connectors:list'), deps.call('skills:list'), deps.call('plugins:list'), deps.call('skills:catalog')]);
+    return {
+      connectors: conns.map((c) => ({
+        id: c.id, name: c.name, icon: c.icon, description: clip(c.description, 160), enabled: !!c.enabled, plugin: c.plugin,
+        tools: c.kind === 'builtin' ? c.tools.length : c.status?.tools, state: c.kind === 'builtin' ? 'connected' : c.status?.state, error: clip(c.status?.error, 160),
+        signedOut: !!(c.signIn && !c.signedIn), locked: c.id === 'shell' && shellBlocked() && !c.enabled,
+      })),
+      skills: skills.map((s) => ({ id: s.id, name: s.name, description: clip(s.description, 200), source: s.source, enabled: !!s.enabled })),
+      plugins: plugins.map((p) => ({ id: p.id, name: p.name, description: clip(p.description, 200), version: p.version, enabled: !!p.enabled, skills: p.skillCount, connectors: p.connectors?.length || 0 })),
+      starters: starters.filter((x) => !x.installed).map((x) => ({ id: x.id, name: x.name, description: clip(x.description, 200) })),
+    };
+  },
+  setConnector: async ({ id, enabled }) => {
+    const c = (await deps.call('connectors:list')).find((x) => x.id === need(id, 'The connector'));
+    if (!c) throw new Refused(404, 'That connector no longer exists.');
+    if (enabled && c.id === 'shell' && shellBlocked()) throw new Refused(403, 'Shell can only be turned on at the PC (or by allowing it for the phone in Settings).');
+    await deps.call('connectors:toggle', { id: c.id, enabled: !!enabled });
+    return true;
+  },
+  testConnector: async ({ id }) => {
+    const c = (await deps.call('connectors:list')).find((x) => x.id === need(id, 'The connector'));
+    if (!c) throw new Refused(404, 'That connector no longer exists.');
+    const r = await deps.call('connectors:test', { id: c.id }); // its own readable error comes back if it fails
+    return { tools: r.tools.length, names: r.tools.slice(0, 30) };
+  },
+  setSkill: async ({ id, enabled }) => {
+    if (!(await deps.call('skills:list')).some((x) => x.id === need(id, 'The skill'))) throw new Refused(404, 'That skill no longer exists.');
+    await deps.call('skills:toggle', { id, enabled: !!enabled });
+    return true;
+  },
+  skillText: async ({ id }) => { const s = await deps.call('skills:get', { id: need(id, 'The skill') }); if (!s) throw new Refused(404, 'That skill no longer exists.'); return { name: s.name, text: clip(s.text, 8000) }; },
+  installSkill: async ({ id }) => { // only the ready-made ones that come with Local Studio
+    if (!(await deps.call('skills:catalog')).some((x) => x.id === need(id, 'The skill') && !x.installed)) throw new Refused(404, 'That skill is not available to add.');
+    await deps.call('skills:installStarter', { id });
+    return true;
+  },
+  setPlugin: async ({ id, enabled }) => {
+    if (!(await deps.call('plugins:list')).some((x) => x.id === need(id, 'The plugin'))) throw new Refused(404, 'That plugin no longer exists.');
+    await deps.call('plugins:toggle', { id, enabled: !!enabled });
+    return true;
+  },
+  // which of the switched-on connectors one chat may use
+  chatTools: async ({ id }) => {
+    const c = chatOf(id), off = new Set(c.toolsOff || []);
+    return (await deps.call('connectors:list')).filter((x) => x.enabled).map((x) => ({ id: x.id, name: x.name, icon: x.icon, on: !off.has(x.id) }));
+  },
+  setChatTool: async ({ chatId, id, on }) => {
+    const c = chatOf(chatId), off = new Set(c.toolsOff || []);
+    if (!(await deps.call('connectors:list')).some((x) => x.id === need(id, 'The connector'))) throw new Refused(404, 'That connector no longer exists.');
+    on ? off.delete(id) : off.add(id);
+    await deps.call('chats:update', { id: chatId, patch: { toolsOff: [...off] } });
+    return true;
+  },
   queueDraft: async ({ model, about, targets }) => deps.call('queue:draft', { model: need(model, 'The model'), about: String(about || ''), targets: (Array.isArray(targets) ? targets : []).slice(0, 12).map((t) => ({ platform: String(t.platform), label: String(t.label) })) }),
 };
 
