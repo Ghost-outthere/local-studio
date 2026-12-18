@@ -2,7 +2,7 @@ const { app, session, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, Notific
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
-const { globalShortcut } = require('electron');
+const { globalShortcut, powerSaveBlocker } = require('electron');
 const { spawn } = require('child_process');
 
 const store = require('./store');
@@ -26,6 +26,7 @@ const starterSkills = require('./skill-catalog');
 const pluginCatalog = require('./plugin-catalog');
 const mcpImport = require('./mcp-import');
 const { spawnSync } = require('child_process');
+const remote = require('./remote');
 
 app.setName('Local Studio');
 if (process.env.LS_FAKE_MIC) { app.commandLine.appendSwitch('use-fake-device-for-media-stream'); app.commandLine.appendSwitch('use-fake-ui-for-media-stream'); }
@@ -50,7 +51,7 @@ function log(level, msg) {
 }
 process.on('uncaughtException', (e) => log('ERROR', 'uncaught: ' + (e?.stack || e)));
 process.on('unhandledRejection', (e) => log('ERROR', 'unhandled rejection: ' + (e?.stack || e)));
-const send = (ch, payload) => { if (win && !win.isDestroyed()) win.webContents.send(ch, payload); };
+const send = (ch, payload) => { if (win && !win.isDestroyed()) win.webContents.send(ch, payload); remote.event(ch, payload); };
 const appIcon = () => nativeImage.createFromBuffer(icon.png(256));
 
 function createWindow() {
@@ -80,7 +81,7 @@ function createWindow() {
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/i.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:')) { e.preventDefault(); if (/^https?:/i.test(url)) shell.openExternal(url); } });
   win.on('close', (e) => {
-    if (!quitting && store.getSettings().trayMode && (scheduler.activeCount() > 0 || postqueue.pending() > 0)) { e.preventDefault(); win.hide(); }
+    if (!quitting && store.getSettings().trayMode && (scheduler.activeCount() > 0 || postqueue.pending() > 0 || remote.on())) { e.preventDefault(); win.hide(); }
   });
   if (process.argv.includes('--dev')) win.webContents.openDevTools({ mode: 'detach' });
 }
@@ -92,6 +93,7 @@ function createTray() {
     { label: 'Open Local Studio', click: showWin },
     { label: `${scheduler.activeCount()} active schedule(s)`, enabled: false },
     { label: `${postqueue.pending()} video(s) waiting to post`, enabled: false },
+    { label: remote.on() ? 'Phone access is on' : 'Phone access is off', enabled: false },
     { type: 'separator' },
     { label: 'Quit', click: () => { quitting = true; app.quit(); } },
   ]);
@@ -101,17 +103,17 @@ function createTray() {
 function showWin() { if (!win || win.isDestroyed()) createWindow(); else { win.show(); win.focus(); } }
 
 // ---------- chat runs ----------
-function startRun(chat) {
+function startRun(chat, without) {
   const ac = new AbortController();
   runs.set(chat.id, { ac });
   send('chats:changed');
   agent.run({
-    chat, signal: ac.signal,
+    chat, signal: ac.signal, without,
     emit: (e) => { if (e.type === 'error') log('ERROR', `chat "${chat.title}" (${chat.model}): ${e.message}`); send('chat:event', { chatId: chat.id, ...e }); },
     approve: (req) => askApproval(chat, req, ac.signal),
   }).finally(() => {
     runs.delete(chat.id);
-    for (const [id, p] of pending) if (p.chatId === chat.id) { p.resolve('deny'); pending.delete(id); }
+    for (const [id, p] of pending) if (p.chatId === chat.id) { p.resolve('deny'); pending.delete(id); send('tool:done', { id }); }
     send('chats:changed');
   });
 }
@@ -120,8 +122,8 @@ function askApproval(chat, req, signal) {
   if (allowed.get(chat.id)?.has(req.key)) return Promise.resolve('allow');
   const id = store.uid();
   return new Promise((resolve) => {
-    pending.set(id, { resolve, chatId: chat.id, key: req.key });
-    signal.addEventListener('abort', () => { pending.delete(id); resolve('deny'); }, { once: true });
+    pending.set(id, { resolve, chatId: chat.id, key: req.key, req: { id, chatId: chat.id, ...req } });
+    signal.addEventListener('abort', () => { pending.delete(id); send('tool:done', { id }); resolve('deny'); }, { once: true });
     send('tool:request', { id, chatId: chat.id, ...req });
     if (win && !win.isVisible()) win.show();
   });
@@ -159,7 +161,8 @@ async function runScheduled(s) {
 }
 
 // ---------- IPC ----------
-const handle = (name, fn) => ipcMain.handle(name, async (_e, arg) => fn(arg || {}));
+const handlers = new Map(); // also what phone access calls, through its own short list
+const handle = (name, fn) => { handlers.set(name, fn); ipcMain.handle(name, async (_e, arg) => fn(arg || {})); };
 
 handle('app:info', () => ({ version: app.getVersion(), dataDir: store.dataDir(), host: ollama.getHost(), platform: process.platform }));
 handle('memory:list', () => notes.memory.list());
@@ -627,7 +630,7 @@ handle('files:read', async ({ paths }) => {
   return { files: all, skipped };
 });
 
-handle('chat:send', ({ chatId, text, images, files, model, skills: sk }) => {
+handle('chat:send', ({ chatId, text, images, files, model, skills: sk, without }) => {
   const chat = store.getChat(chatId);
   if (!chat) throw new Error('Chat not found');
   if (runs.has(chatId)) throw new Error('This chat is already generating.');
@@ -637,11 +640,11 @@ handle('chat:send', ({ chatId, text, images, files, model, skills: sk }) => {
   store.saveChat(chat);
   const r = store.getSettings().recentModels.filter((m) => m !== chat.model);
   store.setSettings({ recentModels: [chat.model, ...r].slice(0, 8) });
-  startRun(chat);
+  startRun(chat, without);
   return true;
 });
 handle('chat:stop', ({ chatId }) => runs.get(chatId)?.ac.abort());
-handle('chat:regenerate', ({ chatId }) => {
+handle('chat:regenerate', ({ chatId, without }) => {
   const chat = store.getChat(chatId);
   if (!chat || runs.has(chatId)) return false;
   let i = chat.messages.length;
@@ -649,7 +652,7 @@ handle('chat:regenerate', ({ chatId }) => {
   if (!i) return false;
   chat.messages.length = i;
   store.saveChat(chat);
-  startRun(chat);
+  startRun(chat, without);
   return true;
 });
 handle('chat:truncate', ({ chatId, index }) => {
@@ -667,6 +670,7 @@ handle('tool:answer', ({ id, decision }) => {
   pending.delete(id);
   if (decision === 'always') { if (!allowed.has(p.chatId)) allowed.set(p.chatId, new Set()); allowed.get(p.chatId).add(p.key); }
   p.resolve(decision === 'deny' ? 'deny' : 'allow');
+  send('tool:done', { id });
 });
 
 // connectors
@@ -877,6 +881,50 @@ handle('queue:draft', async ({ model, about, targets }) => {
   return targets.map((t, i) => ({ title: String(j[i]?.title || ''), caption: String(j[i]?.caption || '') }));
 });
 
+// ---------- phone access ----------
+let awake = null;
+// A sleeping PC cannot be reached, so while phone access is on it can be asked to stay awake.
+function keepAwake() {
+  const want = remote.on() && store.getSettings().remoteAwake !== false;
+  if (want && awake === null) awake = powerSaveBlocker.start('prevent-app-suspension');
+  else if (!want && awake !== null) { powerSaveBlocker.stop(awake); awake = null; }
+}
+const phonePort = () => Number(store.getSettings().remotePort) || 8765;
+async function phoneStatus() {
+  const s = store.getSettings();
+  return { enabled: !!s.remoteEnabled, on: remote.on(), error: remote.error(), shell: !!s.remoteShell, awake: s.remoteAwake !== false, port: phonePort(), devices: remote.devices(), tailscale: await remote.tailscale(phonePort()) };
+}
+async function phoneSwitch(on) {
+  if (on) await remote.start(phonePort());
+  else { await remote.unserve(phonePort()); await remote.stop(); }
+  keepAwake();
+}
+handle('remote:status', phoneStatus);
+handle('remote:set', async ({ enabled, shell: allowShell, awake: stayAwake }) => {
+  const patch = {};
+  if (enabled !== undefined) patch.remoteEnabled = !!enabled;
+  if (allowShell !== undefined) patch.remoteShell = !!allowShell;
+  if (stayAwake !== undefined) patch.remoteAwake = !!stayAwake;
+  store.setSettings(patch);
+  if (enabled !== undefined) { await phoneSwitch(!!enabled); log('INFO', `phone access switched ${enabled ? 'on' : 'off'}`); }
+  keepAwake();
+  return phoneStatus();
+});
+handle('remote:pair', () => { if (!remote.on()) throw new Error('Switch phone access on first.'); return remote.newCode(); });
+handle('remote:revoke', ({ id }) => remote.revoke(id));
+handle('remote:serve', () => remote.serve(phonePort()));
+function startPhoneAccess() {
+  remote.init({
+    userData: app.getPath('userData'), version: app.getVersion(), log,
+    settings: () => store.getSettings(), chat: (id) => store.getChat(id), icon: (size) => icon.png(size),
+    call: async (name, arg) => handlers.get(name)(arg || {}),
+    runningIds: () => [...runs.keys()], approvals: () => [...pending.values()].map((p) => p.req),
+    changed: () => send('remote:changed'),
+    external: (chatId) => send('chat:external', { chatId }), // the window reloads a chat the phone wrote in
+  });
+  if (store.getSettings().remoteEnabled) phoneSwitch(true).catch((e) => log('ERROR', 'phone access: ' + e.message));
+}
+
 // ---------- lifecycle ----------
 app.on('second-instance', showWin);
 app.whenReady().then(() => {
@@ -900,7 +948,8 @@ app.whenReady().then(() => {
     onChange: () => send('queue:changed'),
     notify: (title, body) => { log(/failed|missed/.test(title + body) ? 'ERROR' : 'INFO', `post queue: ${title} — ${String(body).slice(0, 200)}`); if (Notification.isSupported()) { const n = new Notification({ title, body: String(body).replace(/\s+/g, ' ').slice(0, 160), icon: appIcon() }); n.on('click', () => { showWin(); send('navigate', { view: 'queue' }); }); n.show(); } },
   });
+  startPhoneAccess();
   if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs });
 });
 app.on('before-quit', () => { quitting = true; scheduler.stop(); postqueue.stop(); mcp.closeAll(); for (const r of runs.values()) r.ac.abort(); });
-app.on('window-all-closed', () => { if (quitting || (scheduler.activeCount() === 0 && postqueue.pending() === 0) || !store.getSettings().trayMode) app.quit(); });
+app.on('window-all-closed', () => { if (quitting || (scheduler.activeCount() === 0 && postqueue.pending() === 0 && !remote.on()) || !store.getSettings().trayMode) app.quit(); });

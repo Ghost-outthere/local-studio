@@ -914,6 +914,36 @@ function onPullEvent(p) {
 }
 
 // =============== SETTINGS ===============
+// Settings → Phone access
+let phoneRow = null, phoneCode = null;
+async function drawPhone(box, row = phoneRow) {
+  phoneRow = row;
+  let p; try { p = await api('remote:status'); } catch (e) { box.textContent = cleanErr(e); return; }
+  const change = async (patch) => { try { await api('remote:set', patch); } catch (e) { toast(cleanErr(e), 'err'); } drawPhone(box); };
+  clear(box).append(row('Use Local Studio from your phone', 'Chat, approve actions, post videos and check tasks while you are away. Your PC does the work, so it has to be on with Local Studio running.', toggle(p.enabled, (v) => change({ enabled: v }))));
+  if (!p.enabled) return;
+  if (p.error) box.append(h('div', { class: 'notice' }, p.error));
+  const t = p.tailscale;
+  let address;
+  if (t.url) address = row('Address for your phone', 'Open this in Chrome on your phone, with Tailscale on there too. Then choose “Add to Home screen” in Chrome’s menu.', h('div', { class: 'row' }, h('code', { dataset: { address: '1' } }, t.url), h('button', { class: 'btn', onclick: () => { navigator.clipboard.writeText(t.url); toast('Address copied.'); } }, 'Copy')));
+  else if (t.state === 'missing') address = row('Step 1: install Tailscale', 'A free private network between your own devices, so nothing is opened to the internet. Install it on this PC and your phone and sign in to both with the same account. Then come back to this screen.', h('button', { class: 'btn', onclick: () => api('app:openExternal', { url: 'https://tailscale.com/download' }) }, 'Get Tailscale'));
+  else if (t.state === 'stopped') address = row('Step 2: sign in to Tailscale', 'Tailscale is installed but not connected. Open it from the Windows tray and sign in.', h('button', { class: 'btn', onclick: () => drawPhone(box) }, 'Check again'));
+  else address = row('Step 3: make the address', t.taken ? 'Tailscale is already serving something else on this PC, so it is left alone.' : 'Gives this PC a private HTTPS address that only your own Tailscale devices can open.', h('button', { class: 'btn primary', disabled: t.taken, onclick: async (e) => {
+    e.target.disabled = true;
+    try { const r = await api('remote:serve'); if (r.enable) { api('app:openExternal', { url: r.enable }); toast('Turn on HTTPS on the Tailscale page that opened, then press the button again.'); } } catch (err) { toast(cleanErr(err), 'err'); }
+    drawPhone(box);
+  } }, 'Create address'));
+  box.append(address);
+  const code = phoneCode && phoneCode.expires > Date.now() && !p.devices.some((d) => d.created > phoneCode.made) ? phoneCode : null;
+  box.append(row('Pair a phone', code ? 'Type this on your phone. It works once, for 10 minutes.' : 'Makes a one-time code to type on your phone.', code
+    ? h('code', { dataset: { code: '1' }, style: { fontSize: '22px', letterSpacing: '2px' } }, code.code)
+    : h('button', { class: 'btn', onclick: async () => { try { phoneCode = { ...(await api('remote:pair')), made: Date.now() - 1000 }; } catch (e) { toast(cleanErr(e), 'err'); } drawPhone(box); } }, 'Pair a phone')));
+  for (const d of p.devices) box.append(row(d.name, `Paired ${ago(d.created)} · last used ${ago(d.seen)}`, h('button', { class: 'btn', onclick: async () => { if (await confirmBox(`Unpair ${d.name}?`, 'It will need a new code to use Local Studio again.', 'Unpair')) { await api('remote:revoke', { id: d.id }); drawPhone(box); } } }, 'Unpair')));
+  box.append(
+    row('Let the phone run Shell commands', 'Off: replies started from the phone have no Shell connector, and Shell requests can only be approved here. Other connectors work as they do on this PC.', toggle(p.shell, (v) => change({ shell: v }))),
+    row('Keep this PC awake', 'A sleeping PC cannot be reached. The screen can still switch off.', toggle(p.awake, (v) => change({ awake: v }))));
+}
+
 async function viewSettings() {
   const s = S.settings;
   const info = await api('app:info');
@@ -998,6 +1028,7 @@ async function viewSettings() {
       })()),
       row('Keep running in the tray', 'Closing the window keeps schedules running, and queued posts going out, while there are any.', toggle(s.trayMode, (v) => set({ trayMode: v }))),
       row('Start with Windows', 'Starts hidden in the tray so schedules run after a reboot.', toggle(s.launchAtLogin, (v) => set({ launchAtLogin: v })))),
+    h('div', { class: 'sect' }, h('h3', {}, 'Phone access'), (() => { const box = h('div', { dataset: { phone: '1' } }); drawPhone(box, row); return box; })()),
     h('div', { class: 'sect' }, h('h3', {}, 'Quick ask'),
       row('Quick-ask hotkey', 'Press it anywhere in Windows to open a small box, ask a question and get an answer with your default model. The chat is saved here.', toggle(s.quickEnabled !== false, async (v) => { await set({ quickEnabled: v }); const r = await api('quick:rebind'); if (v && !r.ok) toast('That hotkey is taken by another program. Pick a different one.', 'err'); })),
       row('Shortcut', 'For example Control+Shift+Space or Control+Alt+K.', h('input', { value: s.quickHotkey || 'Control+Shift+Space', style: { width: '200px' }, onchange: async (e) => { await set({ quickHotkey: e.target.value.trim() || 'Control+Shift+Space' }); const r = await api('quick:rebind'); toast(r.ok ? 'Hotkey updated.' : 'Could not use that shortcut — it may be taken or mistyped.', r.ok ? undefined : 'err'); } }))),

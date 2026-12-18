@@ -365,8 +365,8 @@ function projectContext(chat) {
 }
 
 // `only` narrows the switched-on connectors further; the ones it turns down are not even started, and are listed in `left`.
-async function build({ chat, warn = () => {}, only }) {
-  const off = new Set(chat.toolsOff || []);
+async function build({ chat, warn = () => {}, only, without = [] }) {
+  const off = new Set([...(chat.toolsOff || []), ...without]);
   const defs = [];
   const byName = {};
   const add = (name, def, entry) => {

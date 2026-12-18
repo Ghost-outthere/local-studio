@@ -13,8 +13,9 @@ const INVOKE = new Set([
   'voice:transcribe', 'colibri:status', 'colibri:start', 'colibri:stop', 'colibri:use', 'social:status', 'social:save', 'social:signin', 'social:cancel', 'social:signout', 'social:rename', 'update:state', 'update:check', 'update:install',
   'queue:list', 'queue:add', 'queue:remove', 'queue:run', 'queue:pickFile', 'queue:draft',
   'schedules:list', 'schedules:save', 'schedules:delete', 'schedules:toggle', 'schedules:run',
+  'remote:status', 'remote:set', 'remote:pair', 'remote:revoke', 'remote:serve',
 ]);
-const EVENTS = new Set(['quick:event', 'compare:event', 'chat:event', 'chats:changed', 'tool:request', 'models:pull', 'schedules:changed', 'queue:changed', 'library:progress', 'update:state', 'navigate']);
+const EVENTS = new Set(['quick:event', 'compare:event', 'chat:event', 'chats:changed', 'tool:request', 'models:pull', 'schedules:changed', 'queue:changed', 'library:progress', 'update:state', 'navigate', 'tool:done', 'chat:external', 'remote:changed']);
 
 contextBridge.exposeInMainWorld('ls', {
   pathForFile: (f) => { try { return webUtils.getPathForFile(f); } catch { return ''; } },

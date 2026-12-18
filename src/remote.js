@@ -1,0 +1,300 @@
+// Phone access: a small web server that lets a paired phone use this app. It listens on this computer only (127.0.0.1);
+// Tailscale carries it to the phone over the user's own private network with HTTPS, so nothing is opened on the router.
+// The phone can do only what is listed in `routes` below: it never names files or settings on the PC.
+const fs = require('fs');
+const path = require('path');
+const http = require('http');
+const crypto = require('crypto');
+const { execFile } = require('child_process');
+
+const CODE_LIFE = 10 * 60000, CODE_TRIES = 5;
+const MAX_JSON = 20 * 1024 * 1024, MAX_VIDEO = 1024 * 1024 * 1024;
+const VIDEO = /\.(mp4|mov|webm|mkv|m4v)$/i;
+const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // nothing that reads like something else
+
+let deps = null, server = null, lastError = '', pairing = null;
+const streams = new Set(); // { res, device }
+const live = new Map(); // chatId -> what a reply in progress has said so far
+
+const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
+const file = (n) => path.join(deps.userData, n);
+const uploads = () => file('phone-uploads');
+function devices() { try { const a = JSON.parse(fs.readFileSync(file('remote-devices.json'), 'utf8')); return Array.isArray(a) ? a : []; } catch { return []; } }
+function saveDevices(a) { const f = file('remote-devices.json'); fs.writeFileSync(f + '.tmp', JSON.stringify(a, null, 2)); fs.renameSync(f + '.tmp', f); }
+
+class Refused extends Error { constructor(status, message) { super(message); this.status = status; } }
+
+// ---------------- pairing ----------------
+function newCode() {
+  const code = Array.from(crypto.randomBytes(8), (b) => ALPHABET[b % ALPHABET.length]).join('');
+  pairing = { code, expires: Date.now() + CODE_LIFE, tries: 0 };
+  return { code: code.slice(0, 4) + '-' + code.slice(4), expires: pairing.expires };
+}
+function pair({ code, name }) {
+  if (!pairing || Date.now() > pairing.expires) { pairing = null; throw new Refused(403, 'No pairing code is active. On your PC, press “Pair a phone”.'); }
+  const given = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (given !== pairing.code) {
+    if (++pairing.tries >= CODE_TRIES) { pairing = null; throw new Refused(403, 'Too many wrong codes. Make a new one on your PC.'); }
+    throw new Refused(403, 'That code is not right.');
+  }
+  pairing = null; // one phone per code
+  const token = crypto.randomBytes(32).toString('base64url');
+  const d = { id: crypto.randomBytes(6).toString('hex'), name: String(name || 'Phone').slice(0, 60), hash: sha(token), created: Date.now(), seen: Date.now() };
+  saveDevices([...devices(), d]);
+  deps.log('INFO', `phone access: paired “${d.name}”`);
+  deps.changed();
+  return { token };
+}
+function who(req) {
+  const m = /^Bearer ([\w-]{20,100})$/.exec(req.headers.authorization || '');
+  const list = devices(), d = m && list.find((x) => x.hash === sha(m[1]));
+  if (!d) throw new Refused(401, 'This phone is not paired.');
+  if (Date.now() - d.seen > 60000) { d.seen = Date.now(); saveDevices(list); }
+  return d;
+}
+function revoke(id) {
+  saveDevices(devices().filter((d) => d.id !== id));
+  for (const s of streams) if (s.device === id) { s.res.end(); streams.delete(s); }
+  deps.changed();
+  return true;
+}
+
+// ---------------- what the phone sees ----------------
+const clip = (s, n) => (String(s || '').length > n ? String(s).slice(0, n) + '…' : String(s || ''));
+function message(m) {
+  return {
+    id: m.id, role: m.role, ts: m.ts, model: m.model, name: m.name,
+    content: m.role === 'tool' ? clip(m.content, 1500) : m.content || '',
+    thinking: m.thinking ? clip(m.thinking, 4000) : undefined,
+    calls: m.tool_calls?.map((t) => t.name),
+    pictures: m.images?.length || undefined,
+    files: m.files?.map((f) => f.name),
+    made: m.gen?.map((g) => g.kind || 'picture'),
+  };
+}
+const shellBlocked = () => !deps.settings().remoteShell;
+const without = () => (shellBlocked() ? ['shell'] : []);
+function approvals() {
+  return deps.approvals().map((a) => ({ id: a.id, chatId: a.chatId, connector: a.connector, tool: a.tool, args: clip(JSON.stringify(a.args || {}, null, 2), 4000), risk: a.risk, blocked: shellBlocked() && String(a.name).startsWith('shell__') }));
+}
+const need = (v, what) => { if (typeof v !== 'string' || !v) throw new Refused(400, what + ' is missing.'); return v; };
+const chatOf = (id) => { const c = deps.chat(need(id, 'The chat')); if (!c) throw new Refused(404, 'That chat no longer exists.'); return c; };
+function uploaded(id) {
+  const f = path.join(uploads(), path.basename(need(id, 'The video')));
+  if (!VIDEO.test(f) || !fs.existsSync(f)) throw new Refused(400, 'That video is not on the PC any more. Choose it again.');
+  return f;
+}
+const pictures = (a) => (Array.isArray(a) ? a : []).filter((b) => typeof b === 'string' && /^(iVBORw0KGgo|\/9j\/)[A-Za-z0-9+/=]*$/.test(b)).slice(0, 4);
+
+const routes = {
+  state: async () => ({ version: deps.version, running: deps.runningIds(), approvals: approvals(), live: Object.fromEntries(live), shell: !shellBlocked() }),
+  chats: async () => (await deps.call('chats:list')).slice(0, 100).map((c) => ({ id: c.id, title: c.title, model: c.model, updated: c.updated, preview: c.preview })),
+  chat: async ({ id }) => { const c = chatOf(id); return { id: c.id, title: c.title, model: c.model, messages: c.messages.slice(-60).map(message), earlier: Math.max(0, c.messages.length - 60) }; },
+  // the PC's own choice of model first, as a new chat there would have
+  newChat: async ({ model }) => { const s = deps.settings(); return { id: (await deps.call('chats:create', { model: s.defaultModel || s.recentModels?.[0] || String(model || '') })).id }; },
+  send: async ({ chatId, text, images, model }) => {
+    chatOf(chatId);
+    const t = String(text || ''), pics = pictures(images);
+    if (!t.trim() && !pics.length) throw new Refused(400, 'Write something first.');
+    await deps.call('chat:send', { chatId, text: t, images: pics, model: model ? String(model) : undefined, without: without() });
+    deps.external(chatId);
+    return true;
+  },
+  regenerate: async ({ chatId }) => { chatOf(chatId); const ok = await deps.call('chat:regenerate', { chatId, without: without() }); deps.external(chatId); return ok; },
+  stop: async ({ chatId }) => { await deps.call('chat:stop', { chatId: need(chatId, 'The chat') }); return true; },
+  answer: async ({ id, decision }) => {
+    const a = approvals().find((x) => x.id === id);
+    if (!a) throw new Refused(404, 'That request has already been answered.');
+    if (!['once', 'always', 'deny'].includes(decision)) throw new Refused(400, 'Unknown answer.');
+    if (a.blocked && decision !== 'deny') throw new Refused(403, 'Shell commands can only be approved on the PC.');
+    await deps.call('tool:answer', { id, decision });
+    return true;
+  },
+  models: async () => {
+    const [l, ps] = await Promise.all([deps.call('models:list'), deps.call('models:ps')]);
+    const loaded = new Set(ps.map((m) => m.name));
+    return l.models.filter((m) => !m.embedding && m.chat !== false).map((m) => ({ name: m.name, display: m.display, provider: m.provider || 'ollama', size: m.sizeLabel, vision: !!m.vision, loaded: loaded.has(m.name) || (m.provider === 'colibri' && !m.offline) }));
+  },
+  unload: async ({ name }) => { await deps.call('models:unload', { name: need(name, 'The model') }); return true; },
+  colibri: async () => { const s = await deps.call('colibri:status'); return { enabled: s.enabled, installed: s.installed, running: s.running, loading: s.loading || '', models: s.models || [] }; },
+  colibriStart: async () => { deps.call('colibri:start').catch((e) => deps.log('ERROR', 'phone access: Colibri did not start: ' + e.message)); return true; },
+  tasks: async () => ({ schedules: (await deps.call('schedules:list')).map((s) => ({ id: s.id, name: s.name, describe: s.describe, enabled: s.enabled, nextRun: s.nextRun })), digest: (deps.settings().digest || []).slice(0, 15).map((d) => ({ name: d.name, chatId: d.chatId, ts: d.ts, error: d.error, snippet: d.snippet })) }),
+  runTask: async ({ id }) => { await deps.call('schedules:run', { id: need(id, 'The task') }); return true; },
+  toggleTask: async ({ id, enabled }) => { await deps.call('schedules:toggle', { id: need(id, 'The task'), enabled: !!enabled }); return true; },
+  queue: async () => ({
+    items: (await deps.call('queue:list')).map((it) => ({ id: it.id, name: path.basename(it.path), when: it.when, targets: it.targets.map((t) => ({ label: t.label, platform: t.platform, status: t.status, result: t.result, title: t.fields?.title || t.fields?.caption || '' })) })),
+    accounts: (await deps.call('social:status')).accounts.map((a) => ({ id: a.id, platform: a.platform, label: a.label })),
+  }),
+  queueAdd: async ({ uploadId, when, targets }) => {
+    const it = await deps.call('queue:add', { post: { path: uploaded(uploadId), when: Number(when), targets: (Array.isArray(targets) ? targets : []).map((t) => ({ accountId: String(t.accountId), fields: t.fields || {} })) } });
+    return { id: it.id };
+  },
+  queueRemove: async ({ id }) => { await deps.call('queue:remove', { id: need(id, 'The post') }); return true; },
+  queueRun: async ({ id }) => { await deps.call('queue:run', { id: need(id, 'The post') }); return true; },
+  queueDraft: async ({ model, about, targets }) => deps.call('queue:draft', { model: need(model, 'The model'), about: String(about || ''), targets: (Array.isArray(targets) ? targets : []).slice(0, 12).map((t) => ({ platform: String(t.platform), label: String(t.label) })) }),
+};
+
+// ---------------- events ----------------
+// Reply progress is kept as well as passed on, so a phone that joins (or comes back) mid-reply sees what was said so far.
+function event(channel, p) {
+  if (!server) return;
+  let out = null;
+  if (channel === 'chat:event') {
+    const id = p.chatId;
+    if (p.type === 'start') live.set(id, { content: '', thinking: '', status: '', notices: [] });
+    const l = live.get(id);
+    if (l && p.type === 'delta') { l.content += p.content || ''; l.thinking = clip(l.thinking + (p.thinking || ''), 4000); }
+    if (l && p.type === 'status') l.status = p.text;
+    if (l && p.type === 'notice') l.notices.push(p.text);
+    if (l && (p.type === 'assistant' || p.type === 'tool')) { l.content = ''; l.thinking = ''; l.status = ''; }
+    if (p.type === 'done' || p.type === 'stopped') live.delete(id);
+    out = { type: 'chat', chatId: id, kind: p.type, content: p.content, thinking: p.thinking, text: p.text, message: p.type === 'error' ? p.message : undefined };
+  } else if (channel === 'tool:request' || channel === 'tool:done') out = { type: 'approvals' };
+  else if (channel === 'chats:changed') out = { type: 'chats' };
+  else if (channel === 'queue:changed') out = { type: 'queue' };
+  else if (channel === 'schedules:changed') out = { type: 'tasks' };
+  if (!out || !streams.size) return;
+  const line = `data: ${JSON.stringify(out)}\n\n`;
+  for (const s of streams) s.res.write(line);
+}
+
+// ---------------- http ----------------
+const PAGES = {
+  '/': ['phone/index.html', 'text/html'], '/app.js': ['phone/app.js', 'text/javascript'], '/style.css': ['phone/style.css', 'text/css'],
+  '/util.js': ['renderer/util.js', 'text/javascript'],
+};
+const HEADERS = {
+  'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY', 'cache-control': 'no-store',
+  'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'",
+};
+const answer = (res, status, type, body) => { res.writeHead(status, { ...HEADERS, 'content-type': type + (type.startsWith('image/') ? '' : '; charset=utf-8') }); res.end(body); };
+const json = (res, status, o) => answer(res, status, 'application/json', JSON.stringify(o ?? null));
+
+// Only our own names: a web page elsewhere that points its domain at this computer is turned away.
+function checkHost(req) {
+  const host = String(req.headers.host || '').toLowerCase();
+  const name = host.replace(/:\d+$/, '');
+  if (!(name === '127.0.0.1' || name === 'localhost' || name.endsWith('.ts.net'))) throw new Refused(421, 'Unknown address.');
+  const origin = req.headers.origin;
+  if (origin) { let o = ''; try { o = new URL(origin).host.toLowerCase(); } catch {} if (o !== host) throw new Refused(403, 'Not allowed from another site.'); }
+}
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    if (!String(req.headers['content-type'] || '').startsWith('application/json')) return reject(new Refused(415, 'Expected JSON.'));
+    const parts = []; let n = 0;
+    req.on('data', (d) => { n += d.length; if (n > MAX_JSON) { reject(new Refused(413, 'That is too large to send.')); req.destroy(); } else parts.push(d); });
+    req.on('end', () => { try { const o = JSON.parse(Buffer.concat(parts).toString('utf8') || '{}'); resolve(o && typeof o === 'object' ? o : {}); } catch { reject(new Refused(400, 'Unreadable request.')); } });
+    req.on('error', reject);
+  });
+}
+async function receiveVideo(req, url) {
+  const name = String(url.searchParams.get('name') || '');
+  const ext = (VIDEO.exec(name) || [])[0];
+  if (!ext) throw new Refused(400, 'Only .mp4, .mov, .webm, .mkv and .m4v videos can be sent.');
+  if (Number(req.headers['content-length']) > MAX_VIDEO) throw new Refused(413, 'Videos from the phone can be at most 1 GB.');
+  const base = name.slice(0, -ext.length).replace(/[^\w \-()]+/g, '_').trim().slice(0, 60) || 'video';
+  const id = `${base} ${crypto.randomBytes(3).toString('hex')}${ext.toLowerCase()}`;
+  fs.mkdirSync(uploads(), { recursive: true });
+  const dest = path.join(uploads(), id), part = dest + '.part';
+  try {
+    let n = 0;
+    await require('stream/promises').pipeline(req, async function* (src) { for await (const d of src) { n += d.length; if (n > MAX_VIDEO) throw new Refused(413, 'Videos from the phone can be at most 1 GB.'); yield d; } }, fs.createWriteStream(part));
+    if (!n) throw new Refused(400, 'The video arrived empty.');
+    fs.renameSync(part, dest);
+  } finally { fs.rmSync(part, { force: true }); }
+  return { uploadId: id };
+}
+// videos sent from the phone that no queued post uses any more
+function tidy(queued) {
+  const used = new Set(queued.map((it) => path.resolve(it.path)));
+  let names = []; try { names = fs.readdirSync(uploads()); } catch {}
+  for (const n of names) { const f = path.join(uploads(), n); try { if (!used.has(path.resolve(f)) && Date.now() - fs.statSync(f).mtimeMs > 86400000) fs.unlinkSync(f); } catch {} }
+}
+
+async function handle(req, res) {
+  try {
+    checkHost(req);
+    const url = new URL(req.url, 'http://x');
+    if (req.method === 'GET') {
+      if (PAGES[url.pathname]) return answer(res, 200, PAGES[url.pathname][1], fs.readFileSync(path.join(__dirname, PAGES[url.pathname][0])));
+      if (url.pathname === '/manifest.json') return json(res, 200, { name: 'Local Studio', short_name: 'Local Studio', start_url: '/', display: 'standalone', background_color: '#1f1e1b', theme_color: '#1f1e1b', icons: [192, 512].map((s) => ({ src: `/icon-${s}.png`, sizes: `${s}x${s}`, type: 'image/png' })) });
+      const icon = /^\/icon-(192|512)\.png$/.exec(url.pathname);
+      if (icon) return answer(res, 200, 'image/png', deps.icon(Number(icon[1])));
+      if (url.pathname === '/api/events') {
+        const d = who(req);
+        res.writeHead(200, { ...HEADERS, 'content-type': 'text/event-stream' });
+        res.write(': hello\n\n');
+        const s = { res, device: d.id }, beat = setInterval(() => res.write(': still here\n\n'), 20000);
+        streams.add(s);
+        res.on('close', () => { clearInterval(beat); streams.delete(s); });
+        return;
+      }
+    } else if (req.method === 'POST') {
+      if (url.pathname === '/api/pair') return json(res, 200, pair(await readJson(req)));
+      who(req);
+      if (url.pathname === '/api/upload') return json(res, 200, await receiveVideo(req, url));
+      const name = url.pathname.replace('/api/', '');
+      if (url.pathname.startsWith('/api/') && Object.hasOwn(routes, name)) return json(res, 200, await routes[name](await readJson(req)));
+    }
+    throw new Refused(404, 'Not found.');
+  } catch (e) {
+    if (res.headersSent) return res.end();
+    req.resume();
+    json(res, e.status || 400, { error: String(e.message || e) });
+  }
+}
+
+// ---------------- on / off ----------------
+function init(d) { deps = d; }
+async function start(port) {
+  await stop();
+  lastError = '';
+  const s = http.createServer(handle);
+  s.requestTimeout = 30 * 60000; // a long video over a phone connection
+  try { await new Promise((res, rej) => { s.once('error', rej); s.listen(port, '127.0.0.1', res); }); server = s; }
+  catch (e) { lastError = e.code === 'EADDRINUSE' ? `Port ${port} is already used by another program.` : e.message; }
+  if (server) { try { tidy(await deps.call('queue:list')); } catch {} }
+  return !!server;
+}
+async function stop() {
+  for (const s of streams) s.res.end();
+  streams.clear(); live.clear(); pairing = null;
+  if (server) { const s = server; server = null; s.closeAllConnections(); await new Promise((r) => s.close(r)); }
+}
+const on = () => !!server;
+
+// ---------------- tailscale ----------------
+const exe = () => [path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Tailscale', 'tailscale.exe')].find((f) => fs.existsSync(f)) || '';
+const run = (args, ms = 8000) => new Promise((resolve) => {
+  const fake = process.env.LS_TAILSCALE; // tests: a script standing in for tailscale.exe
+  execFile(fake ? process.execPath : exe(), fake ? [fake, ...args] : args, { windowsHide: true, timeout: ms, env: { ...process.env, ...(fake ? { ELECTRON_RUN_AS_NODE: '1' } : {}) } }, (err, out, errOut) => resolve({ ok: !err, out: String(out || ''), all: `${out || ''}\n${errOut || ''}`.trim() }));
+});
+const parse = (s) => { try { return JSON.parse(s); } catch { return null; } };
+// what HTTPS address, if any, Tailscale forwards to our port
+async function tailscale(port) {
+  if (!process.env.LS_TAILSCALE && !exe()) return { state: 'missing' };
+  const st = parse((await run(['status', '--json'])).out);
+  if (st?.BackendState !== 'Running') return { state: 'stopped' };
+  const name = String(st.Self?.DNSName || '').replace(/\.$/, '');
+  const web = parse((await run(['serve', 'status', '--json'])).out)?.Web || {};
+  const root = web[`${name}:443`]?.Handlers?.['/']?.Proxy || '';
+  const ours = root === `http://127.0.0.1:${port}`;
+  return { state: 'ready', url: ours ? 'https://' + name : '', taken: !!root && !ours };
+}
+async function serve(port) {
+  const t = await tailscale(port);
+  if (t.state !== 'ready') throw new Error(t.state === 'missing' ? 'Install Tailscale on this PC first.' : 'Open Tailscale and sign in first.');
+  if (t.taken) throw new Error('Tailscale is already serving something else on this PC at its HTTPS address, so it was left alone.');
+  const r = await run(['serve', '--bg', String(port)], 20000);
+  const after = await tailscale(port);
+  if (after.url) return after;
+  const link = /https:\/\/login\.tailscale\.com\/\S+/.exec(r.all);
+  if (link) return { ...after, enable: link[0] };
+  throw new Error(clip(r.all || 'Tailscale did not set up the address.', 400));
+}
+async function unserve(port) { if ((await tailscale(port)).url) await run(['serve', '--https=443', 'off']); }
+
+module.exports = {
+  init, start, stop, on, event, newCode, revoke, tailscale, serve, unserve,
+  devices: () => devices().map(({ hash, ...d }) => d), error: () => lastError,
+};

@@ -24,6 +24,7 @@ const DEFAULTS = {
   updateUrl: '', autoUpdate: true,
   colibriEnabled: true, colibriUrl: 'http://127.0.0.1:8000', colibriKey: '', colibriLast: [], colibriModel: '',
   memoryEnabled: true,
+  remoteEnabled: false, remotePort: 8765, remoteShell: false, remoteAwake: true,
   quickEnabled: true, quickHotkey: 'Control+Shift+Space', digest: [],
   comfyEnabled: true, comfyUrl: 'http://127.0.0.1:8188', comfyDir: '', comfyCheckpoint: '', comfyImagePreset: '', comfyVideoPreset: '', comfyFree: true, comfyVideoLast: [], comfySize: 1024,
   torEnabled: false, torProxy: '127.0.0.1:9150',

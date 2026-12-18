@@ -189,7 +189,7 @@ async function summarize(chat, removed, signal) {
   return text;
 }
 
-async function run({ chat, signal, emit, approve, unattended = false, allowActions = false, useTools = true }) {
+async function run({ chat, signal, emit, approve, unattended = false, allowActions = false, useTools = true, without }) {
   const settings = store.getSettings();
   const info = await ollama.modelInfo(chat.model);
   const noop = () => {};
@@ -203,7 +203,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
   const buildReg = async () => {
     const said = chat.messages.filter((m) => m.role === 'user').map((m) => m.content).join('\n');
     const only = backends.owns(chat.model) ? (c) => namesConnector(c.name, said) : undefined;
-    reg = await tools.build({ chat, warn: (text) => emit({ type: 'notice', text }), only });
+    reg = await tools.build({ chat, warn: (text) => emit({ type: 'notice', text }), only, without });
   };
   let partial = null;
   let sources = [];

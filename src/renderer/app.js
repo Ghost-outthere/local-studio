@@ -153,6 +153,10 @@ async function go(view) {
   window.ls.on('update:state', onUpdateState);
   api('update:state').then(onUpdateState).catch(() => {});
   window.ls.on('chats:changed', () => refreshChats());
+  // a request answered on the phone, or one that no longer matters, leaves the screen here too
+  window.ls.on('tool:done', ({ id }) => { if (!S.approvals.some((a) => a.id === id)) return; S.approvals = S.approvals.filter((a) => a.id !== id); if (S.view === 'chat') renderThread(); });
+  window.ls.on('chat:external', async ({ chatId }) => { await refreshChats(); if (S.view === 'chat' && S.chatId === chatId) { S.chat = await api('chats:get', { id: chatId }); renderThread(); syncControls(); } });
+  window.ls.on('remote:changed', () => { const box = document.querySelector('[data-phone]'); if (box) drawPhone(box); });
   window.ls.on('schedules:changed', () => { refreshScheduleCount(); if (S.view === 'schedules') viewSchedules(); });
   window.ls.on('navigate', (n) => (n.view ? go(n.view) : n.chat && refreshChats().then(() => openChat(n.chat))));
   window.ls.on('queue:changed', () => { refreshQueueCount(); if (S.view === 'queue') viewQueue(); });

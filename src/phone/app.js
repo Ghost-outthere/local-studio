@@ -1,0 +1,338 @@
+// The phone screens. Everything is asked of the PC; nothing but the pairing token is kept here.
+'use strict';
+
+const KEY = 'ls-token';
+const P = { token: localStorage.getItem(KEY) || '', tab: 'chats', chatId: null, chat: null, state: { running: [], approvals: [], live: {} }, models: [], attach: [], draft: {}, stream: null, post: { targets: {}, about: '', uploadId: '', name: '', when: '' } };
+
+async function call(name, body) {
+  let r;
+  try { r = await fetch('/api/' + name, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + P.token }, body: JSON.stringify(body || {}) }); }
+  catch { throw new Error('Can’t reach your PC. Check that it is awake and Tailscale is on.'); }
+  const j = await r.json().catch(() => null);
+  if (r.status === 401) { forget(); throw new Error('This phone is no longer paired.'); }
+  if (!r.ok) throw new Error(j?.error || 'The PC could not do that.');
+  return j;
+}
+const attempt = async (fn) => { try { return await fn(); } catch (e) { toast(e.message, 'err'); } };
+const put = (el, ...kids) => el.append(...kids.filter(Boolean)); // append() would print a missing one as “null”
+function forget() { P.token = ''; localStorage.removeItem(KEY); P.stream?.abort(); showPair(); }
+
+// ---------------- live updates ----------------
+async function listen() {
+  P.stream?.abort();
+  const ac = (P.stream = new AbortController());
+  try {
+    const r = await fetch('/api/events', { headers: { authorization: 'Bearer ' + P.token }, signal: ac.signal });
+    if (r.status === 401) return forget();
+    const reader = r.body.getReader(), dec = new TextDecoder();
+    await refresh(); // whatever happened while we were away
+    let buf = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf('\n\n')) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 2); if (line.startsWith('data: ')) onEvent(JSON.parse(line.slice(6))); }
+    }
+  } catch {}
+  if (P.stream === ac && P.token) setTimeout(() => { if (P.stream === ac) listen(); }, 3000);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && P.token) listen(); });
+
+let drawT = 0;
+const drawSoon = () => { if (!drawT) drawT = setTimeout(() => { drawT = 0; drawLive(); }, 120); };
+function onEvent(e) {
+  if (e.type === 'chat') {
+    const live = P.state.live;
+    if (e.kind === 'start') { live[e.chatId] = { content: '', thinking: '', status: '', notices: [] }; if (!P.state.running.includes(e.chatId)) P.state.running.push(e.chatId); }
+    const l = live[e.chatId];
+    if (l && e.kind === 'delta') { l.content += e.content || ''; l.thinking += e.thinking || ''; }
+    if (l && e.kind === 'status') l.status = e.text;
+    if (l && e.kind === 'notice') l.notices.push(e.text);
+    if (e.kind === 'error') toast(e.message || 'The model reported an error.', 'err');
+    if (['done', 'stopped'].includes(e.kind)) { delete live[e.chatId]; P.state.running = P.state.running.filter((x) => x !== e.chatId); }
+    if (['assistant', 'tool'].includes(e.kind) && l) { l.content = ''; l.thinking = ''; l.status = ''; }
+    if (e.chatId !== P.chatId) return;
+    if (['start', 'done', 'stopped', 'assistant', 'tool'].includes(e.kind)) openChat(P.chatId, true); else drawSoon();
+  } else if (e.type === 'approvals') refresh();
+  else if (e.type === 'chats' && P.tab === 'chats' && !P.chatId) viewChats();
+  else if (e.type === 'queue' && P.tab === 'queue' && !P.editing) viewQueue();
+  else if (e.type === 'tasks' && P.tab === 'tasks') viewTasks();
+}
+async function refresh() {
+  try { P.state = await call('state'); } catch { return; }
+  drawTabs();
+  if (P.chatId) await openChat(P.chatId, true);
+  else if (P.tab === 'chats') await viewChats();
+}
+
+// ---------------- frame ----------------
+function frame(title, { back, action } = {}) {
+  put(clear($('#bar')), back ? h('button', { class: 'icon-btn', title: 'Back', onclick: back }, '‹ Back') : null, h('h1', {}, title), action);
+  clear($('#foot'));
+  return clear($('#main'));
+}
+const TABS = [['chats', 'Chats'], ['queue', 'Post queue'], ['tasks', 'Tasks'], ['models', 'Models']];
+function drawTabs() {
+  const n = P.state.approvals.length;
+  clear($('#tabs')).append(...TABS.map(([id, label]) => h('button', { class: P.tab === id ? 'on' : '', onclick: () => go(id) }, label, id === 'chats' && n ? ` (${n} to approve)` : '')));
+}
+function go(tab) {
+  P.tab = tab; P.chatId = null; P.chat = null; P.editing = false; drawTabs();
+  ({ chats: viewChats, queue: viewQueue, tasks: viewTasks, models: viewModels })[tab]();
+}
+
+// ---------------- pairing ----------------
+function showPair() {
+  P.chatId = null;
+  clear($('#tabs'));
+  const code = h('input', { type: 'text', placeholder: 'ABCD-2345', autocapitalize: 'characters', autocomplete: 'off', maxLength: 9 });
+  const name = h('input', { type: 'text', value: 'My phone' });
+  const btn = h('button', { class: 'btn primary wide', onclick: () => attempt(async () => {
+    const r = await fetch('/api/pair', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: code.value, name: name.value }) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error);
+    P.token = j.token; localStorage.setItem(KEY, j.token);
+    go('chats'); listen();
+  }) }, 'Pair this phone');
+  frame('Local Studio').append(h('div', { class: 'stack' },
+    h('p', {}, 'On your PC, open Local Studio → Settings → Phone access and press “Pair a phone”. Type the code it shows.'),
+    code, h('div', { class: 'muted' }, 'A name for this phone'), name, btn));
+}
+
+// ---------------- approvals ----------------
+function askCard(a, showChat) {
+  const reply = (decision) => attempt(async () => { await call('answer', { id: a.id, decision }); await refresh(); });
+  return h('div', { class: 'card ask' },
+    h('b', {}, `${a.connector}: ${a.tool}`),
+    h('div', { class: 'muted' }, `Wants to ${a.risk === 'read' ? 'read data' : 'take an action'} on your PC.`),
+    h('pre', {}, a.args),
+    a.blocked ? h('div', { class: 'muted' }, 'Shell commands can only be approved on the PC.') : null,
+    h('div', { class: 'row' },
+      a.blocked ? null : h('button', { class: 'btn primary', onclick: () => reply('once') }, 'Allow once'),
+      h('button', { class: 'btn danger', onclick: () => reply('deny') }, 'Deny'),
+      showChat ? h('button', { class: 'btn', onclick: () => openChat(a.chatId) }, 'Open chat') : null));
+}
+
+// ---------------- chats ----------------
+async function loadModels() { P.models = (await attempt(() => call('models'))) || P.models; }
+async function viewChats() {
+  const list = await attempt(() => call('chats'));
+  if (!list || P.tab !== 'chats' || P.chatId) return;
+  const main = frame('Chats', { action: h('button', { class: 'btn primary sm', onclick: () => attempt(async () => {
+    if (!P.models.length) await loadModels();
+    const last = list[0]?.model;
+    const c = await call('newChat', { model: P.models.some((m) => m.name === last) ? last : P.models[0]?.name });
+    await openChat(c.id);
+  }) }, 'New chat') });
+  main.append(...P.state.approvals.map((a) => askCard(a, true)));
+  if (!list.length) main.append(h('div', { class: 'muted' }, 'No chats yet.'));
+  main.append(...list.map((c) => h('button', { class: 'card tap', onclick: () => openChat(c.id) },
+    h('div', { class: 'row' }, h('b', { class: 'grow one' }, c.title), P.state.running.includes(c.id) ? h('span', { class: 'pill warn' }, 'Replying') : h('span', { class: 'muted' }, ago(c.updated))),
+    h('div', { class: 'muted one' }, c.preview || 'No reply yet'))));
+}
+
+function bubble(m) {
+  if (m.role === 'user') return h('div', { class: 'msg user' }, m.content, m.pictures ? h('div', { class: 'muted' }, `${m.pictures} picture(s)`) : null, m.files?.length ? h('div', { class: 'muted' }, m.files.join(', ')) : null);
+  if (m.role === 'tool') return h('details', { class: 'msg tool' }, h('summary', {}, `Used ${String(m.name || 'a tool').replace('__', ' · ')}`), h('pre', {}, m.content));
+  if (m.role === 'error') return h('div', { class: 'msg err' }, m.content);
+  return h('div', { class: 'msg' }, m.content ? h('div', { html: md(m.content) }) : null, m.made?.length ? h('div', { class: 'muted' }, `Made a ${m.made[0]}. Open it on your PC.`) : null);
+}
+const atBottom = () => { const m = $('#main'); return m.scrollHeight - m.scrollTop - m.clientHeight < 80; };
+const toBottom = () => { const m = $('#main'); m.scrollTop = m.scrollHeight; };
+
+async function openChat(id, keep) {
+  const fresh = P.chatId !== id || !P.chat;
+  P.chatId = id; P.tab = 'chats';
+  if (fresh) { P.attach = []; frame('Loading…', { back: () => go('chats') }); }
+  if (!P.models.length) await loadModels();
+  let chat;
+  try { chat = await call('chat', { id }); } catch (e) { toast(e.message, 'err'); return go('chats'); }
+  if (P.chatId !== id) return;
+  const stick = !keep || fresh || atBottom();
+  P.chat = chat;
+  const typed = $('#say')?.value;
+  if (typed !== undefined && $('#say').dataset.chat === id) P.draft[id] = typed;
+  const running = P.state.running.includes(id);
+  const sel = h('select', { style: { width: '42%' }, disabled: running }, P.models.map((m) => h('option', { value: m.name, selected: m.name === chat.model }, m.display)));
+  sel.addEventListener('change', () => { chat.model = sel.value; });
+  const main = frame(chat.title, { back: () => go('chats'), action: sel });
+  if (chat.earlier) main.append(h('div', { class: 'muted' }, `${chat.earlier} earlier messages are on your PC.`));
+  main.append(...chat.messages.map(bubble), h('div', { id: 'live' }));
+  composer(running);
+  drawTabs();
+  drawLive(stick);
+}
+function drawLive(stick = atBottom()) {
+  const box = $('#live');
+  if (!box || !P.chatId) return;
+  const l = P.state.live[P.chatId];
+  const asks = P.state.approvals.filter((a) => a.chatId === P.chatId);
+  clear(box);
+  if (l) put(box,
+    ...l.notices.map((t) => h('div', { class: 'muted' }, t)),
+    l.content ? h('div', { class: 'msg', html: md(l.content) }) : null,
+    asks.length ? null : h('div', { class: 'waiting' }, l.status || (l.content ? 'Writing…' : l.thinking ? 'Thinking…' : 'Waiting for the model…')));
+  box.append(...asks.map((a) => askCard(a)));
+  if (stick) toBottom();
+}
+
+// a phone photo is several megabytes: make it small enough to send and for the model to read
+async function smaller(f) {
+  const img = await createImageBitmap(f);
+  const k = Math.min(1, 1280 / Math.max(img.width, img.height));
+  const c = h('canvas', { width: Math.round(img.width * k), height: Math.round(img.height * k) });
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.85);
+}
+function composer(running) {
+  const id = P.chatId;
+  const say = h('textarea', { id: 'say', rows: 2, placeholder: 'Message your model…', value: P.draft[id] || '', dataset: { chat: id } });
+  say.addEventListener('input', () => { P.draft[id] = say.value; });
+  const thumbs = h('div', { class: 'thumbs' });
+  const showThumbs = () => clear(thumbs).append(...P.attach.map((url, i) => h('img', { src: url, title: 'Tap to remove', onclick: () => { P.attach.splice(i, 1); showThumbs(); } })));
+  const pick = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: () => attempt(async () => { for (const f of pick.files) if (P.attach.length < 4) P.attach.push(await smaller(f)); pick.value = ''; showThumbs(); }) });
+  const main = running
+    ? h('button', { class: 'btn danger', onclick: () => attempt(() => call('stop', { chatId: id })) }, 'Stop')
+    : h('button', { class: 'btn primary', onclick: () => attempt(async () => {
+      if (!say.value.trim() && !P.attach.length) return;
+      main.disabled = true;
+      try { await call('send', { chatId: id, text: say.value, images: P.attach.map((u) => u.split(',')[1]), model: P.chat.model }); P.draft[id] = ''; say.value = ''; P.attach = []; P.state = await call('state'); await openChat(id); }
+      finally { main.disabled = false; }
+    }) }, 'Send');
+  clear($('#foot')).append(thumbs, h('div', { class: 'row' }, h('button', { class: 'btn', title: 'Add a photo', onclick: () => pick.click() }, '+'), h('div', { class: 'grow' }, say), main), pick);
+  showThumbs();
+}
+
+// ---------------- post queue ----------------
+const NAMES = { youtube: 'YouTube', tiktok: 'TikTok', facebook: 'Facebook', instagram: 'Instagram' };
+const STATUS = { waiting: ['Waiting', ''], posting: ['Uploading', 'warn'], posted: ['Posted', 'ok'], failed: ['Failed', 'err'], missed: ['Missed', 'warn'], unknown: ['Check account', 'warn'] };
+async function viewQueue() {
+  const q = await attempt(() => call('queue'));
+  if (!q || P.tab !== 'queue') return;
+  P.editing = false;
+  const main = frame('Post queue', { action: q.accounts.length ? h('button', { class: 'btn primary sm', onclick: () => newPost(q.accounts) }, 'New post') : null });
+  if (!q.accounts.length) main.append(h('div', { class: 'muted' }, 'Connect social accounts on your PC first.'));
+  if (!q.items.length) main.append(h('div', { class: 'muted' }, 'Nothing in the queue.'));
+  for (const it of q.items) {
+    const act = (name, ask) => attempt(async () => { if (ask && !(await confirmBox(ask[0], ask[1], ask[2], false))) return; await call(name, { id: it.id }); await viewQueue(); });
+    const again = it.targets.some((t) => t.status !== 'posted');
+    const busy = it.targets.some((t) => t.status === 'posting');
+    main.append(h('div', { class: 'card' },
+      h('b', {}, it.name), h('div', { class: 'muted' }, when(it.when)),
+      ...it.targets.map((t) => h('div', {}, h('div', { class: 'row' }, h('span', { class: 'grow one' }, `${NAMES[t.platform]} · ${t.label}`), h('span', { class: 'pill ' + STATUS[t.status][1] }, STATUS[t.status][0])), t.result && t.status !== 'posted' ? h('div', { class: 'muted' }, t.result) : null)),
+      busy ? null : h('div', { class: 'row', style: { marginTop: '8px' } },
+        again ? h('button', { class: 'btn sm', onclick: () => act('queueRun', ['Post now?', `Upload “${it.name}” to every account on it that has not had it yet.`, 'Post now']) }, 'Post now') : null,
+        h('button', { class: 'btn sm danger', onclick: () => act('queueRemove', ['Remove from the queue?', 'Anything already posted stays posted.', 'Remove']) }, 'Remove'))));
+  }
+}
+
+function upload(f, onProgress) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest(); // fetch cannot report how much has been sent
+    x.open('POST', '/api/upload?name=' + encodeURIComponent(f.name));
+    x.setRequestHeader('authorization', 'Bearer ' + P.token);
+    x.setRequestHeader('content-type', 'application/octet-stream');
+    x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100)); };
+    x.onload = () => { let j = {}; try { j = JSON.parse(x.responseText); } catch {} x.status === 200 ? resolve(j) : reject(new Error(j.error || 'The video did not arrive.')); };
+    x.onerror = () => reject(new Error('The connection dropped while sending the video.'));
+    x.send(f);
+  });
+}
+const choice = (options, value) => h('select', {}, options.map(([v, label]) => h('option', { value: v, selected: v === value }, label)));
+function fieldsOf(a) {
+  const title = h('input', { type: 'text', placeholder: a.platform === 'instagram' ? 'Caption' : a.platform === 'tiktok' ? 'Caption' : 'Title' });
+  const desc = h('textarea', { rows: 3, placeholder: 'Description' });
+  let extra = [], read;
+  if (a.platform === 'youtube') {
+    const privacy = choice([['private', 'Private'], ['unlisted', 'Unlisted'], ['public', 'Public']], 'private');
+    const kids = choice([['', 'Made for kids? Choose…'], ['no', 'No, not made for kids'], ['yes', 'Yes, made for kids']], '');
+    extra = [desc, privacy, kids];
+    read = () => ({ title: title.value, description: desc.value, privacy: privacy.value, made_for_kids: kids.value ? kids.value === 'yes' : undefined });
+  } else if (a.platform === 'tiktok') {
+    const privacy = choice([['SELF_ONLY', 'Only me'], ['MUTUAL_FOLLOW_FRIENDS', 'Friends'], ['FOLLOWER_OF_CREATOR', 'Followers'], ['PUBLIC_TO_EVERYONE', 'Everyone']], 'SELF_ONLY');
+    extra = [privacy]; read = () => ({ title: title.value, privacy: privacy.value });
+  } else if (a.platform === 'facebook') {
+    const vis = choice([['draft', 'Save as draft'], ['public', 'Public']], 'draft');
+    extra = [desc, vis]; read = () => ({ title: title.value, description: desc.value, visibility: vis.value });
+  } else read = () => ({ caption: title.value });
+  const box = h('div', { class: 'stack', style: { display: 'none', marginTop: '8px' } }, title, ...extra, a.platform === 'instagram' ? h('div', { class: 'muted' }, 'Instagram Reels are always public.') : null);
+  return { box, title, desc, read };
+}
+async function newPost(accounts) {
+  P.editing = true;
+  if (!P.models.length) await loadModels();
+  const main = frame('New post', { back: viewQueue });
+  let uploadId = '', name = '';
+  const note = h('div', { class: 'muted' }, 'Choose a video from your phone.');
+  const pick = h('input', { type: 'file', accept: 'video/*', onchange: () => attempt(async () => {
+    const f = pick.files[0];
+    if (!f) return;
+    uploadId = ''; send.disabled = true;
+    try { uploadId = (await upload(f, (n) => { note.textContent = `Sending to your PC… ${n}%`; })).uploadId; name = f.name; note.textContent = `${f.name} is on your PC.`; }
+    catch (e) { note.textContent = 'The video was not sent.'; throw e; }
+    finally { send.disabled = false; }
+  }) });
+  const rows = accounts.map((a) => {
+    const f = fieldsOf(a);
+    const on = h('input', { type: 'checkbox', onchange: () => { f.box.style.display = on.checked ? '' : 'none'; } });
+    return { a, on, ...f, el: h('div', { class: 'card' }, h('label', { class: 'row' }, on, h('span', {}, `${NAMES[a.platform]} · ${a.label}`)), f.box) };
+  });
+  const about = h('textarea', { rows: 3, placeholder: 'What happens in the video? The model writes from this.' });
+  const model = choice(P.models.map((m) => [m.name, m.display]), P.models.find((m) => m.loaded)?.name || P.models[0]?.name);
+  const draft = h('button', { class: 'btn', onclick: () => attempt(async () => {
+    const chosen = rows.filter((r) => r.on.checked);
+    if (!chosen.length) throw new Error('Tick the accounts first.');
+    draft.disabled = true; draft.textContent = 'Writing… this can take a few minutes';
+    try {
+      const out = await call('queueDraft', { model: model.value, about: about.value, targets: chosen.map((r) => r.a) });
+      chosen.forEach((r, i) => { r.title.value = ['youtube', 'facebook'].includes(r.a.platform) ? out[i].title : out[i].caption; r.desc.value = out[i].caption; });
+    } finally { draft.disabled = false; draft.textContent = 'Draft captions'; }
+  }) }, 'Draft captions');
+  const time = h('input', { type: 'datetime-local' });
+  const send = h('button', { class: 'btn primary wide', onclick: () => attempt(async () => {
+    if (!uploadId) throw new Error('Choose a video first.');
+    const chosen = rows.filter((r) => r.on.checked);
+    if (!chosen.length) throw new Error('Tick at least one account.');
+    const at = time.value ? new Date(time.value).getTime() : Date.now();
+    const list = chosen.map((r) => `${NAMES[r.a.platform]} · ${r.a.label}`).join(', ');
+    if (!(await confirmBox(time.value ? 'Approve and queue?' : 'Post now?', `“${name}” will be uploaded to ${list}${time.value ? ' on ' + when(at) : ' right away'}.`, 'Approve', false))) return;
+    await call('queueAdd', { uploadId, when: at, targets: chosen.map((r) => ({ accountId: r.a.id, fields: r.read() })) });
+    viewQueue();
+  }) }, 'Review and post');
+  main.append(h('div', { class: 'stack' }, pick, note, ...rows.map((r) => r.el), about, model, draft, h('div', { class: 'muted' }, 'When (leave empty to post now)'), time, send));
+}
+
+// ---------------- tasks and models ----------------
+async function viewTasks() {
+  const t = await attempt(() => call('tasks'));
+  if (!t || P.tab !== 'tasks') return;
+  const main = frame('Tasks');
+  if (!t.schedules.length) main.append(h('div', { class: 'muted' }, 'No scheduled tasks. Make them on your PC.'));
+  main.append(...t.schedules.map((s) => h('div', { class: 'card' },
+    h('b', {}, s.name), h('div', { class: 'muted' }, s.enabled ? s.describe : 'Switched off'),
+    h('div', { class: 'row', style: { marginTop: '8px' } },
+      h('button', { class: 'btn sm primary', onclick: () => attempt(async () => { await call('runTask', { id: s.id }); toast('Started. It will appear in Chats.'); }) }, 'Run now'),
+      h('button', { class: 'btn sm', onclick: () => attempt(async () => { await call('toggleTask', { id: s.id, enabled: !s.enabled }); await viewTasks(); }) }, s.enabled ? 'Switch off' : 'Switch on')))));
+  if (t.digest.length) main.append(h('h3', {}, 'Recent results'), ...t.digest.map((d) => h('button', { class: 'card tap', onclick: () => openChat(d.chatId) },
+    h('div', { class: 'row' }, h('b', { class: 'grow one' }, d.name), h('span', { class: 'muted' }, ago(d.ts))), h('div', { class: d.error ? 'err' : 'muted' }, d.error || String(d.snippet || '').replace(/[*_`#]+/g, '')))));
+}
+async function viewModels() {
+  frame('Models').append(h('div', { class: 'muted' }, 'Asking your PC…'));
+  const [models, colibri] = await Promise.all([attempt(() => call('models')), attempt(() => call('colibri'))]);
+  if (!models || P.tab !== 'models') return;
+  P.models = models;
+  const main = frame('Models', { action: h('button', { class: 'btn sm', onclick: viewModels }, 'Refresh') });
+  if (colibri?.enabled && colibri.installed) main.append(h('div', { class: 'card' }, h('b', {}, 'Colibri'),
+    h('div', { class: 'muted' }, colibri.loading ? `Loading ${colibri.loading}…` : colibri.running ? `Running ${colibri.models.join(', ')}` : 'Not running'),
+    colibri.running || colibri.loading ? null : h('button', { class: 'btn sm primary', onclick: () => attempt(async () => { await call('colibriStart'); toast('Starting Colibri. This takes a minute or two.'); }) }, 'Start')));
+  const loaded = models.filter((m) => m.loaded);
+  main.append(h('h3', {}, 'In memory now'), ...(loaded.length ? loaded.map((m) => h('div', { class: 'card row' }, h('span', { class: 'grow one' }, m.display),
+    h('button', { class: 'btn sm', onclick: () => attempt(async () => { if (!(await confirmBox('Unload this model?', m.provider === 'colibri' ? 'This stops Colibri.' : 'It loads again the next time you use it.', 'Unload', false))) return; await call('unload', { name: m.name }); await viewModels(); }) }, 'Unload'))) : [h('div', { class: 'muted' }, 'Nothing is loaded.')]));
+  main.append(h('div', { class: 'muted', style: { marginTop: '16px' } }, `${models.length} models on your PC. Pick one inside a chat.`),
+    h('button', { class: 'btn danger', style: { marginTop: '16px' }, onclick: async () => { if (await confirmBox('Unpair this phone?', 'You will need a new code from the PC to use it again.', 'Unpair', true)) forget(); } }, 'Unpair this phone'));
+}
+
+document.addEventListener('click', (e) => { const a = e.target.closest('a[data-ext]'); if (a) { e.preventDefault(); window.open(a.href, '_blank', 'noopener'); } });
+
+if (P.token) { go('chats'); listen(); } else showPair();
