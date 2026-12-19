@@ -1075,6 +1075,22 @@ async function viewSettings() {
       row('Video style', 'Which model makes /video clips. Wan 2.2 and LTX-Video are used when this ComfyUI has them.', (() => { const sel = h('select', { style: { minWidth: '240px' }, onchange: () => set({ comfyVideoPreset: sel.value }) }, h('option', { value: '' }, 'Automatic')); ((S.comfyPre || {}).video || []).forEach((p) => sel.append(h('option', { value: p.id, selected: p.id === s.comfyVideoPreset }, p.label))); if (s.comfyVideoPreset && !((S.comfyPre || {}).video || []).some((p) => p.id === s.comfyVideoPreset)) sel.append(h('option', { value: s.comfyVideoPreset, selected: true }, s.comfyVideoPreset)); return sel; })()),
       row('Image size', 'Width and height of new images, in pixels.', (() => { const sel = h('select', { onchange: () => set({ comfySize: +sel.value }) }); [512, 768, 1024, 1280].forEach((n) => sel.append(h('option', { value: n, selected: n === (s.comfySize || 1024) }, `${n} × ${n}`))); return sel; })()),
       row('Free GPU memory', 'Unloads language models before drawing, and ComfyUI’s model afterwards, so a graphics card with limited memory can do both.', toggle(s.comfyFree !== false, (v) => set({ comfyFree: v })))),
+    h('div', { class: 'sect' }, h('h3', {}, 'Disk space'),
+      (() => {
+        const box = h('div', { 'data-disk': '1' });
+        const gbf = (b) => (b / 1024 ** 3).toFixed(1) + ' GB';
+        const draw = async (use) => {
+          const [d, s] = await Promise.all([api('disk:state'), api('settings:get')]);
+          const sel = h('select', { 'data-disk-min': '1', onchange: async () => { try { await api('settings:set', { patch: { diskMinGb: Number(sel.value) } }); draw(); } catch (e) { toast(cleanErr(e), 'err'); } } },
+            [2, 5, 10, 20, 50, 100].map((g) => h('option', { value: g, selected: g === Number(s.diskMinGb || 5) }, g + ' GB')));
+          box.replaceChildren(
+            ...d.drives.map((x) => row(x.drive + ' drive', `${x.freeGb} GB free of ${x.totalGb} GB`, h('span', { class: 'pill ' + (x.low ? 'err' : 'ok'), 'data-drive': x.drive }, x.low ? 'Low' : 'OK'))),
+            row('Warn me below', 'Local Studio warns you here and on your phone when a drive it uses (its own data, the backup folder, or a video waiting to post) has less free space than this. A video from your phone is refused if it would not fit.', sel),
+            row('What takes space', 'Local Studio’s own folders and the videos waiting in the post queue.', h('button', { class: 'btn', onclick: async (e) => { e.target.disabled = true; try { draw(await api('disk:use')); } catch (err) { toast(cleanErr(err), 'err'); e.target.disabled = false; } } }, 'Show')),
+            ...(use ? [...use.items.map((i) => row(i.name, i.path, h('span', {}, gbf(i.bytes) + (i.partial ? '+' : '')))), ...use.queued.map((i) => row('Waiting to post', i.path, h('span', {}, gbf(i.bytes))))] : []));
+        };
+        draw(); return box;
+      })()),
     h('div', { class: 'sect' }, h('h3', {}, 'Backup'),
       (() => {
         const box = h('div', { 'data-autobackup': '1' });

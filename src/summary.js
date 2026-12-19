@@ -3,7 +3,7 @@
 const DAY = 24 * 3600 * 1000;
 const n = (k, one, many = one + 's') => `${k} ${k === 1 ? one : many}`;
 
-function build({ now = Date.now(), queue = [], activity = [], backup = {}, paused = {} } = {}) {
+function build({ now = Date.now(), queue = [], activity = [], backup = {}, paused = {}, disk = null } = {}) {
   const since = now - DAY, rows = []; // rows: { tone: ok | warn | bad, text, short }
   const add = (tone, text, short) => rows.push({ tone, text, short: short || text });
 
@@ -36,6 +36,9 @@ function build({ now = Date.now(), queue = [], activity = [], backup = {}, pause
     if (backup.last && now - backup.last < 36 * 3600 * 1000) add('ok', 'Backup is up to date.', 'backup OK');
     else add('warn', 'No backup in over a day.', 'no recent backup');
   }
+
+  // disk space: a full disk makes everything above fail
+  for (const d of disk?.drives || []) if (d.low) add('bad', `Low disk space: ${d.drive} has ${d.freeGb} GB free.`, `${d.drive} low on space`);
 
   // things left switched off are easy to forget
   if (paused.queue) add('warn', 'Posting is paused, so nothing goes out until you resume.', 'posting paused');

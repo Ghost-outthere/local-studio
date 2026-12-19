@@ -23,6 +23,7 @@ const backends = require('./backends');
 const notes = require('./notes');
 const activity = require('./activity');
 const summary = require('./summary');
+const disk = require('./disk');
 const comfy = require('./comfy');
 const starterSkills = require('./skill-catalog');
 const pluginCatalog = require('./plugin-catalog');
@@ -296,10 +297,44 @@ function backupCheck() {
   if (Date.now() - (Number(s.backupLast) || 0) < 20 * 3600000) return;
   try { backupNow(); } catch (e) { store.setSettings({ backupError: String(e.message || e).slice(0, 200) }); log('ERROR', 'backup failed: ' + (e.message || e)); }
 }
+// free disk space, on every drive Local Studio writes to or reads a queued video from
+const diskWarned = new Map();
+function diskState() {
+  const min = Math.max(1, Number(store.getSettings().diskMinGb) || 5);
+  const paths = [app.getPath('userData'), backupDir()];
+  for (const it of postqueue.list()) if (it.targets.some((t) => t.status === 'waiting' || t.status === 'posting')) paths.push(it.path);
+  const drives = disk.check(paths, min * disk.GB).map((d) => ({ drive: d.drive, freeGb: disk.gb(d.free), totalGb: disk.gb(d.total), low: d.low }));
+  return { minGb: min, drives, low: drives.some((d) => d.low) };
+}
+function diskCheck(now = Date.now()) {
+  const st = diskState();
+  for (const d of st.drives) {
+    if (!d.low) { diskWarned.delete(d.drive); continue; }
+    if (now - (diskWarned.get(d.drive) || 0) < 24 * 3600000) continue; // say it once a day, not every ten minutes
+    diskWarned.set(d.drive, now);
+    const text = `${d.drive} has ${d.freeGb} GB free`;
+    log('WARN', `low disk space: ${text}`);
+    activity.add('disk', 'Low disk space: ' + text);
+    remote.alert('disk', 'Low disk space', text + '. Uploads and backups may fail.');
+    if (Notification.isSupported() && !process.env.LS_TEST) { try { new Notification({ title: 'Low disk space', body: text + '. Uploads and backups may fail.', icon: appIcon() }).show(); } catch {} }
+  }
+  return st;
+}
+handle('disk:state', () => diskState());
+handle('disk:room', () => (disk.space(app.getPath('userData')) || { free: Infinity }).free);
+handle('disk:use', async () => {
+  const ud = app.getPath('userData');
+  const dirs = [['Videos sent from your phone', path.join(ud, 'phone-uploads')], ['Chats', store.p('chats')], ['Backups', backupDir()]];
+  const items = [];
+  for (const [name, dir] of dirs) { const r = await disk.sizeOf(dir); items.push({ name, path: dir, bytes: r.bytes, partial: r.partial }); }
+  const q = new Map();
+  for (const it of postqueue.list()) if (it.targets.some((t) => t.status === 'waiting' || t.status === 'posting')) q.set(path.dirname(it.path), (q.get(path.dirname(it.path)) || 0) + (Number(it.size) || 0));
+  return { items, queued: [...q].map(([dir, bytes]) => ({ path: dir, bytes })).sort((a, b) => b.bytes - a.bytes) };
+});
 // the morning summary
 function buildSummary() {
   const s = store.getSettings();
-  return summary.build({ queue: postqueue.list(), activity: activity.list(300), backup: { auto: s.backupAuto !== false, last: Number(s.backupLast) || 0, error: s.backupError || '' }, paused: { queue: !!s.queuePaused, tasks: !!s.tasksPaused } });
+  return summary.build({ queue: postqueue.list(), activity: activity.list(300), backup: { auto: s.backupAuto !== false, last: Number(s.backupLast) || 0, error: s.backupError || '' }, paused: { queue: !!s.queuePaused, tasks: !!s.tasksPaused }, disk: diskState() });
 }
 function summaryCheck(now = new Date()) {
   const s = store.getSettings(), key = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
@@ -1065,8 +1100,8 @@ app.whenReady().then(() => {
     notify: (title, body) => { log(/failed|missed/.test(title + body) ? 'ERROR' : 'INFO', `post queue: ${title} — ${String(body).slice(0, 200)}`); activity.add('post', title + (body ? ' — ' + body : '')); remote.alert('posts', title, ''); if (Notification.isSupported()) { const n = new Notification({ title, body: String(body).replace(/\s+/g, ' ').slice(0, 160), icon: appIcon() }); n.on('click', () => { showWin(); send('navigate', { view: 'queue' }); }); n.show(); } },
   });
   startPhoneAccess();
-  if (!process.env.LS_TEST) { setTimeout(backupCheck, 60000); setInterval(backupCheck, 3600000); setInterval(summaryCheck, 60000); }
-  if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs, backupNow, backupCheck, summaryCheck });
+  if (!process.env.LS_TEST) { setTimeout(backupCheck, 60000); setInterval(backupCheck, 3600000); setInterval(summaryCheck, 60000); setTimeout(diskCheck, 30000); setInterval(diskCheck, 10 * 60000); }
+  if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs, backupNow, backupCheck, summaryCheck, diskCheck, diskState });
 });
 app.on('before-quit', () => { quitting = true; activity.flush(); scheduler.stop(); postqueue.stop(); mcp.closeAll(); for (const r of runs.values()) r.ac.abort(); });
 app.on('window-all-closed', () => { if (quitting || (scheduler.activeCount() === 0 && postqueue.pending() === 0 && !remote.on()) || !store.getSettings().trayMode) app.quit(); });

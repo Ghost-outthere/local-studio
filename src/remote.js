@@ -19,7 +19,7 @@ const live = new Map(); // chatId -> what a reply in progress has said so far
 const phoneRuns = new Map(); // chatId -> when a reply asked for from the phone began, so it can say when it is ready
 const sentAt = new Map(); // device id -> recent alert times, to keep a runaway from flooding a phone
 const activity_note = (text) => deps && deps.call('activity:add', { kind: 'stop', text }).catch(() => {});
-const KINDS = ['approvals', 'replies', 'tasks', 'posts', 'colibri', 'summary'];
+const KINDS = ['approvals', 'replies', 'tasks', 'posts', 'colibri', 'disk', 'summary'];
 const wantsKind = (p, k) => (k === 'summary' ? p?.[k] === true : p?.[k] !== false); // the morning summary is opt-in, the rest are on until switched off
 
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
@@ -124,7 +124,7 @@ const routes = {
     const waiting = queue.filter((it) => it.targets.some((t) => t.status === 'waiting')), next = Math.min(...waiting.map((it) => Number(it.when) || Infinity));
     const soon = Math.min(...sched.filter((s) => s.enabled && s.nextRun).map((s) => s.nextRun));
     return {
-      version: deps.version, colibri, paused: await deps.call('pause:get'), backup: await deps.call('backup:state').then((b) => ({ auto: b.auto, last: b.last, error: !!b.error })).catch(() => null),
+      version: deps.version, colibri, disk: await deps.call('disk:state').catch(() => null), paused: await deps.call('pause:get'), backup: await deps.call('backup:state').then((b) => ({ auto: b.auto, last: b.last, error: !!b.error })).catch(() => null),
       gpu: g ? { name: clip(g.name, 40), util: g.util == null ? null : Math.round(g.util), used: round1(g.used), total: round1(g.total), temp: g.temp == null ? null : Math.round(g.temp), power: g.power == null ? null : Math.round(g.power) } : null,
       loaded: ps.map((m) => clip(m.name, 60)).slice(0, 6),
       work: { replies: deps.runningIds().length, approvals: deps.approvals().length, tasks: sched.filter((s) => s.enabled).length, nextTask: Number.isFinite(soon) ? soon : 0, posts: waiting.length, nextPost: Number.isFinite(next) ? next : 0 },
@@ -370,6 +370,8 @@ async function receiveVideo(req, url) {
   const ext = (VIDEO.exec(name) || [])[0];
   if (!ext) throw new Refused(400, 'Only .mp4, .mov, .webm, .mkv and .m4v videos can be sent.');
   if (Number(req.headers['content-length']) > MAX_VIDEO) throw new Refused(413, 'Videos from the phone can be at most 1 GB.');
+  const room = await deps.call('disk:room').catch(() => Infinity);
+  if (Number(req.headers['content-length']) + 512 * 1024 * 1024 > room) throw new Refused(507, 'The PC is too low on disk space for this video. Free some space on it first.');
   const base = name.slice(0, -ext.length).replace(/[^\w \-()]+/g, '_').trim().slice(0, 60) || 'video';
   const id = `${base} ${crypto.randomBytes(3).toString('hex')}${ext.toLowerCase()}`;
   fs.mkdirSync(uploads(), { recursive: true });
