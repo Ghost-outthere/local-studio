@@ -1,4 +1,4 @@
-// Post queue: videos you approve now and Local Studio uploads at the time you chose, while it is running.
+// Post queue: videos you approve now and A. I. Studio uploads at the time you chose, while it is running.
 // Only the Post queue screen adds to it; no model tool can.
 const fs = require('fs');
 const path = require('path');
@@ -27,7 +27,7 @@ function load(dir) {
   catch (e) { if (e.code !== 'ENOENT') { try { fs.copyFileSync(file, file + '.bad'); } catch {} } items = []; }
   // the app closed in the middle of an upload: it may or may not have gone through, so never repeat it by itself
   let cut = false;
-  for (const it of items) for (const t of it.targets) if (t.status === 'posting') { t.status = 'unknown'; t.result = 'Local Studio closed while this was uploading. Check the account before posting it again.'; cut = true; }
+  for (const it of items) for (const t of it.targets) if (t.status === 'posting') { t.status = 'unknown'; t.result = 'A. I. Studio closed while this was uploading. Check the account before posting it again.'; cut = true; }
   if (cut) save();
 }
 
@@ -99,7 +99,7 @@ async function tick(now = Date.now(), onlyId = '') {
   busy = true;
   try {
     let missed = 0;
-    if (!onlyId) for (const it of items) if (now - it.when > LATE_MS) for (const t of it.targets) if (t.status === 'waiting' && !t.retryAt) { t.status = 'missed'; t.result = 'Local Studio was not running at the set time. Press “Post now” if you still want it.'; missed++; }
+    if (!onlyId) for (const it of items) if (now - it.when > LATE_MS) for (const t of it.targets) if (t.status === 'waiting' && !t.retryAt) { t.status = 'missed'; t.result = 'A. I. Studio was not running at the set time. Press “Post now” if you still want it.'; missed++; }
     if (missed) { save(); notify('Post queue', `${missed} post(s) missed their time and were not posted.`); }
     for (;;) {
       const it = list().find((x) => (!onlyId || x.id === onlyId) && x.when <= Date.now() && x.targets.some((t) => ready(t)));

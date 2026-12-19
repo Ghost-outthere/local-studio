@@ -108,8 +108,8 @@ function showPair() {
     P.token = j.token; localStorage.setItem(KEY, j.token);
     go('chats'); listen();
   }) }, 'Pair this phone');
-  frame('Local Studio').append(h('div', { class: 'stack' },
-    h('p', {}, 'On your PC, open Local Studio → Settings → Phone access and press “Pair a phone”. Type the code it shows.'),
+  frame('A. I. Studio').append(h('div', { class: 'stack' },
+    h('p', {}, 'On your PC, open A. I. Studio → Settings → Phone access and press “Pair a phone”. Type the code it shows.'),
     code, h('div', { class: 'muted' }, 'A name for this phone'), name, btn));
 }
 
@@ -165,7 +165,7 @@ function drawInstall(box) {
     installEvent ? h('button', { class: 'btn sm primary', onclick: async () => { installEvent.prompt(); await installEvent.userChoice.catch(() => {}); installEvent = null; drawInstall(box); } }, 'Add to Home screen')
       : h('div', { class: 'muted' }, 'In Chrome’s menu (⋮), choose “Add to Home screen” or “Install app”.'));
 }
-// what Local Studio has done lately, newest first
+// what A. I. Studio has done lately, newest first
 const ACT_ICON = { disk: '💽', summary: '🗞', reply: '💬', task: '⏰', post: '📤', pause: '⏸', stop: '🛑', colibri: '🧠', backup: '💾', phone: '📱' };
 async function showActivity() {
   const r = await call('activity');
@@ -225,7 +225,7 @@ function drawStatus(card, s) {
   const c = s.colibri, g = s.gpu, w = s.work, hold = s.paused?.queue || s.paused?.tasks;
   const bits = [c ? `Colibri ${COLIBRI[c.state][0].toLowerCase()}` : null, g ? `GPU ${g.temp ?? '?'}°C` : null, w.replies ? `${w.replies} replying` : null].filter(Boolean);
   put(card, h('div', { class: 'row' }, h('b', { class: 'grow' }, 'Your PC'), hold ? h('span', { class: 'pill warn' }, 'Paused') : null, c ? h('span', { class: 'pill ' + COLIBRI[c.state][1] }, COLIBRI[c.state][0]) : null, h('span', { class: 'muted' }, P.statusOpen ? '▴' : '▾')),
-    h('div', { class: 'muted' }, bits.join(' · ') || 'Local Studio is running.'));
+    h('div', { class: 'muted' }, bits.join(' · ') || 'A. I. Studio is running.'));
   if (c?.line) put(card, h('div', {}, c.line));
   if (hold) put(card, h('div', {}, [s.paused.queue ? 'Posting is held.' : '', s.paused.tasks ? 'Scheduled tasks are held.' : ''].filter(Boolean).join(' ')),
     h('button', { class: 'btn sm primary', dataset: { resume: '1' }, onclick: (e) => { e.stopPropagation(); attempt(async () => { await call('resumeAll'); toast('Posting and tasks are running again.'); card._s = await call('status'); drawStatus(card, card._s); }); } }, 'Resume everything'));
@@ -242,7 +242,7 @@ function drawStatus(card, s) {
     line('Posts waiting', w.posts ? `${w.posts}${w.nextPost ? ' · next ' + whenIn(w.nextPost) : ''}` : 'None'),
     line('Disk space', s.disk?.drives?.length ? s.disk.drives.map((d) => `${d.drive} ${d.freeGb} GB free${d.low ? ' · low' : ''}`).join(', ') : null),
     line('Last backup', s.backup ? (s.backup.last ? when(s.backup.last) + (s.backup.error ? ' · last try failed' : '') : s.backup.auto ? 'Not yet' : 'Off') : null),
-    line('Local Studio', 'Version ' + s.version),
+    line('A. I. Studio', 'Version ' + s.version),
     h('button', { class: 'btn', dataset: { summary: '1' }, style: { marginTop: '10px', marginRight: '8px' }, onclick: (e) => { e.stopPropagation(); attempt(showSummary); } }, 'Last 24 hours'),
     h('button', { class: 'btn', dataset: { activity: '1' }, style: { marginTop: '10px', marginRight: '8px' }, onclick: (e) => { e.stopPropagation(); attempt(showActivity); } }, 'Recent activity'),
     h('button', { class: 'btn danger', dataset: { stopall: '1' }, style: { marginTop: '10px' }, onclick: (e) => { e.stopPropagation(); attempt(async () => {
@@ -441,7 +441,7 @@ async function viewQueue() {
   const main = frame('Post queue', { action: q.accounts.length ? h('button', { class: 'btn primary sm', onclick: () => newPost(q.accounts) }, 'New post') : null });
   put(main, q.accounts.length || q.items.length ? h('div', { class: 'card' + (q.paused ? ' ask' : '') }, h('div', { class: 'row' }, h('b', { class: 'grow' }, q.paused ? 'Posting is paused' : 'Posting is on'),
       h('button', { class: 'btn sm' + (q.paused ? ' primary' : ''), onclick: () => attempt(async () => { await call('setPause', { queue: !q.paused }); await viewQueue(); }) }, q.paused ? 'Resume posting' : 'Pause posting')),
-    h('div', { class: 'muted' }, q.paused ? 'Nothing goes out until you resume. A post that came due meanwhile goes out when you resume, unless then more than an hour late. Then it is held for you. “Post now” on one video still works.' : 'Waiting posts go out at their time. Pause holds them all without removing any.')) : null);
+    h('div', { class: 'muted' }, q.paused ? 'Nothing goes out until you resume. A post that came due meanwhile goes out when you resume, unless then more than hour late. Then it is held for you. “Post now” on one video still works.' : 'Waiting posts go out at their time. Pause holds them all without removing any.')) : null);
   if (!q.accounts.length) main.append(h('div', { class: 'muted' }, 'Connect social accounts on your PC first.'));
   if (!q.items.length) main.append(h('div', { class: 'muted' }, 'Nothing in the queue.'));
   for (const it of q.items) {

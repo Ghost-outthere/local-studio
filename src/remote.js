@@ -224,7 +224,7 @@ const routes = {
     return true;
   },
   skillText: async ({ id }) => { const s = await deps.call('skills:get', { id: need(id, 'The skill') }); if (!s) throw new Refused(404, 'That skill no longer exists.'); return { name: s.name, text: clip(s.text, 8000) }; },
-  installSkill: async ({ id }) => { // only the ready-made ones that come with Local Studio
+  installSkill: async ({ id }) => { // only the ready-made ones that come with A. I. Studio
     if (!(await deps.call('skills:catalog')).some((x) => x.id === need(id, 'The skill') && !x.installed)) throw new Refused(404, 'That skill is not available to add.');
     await deps.call('skills:installStarter', { id });
     return true;
@@ -266,7 +266,7 @@ const routes = {
   pushTest: async (_, dev) => {
     const d = devices().find((x) => x.id === dev.id);
     if (!d?.push) throw new Refused(400, 'Alerts are not switched on for this phone.');
-    const r = await deliver(d, { title: 'Local Studio', body: 'Alerts work. This is a test.', tag: 'test', data: { kind: 'test' } }, 'high', true);
+    const r = await deliver(d, { title: 'A. I. Studio', body: 'Alerts work. This is a test.', tag: 'test', data: { kind: 'test' } }, 'high', true);
     if (r !== 'sent') throw new Refused(502, r === 'gone' ? 'This phone’s alert address has expired. Switch alerts off and on again.' : 'The alert could not be delivered. Check that the PC has internet.');
     return true;
   },
@@ -397,7 +397,7 @@ async function handle(req, res) {
     const url = new URL(req.url, 'http://x');
     if (req.method === 'GET') {
       if (PAGES[url.pathname]) return answer(res, 200, PAGES[url.pathname][1], fs.readFileSync(path.join(__dirname, PAGES[url.pathname][0])));
-      if (url.pathname === '/manifest.json') return json(res, 200, { name: 'Local Studio', short_name: 'Local Studio', start_url: '/', display: 'standalone', background_color: '#1f1e1b', theme_color: '#1f1e1b', icons: [192, 512].map((s) => ({ src: `/icon-${s}.png`, sizes: `${s}x${s}`, type: 'image/png' })) });
+      if (url.pathname === '/manifest.json') return json(res, 200, { name: 'A. I. Studio', short_name: 'A. I. Studio', start_url: '/', display: 'standalone', background_color: '#000000', theme_color: '#000000', icons: [192, 512].map((s) => ({ src: `/icon-${s}.png`, sizes: `${s}x${s}`, type: 'image/png' })) });
       const icon = /^\/icon-(192|512)\.png$/.exec(url.pathname);
       if (icon) return answer(res, 200, 'image/png', deps.icon(Number(icon[1])));
       if (url.pathname === '/api/events') {

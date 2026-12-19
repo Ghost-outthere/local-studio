@@ -1,7 +1,7 @@
 {
   "name": "local-llm-studio",
-  "productName": "Local Studio",
-  "version": "1.22.0",
+  "productName": "A. I. Studio",
+  "version": "1.23.0",
   "description": "Desktop chat app for every Ollama model on this machine, with connectors, skills, plugins and schedules.",
   "main": "src/main.js",
   "scripts": {
@@ -24,7 +24,7 @@
   },
   "build": {
     "appId": "local.studio.app",
-    "productName": "Local Studio",
+    "productName": "A. I. Studio",
     "copyright": "MIT",
     "directories": {
       "output": "dist",
@@ -53,8 +53,8 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Local Studio",
-      "artifactName": "Local-Studio-Setup-${version}.exe"
+      "shortcutName": "A. I. Studio",
+      "artifactName": "AI-Studio-Setup-${version}.exe"
     },
     "publish": [
       {

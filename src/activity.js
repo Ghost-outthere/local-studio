@@ -1,4 +1,4 @@
-// A short running diary of what Local Studio did (replies, tasks, posts, pauses, backups...), kept on this PC.
+// A short running diary of what A. I. Studio did (replies, tasks, posts, pauses, backups...), kept on this PC.
 // It holds what you would see on screen anyway, so it stays local and only the signed-in phone can read it.
 const fs = require('fs'), path = require('path');
 const MAX = 300;

@@ -152,7 +152,7 @@ async function viewSchedules() {
   const add = h('button', { class: 'btn primary', onclick: () => scheduleForm() }, icon('plus', 15), 'New schedule');
   const held = await api('pause:get');
   const holdBtn = h('button', { class: 'btn' + (held.tasks ? ' primary' : ''), title: held.tasks ? 'Let schedules run again' : 'Hold every schedule without changing any', onclick: async () => { await api('pause:set', { tasks: !held.tasks }); } }, held.tasks ? 'Resume tasks' : 'Pause all tasks');
-  const el = page('Schedules', 'Run a prompt automatically — every few minutes, daily, weekly or once. Each run opens as its own separate chat, so results never mix. Local Studio has to be running (it keeps going in the tray when you close the window).', h('div', { class: 'row' }, holdBtn, add));
+  const el = page('Schedules', 'Run a prompt automatically — every few minutes, daily, weekly or once. Each run opens as its own separate chat, so results never mix. A. I. Studio has to be running (it keeps going in the tray when you close the window).', h('div', { class: 'row' }, holdBtn, add));
   const box = $('.page-in', el);
   if (held.tasks) box.append(h('div', { class: 'notice', dataset: { held: '1' }, style: { marginBottom: '12px' } }, 'Scheduled tasks are paused. None will start until you resume. Ones that come due meanwhile run when you resume, as after a closed app, unless set not to catch up. “Run now” still works.'));
   const dg = await api('digest:list');
@@ -635,7 +635,7 @@ function socialPanel(card) {
         h('details', {}, h('summary', { style: { cursor: 'pointer' } }, `How to get the ${P.id[0].toLowerCase()} and secret`), steps, h('div', { style: { marginTop: '6px' } }, h('a', { href: '#', onclick: (e) => { e.preventDefault(); openLink(P.link[1]); } }, P.link[0]))),
         h('div', { class: 'hint' }, P.limits)));
     }
-    box.append(h('div', { class: 'hint' }, 'You sign in yourself in your own browser; Local Studio never sees your password. The keys and sign-in tokens are stored encrypted by Windows and are not included in backups. With several accounts connected, the model asks which one you mean. Listing videos, posts and stats runs without asking; every upload or post asks you first.'));
+    box.append(h('div', { class: 'hint' }, 'You sign in yourself in your own browser; A. I. Studio never sees your password. The keys and sign-in tokens are stored encrypted by Windows and are not included in backups. With several accounts connected, the model asks which one you mean. Listing videos, posts and stats runs without asking; every upload or post asks you first.'));
   };
   api('social:status').then(draw).catch((e) => { clear(box); box.append(h('div', { class: 'muted' }, cleanErr(e))); });
 }
@@ -767,7 +767,7 @@ async function browsePlugins() {
 async function viewPlugins() {
   const list = await api('plugins:list');
   const add = h('button', { class: 'btn primary', onclick: async () => { try { const id = await api('plugins:install', {}); if (id) { toast('Plugin installed.'); viewPlugins(); } } catch (e) { toast(String(e.message).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 'err'); } } }, icon('plus', 15), 'Install from folder');
-  const el = page('Plugins', 'A plugin bundles skills and connectors into one folder you can share. Local Studio reads its own plugin.json as well as Claude-style plugins (a .claude-plugin/plugin.json, a skills/ folder, and .mcp.json). Plugin connectors start switched off — turn them on under Connectors.', h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: browsePlugins }, icon('box', 15), 'Browse plugins'), add));
+  const el = page('Plugins', 'A plugin bundles skills and connectors into one folder you can share. A. I. Studio reads its own plugin.json as well as Claude-style plugins (a .claude-plugin/plugin.json, a skills/ folder, and .mcp.json). Plugin connectors start switched off — turn them on under Connectors.', h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: browsePlugins }, icon('box', 15), 'Browse plugins'), add));
   const box = $('.page-in', el);
   if (!list.length) box.append(emptyState('No plugins installed', 'Pick a folder that contains a plugin.json, a skills/ folder or a .mcp.json file.', h('button', { class: 'btn primary', onclick: () => add.click() }, 'Install a plugin')));
   for (const p of list) {
@@ -778,7 +778,7 @@ async function viewPlugins() {
       h('div', { class: 'meta', style: { marginLeft: '48px' } },
         h('span', { class: 'pill' }, icon('sparkles', 11), `${p.skillCount} skill${p.skillCount === 1 ? '' : 's'}`),
         h('span', { class: 'pill' }, icon('plug', 11), `${p.connectors.length} connector${p.connectors.length === 1 ? '' : 's'}`),
-        p.commands ? h('span', { class: 'pill', title: 'Slash-command files are not used by Local Studio' }, `${p.commands} command file(s) ignored`) : null,
+        p.commands ? h('span', { class: 'pill', title: 'Slash-command files are not used by A. I. Studio' }, `${p.commands} command file(s) ignored`) : null,
         p.author ? h('span', { class: 'faint', style: { fontSize: 12 } }, 'by ' + p.author) : null)));
   }
 }
@@ -923,7 +923,7 @@ async function drawPhone(box, row = phoneRow) {
   phoneRow = row;
   let p; try { p = await api('remote:status'); } catch (e) { box.textContent = cleanErr(e); return; }
   const change = async (patch) => { try { await api('remote:set', patch); } catch (e) { toast(cleanErr(e), 'err'); } drawPhone(box); };
-  clear(box).append(row('Use Local Studio from your phone', 'Chat, approve actions, post videos and check tasks while you are away. Your PC does the work, so it has to be on with Local Studio running.', toggle(p.enabled, (v) => change({ enabled: v }))));
+  clear(box).append(row('Use A. I. Studio from your phone', 'Chat, approve actions, post videos and check tasks while you are away. Your PC does the work, so it has to be on with A. I. Studio running.', toggle(p.enabled, (v) => change({ enabled: v }))));
   if (!p.enabled) return;
   // not listening (its port is taken): no address or pairing to offer, but paired phones can still be removed
   if (!p.on) box.append(h('div', { class: 'notice' }, p.error || 'Phone access did not start.'), row('Try again', 'Close the other program first, then try again.', h('button', { class: 'btn', onclick: () => change({ enabled: true }) }, 'Try again')));
@@ -948,19 +948,19 @@ async function drawPhone(box, row = phoneRow) {
       [...Array(24).keys()].map((i) => h('option', { value: i, selected: i === hr }, new Date(2000, 0, 1, i).toLocaleTimeString([], { hour: 'numeric' }))));
     box.append(row('Daily summary time', 'A phone with “Daily summary” switched on under its Alerts gets a short note about the last day at this time: posts, failures, tasks, backup and anything left paused. If the PC is off then, it is skipped that day.', sel));
   }
-  for (const d of p.devices) box.append(row(d.name, `Paired ${ago(d.created)} · last used ${ago(d.seen)}${d.alerts ? ' · alerts on' : ''}`, h('button', { class: 'btn', onclick: async () => { if (await confirmBox(`Unpair ${d.name}?`, 'It will need a new code to use Local Studio again.', 'Unpair')) { await api('remote:revoke', { id: d.id }); drawPhone(box); } } }, 'Unpair')));
+  for (const d of p.devices) box.append(row(d.name, `Paired ${ago(d.created)} · last used ${ago(d.seen)}${d.alerts ? ' · alerts on' : ''}`, h('button', { class: 'btn', onclick: async () => { if (await confirmBox(`Unpair ${d.name}?`, 'It will need a new code to use A. I. Studio again.', 'Unpair')) { await api('remote:revoke', { id: d.id }); drawPhone(box); } } }, 'Unpair')));
   box.append(
     row('Let the phone run Shell commands', 'Off: replies started from the phone have no Shell connector, and Shell requests can only be approved here. Other connectors work as they do on this PC.', toggle(p.shell, (v) => change({ shell: v }))),
     row('Keep this PC awake', 'A sleeping PC cannot be reached. The screen can still switch off.', toggle(p.awake, (v) => change({ awake: v }))));
-  // The phone can only reach Local Studio while it is running: closing the window or restarting the PC would cut it off.
+  // The phone can only reach A. I. Studio while it is running: closing the window or restarting the PC would cut it off.
   const setApp = async (patch) => { try { S.settings = await api('settings:set', { patch }); } catch (e) { toast(cleanErr(e), 'err'); } drawPhone(box); };
   box.append(
-    row('Start with Windows', 'Local Studio starts hidden in the tray when you sign in, so the phone works again after a restart.', toggle(p.startup.wanted, (v) => setApp({ launchAtLogin: v }))),
-    row('Keep running in the tray', 'Closing the window leaves phone access running. Off: closing the window quits Local Studio and the phone loses it.', toggle(p.tray, (v) => setApp({ trayMode: v }))));
+    row('Start with Windows', 'A. I. Studio starts hidden in the tray when you sign in, so the phone works again after a restart.', toggle(p.startup.wanted, (v) => setApp({ launchAtLogin: v }))),
+    row('Keep running in the tray', 'Closing the window leaves phone access running. Off: closing the window quits A. I. Studio and the phone loses it.', toggle(p.tray, (v) => setApp({ trayMode: v }))));
   const gaps = [];
-  if (!p.startup.wanted) gaps.push('After a restart, phone access stays off until you open Local Studio here.');
-  else if (p.startup.packaged && !p.startup.registered) gaps.push('Windows has Local Studio switched off in Task Manager → Startup apps, so it will not start by itself.');
-  if (!p.tray) gaps.push('Closing the window will quit Local Studio and cut off your phone.');
+  if (!p.startup.wanted) gaps.push('After a restart, phone access stays off until you open A. I. Studio here.');
+  else if (p.startup.packaged && !p.startup.registered) gaps.push('Windows has A. I. Studio switched off in Task Manager → Startup apps, so it will not start by itself.');
+  if (!p.tray) gaps.push('Closing the window will quit A. I. Studio and cut off your phone.');
   if (gaps.length) box.append(h('div', { class: 'notice', dataset: { startup: '1' } }, gaps.join(' ')));
 }
 
@@ -1064,7 +1064,7 @@ async function viewSettings() {
     h('div', { class: 'sect' }, h('h3', {}, 'ComfyUI (images)'),
       row('Use ComfyUI', 'Lets you draw pictures with /image and make clips with /video in any chat, and lets tool-capable models do it for you once “Images (ComfyUI)” is switched on under Connectors.', toggle(s.comfyEnabled !== false, (v) => set({ comfyEnabled: v }))),
       row('Address', 'Where ComfyUI listens. The default is ComfyUI’s own.', h('input', { value: s.comfyUrl || 'http://127.0.0.1:8188', onchange: (e) => set({ comfyUrl: e.target.value.trim() || 'http://127.0.0.1:8188' }) })),
-      row('ComfyUI folder', 'The portable install folder (the one with run_nvidia_gpu.bat). Lets Local Studio start ComfyUI for you.', h('div', { class: 'row' },
+      row('ComfyUI folder', 'The portable install folder (the one with run_nvidia_gpu.bat). Lets A. I. Studio start ComfyUI for you.', h('div', { class: 'row' },
         h('input', { value: s.comfyDir || '', placeholder: 'not set', readonly: true, style: { flex: 1 } }),
         h('button', { class: 'btn', onclick: async () => { try { const d = await api('comfy:browse'); if (d) { await set({ comfyDir: d }); viewSettings(); } } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Browse…'),
         h('button', { class: 'btn', onclick: async (e) => { const b = e.currentTarget; b.disabled = true; b.textContent = 'Searching…'; const found = await api('comfy:find'); b.disabled = false; b.textContent = 'Find'; if (!found.length) return toast('No ComfyUI install found nearby. Use Browse.', 'err');
@@ -1085,8 +1085,8 @@ async function viewSettings() {
             [2, 5, 10, 20, 50, 100].map((g) => h('option', { value: g, selected: g === Number(s.diskMinGb || 5) }, g + ' GB')));
           box.replaceChildren(
             ...d.drives.map((x) => row(x.drive + ' drive', `${x.freeGb} GB free of ${x.totalGb} GB`, h('span', { class: 'pill ' + (x.low ? 'err' : 'ok'), 'data-drive': x.drive }, x.low ? 'Low' : 'OK'))),
-            row('Warn me below', 'Local Studio warns you here and on your phone when a drive it uses (its own data, the backup folder, or a video waiting to post) has less free space than this. A video from your phone is refused if it would not fit.', sel),
-            row('What takes space', 'Local Studio’s own folders and the videos waiting in the post queue.', h('button', { class: 'btn', onclick: async (e) => { e.target.disabled = true; try { draw(await api('disk:use')); } catch (err) { toast(cleanErr(err), 'err'); e.target.disabled = false; } } }, 'Show')),
+            row('Warn me below', 'A. I. Studio warns you here and on your phone when a drive it uses (its own data, the backup folder, or a video waiting to post) has less free space than this. A video from your phone is refused if it would not fit.', sel),
+            row('What takes space', 'A. I. Studio’s own folders and the videos waiting in the post queue.', h('button', { class: 'btn', onclick: async (e) => { e.target.disabled = true; try { draw(await api('disk:use')); } catch (err) { toast(cleanErr(err), 'err'); e.target.disabled = false; } } }, 'Show')),
             ...(use ? [...use.items.map((i) => row(i.name, i.path, h('span', {}, gbf(i.bytes) + (i.partial ? '+' : '')))), ...use.queued.map((i) => row('Waiting to post', i.path, h('span', {}, gbf(i.bytes))))] : []));
         };
         draw(); return box;
@@ -1097,7 +1097,7 @@ async function viewSettings() {
         const draw = async () => {
           const b = await api('backup:state');
           box.replaceChildren(
-            row('Back up automatically', 'Once a day, Local Studio saves your chats, memory, prompts, schedules, connectors and skills to a file and keeps the newest ' + b.keep + '. Connector keys and tokens are left out of these files, so you re-enter them after a restore.', toggle(b.auto, async (v) => { await api('settings:set', { patch: { backupAuto: v } }); S.settings = await api('settings:get'); draw(); })),
+            row('Back up automatically', 'Once a day, A. I. Studio saves your chats, memory, prompts, schedules, connectors and skills to a file and keeps the newest ' + b.keep + '. Connector keys and tokens are left out of these files, so you re-enter them after a restore.', toggle(b.auto, async (v) => { await api('settings:set', { patch: { backupAuto: v } }); S.settings = await api('settings:get'); draw(); })),
             row('Saved in', b.dir, h('div', { class: 'row', style: { gap: '8px' } },
               h('button', { class: 'btn', onclick: async () => { try { await api('backup:open'); } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Open folder'),
               h('button', { class: 'btn', onclick: async () => { try { if (await api('backup:folder')) draw(); } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Change…'))),

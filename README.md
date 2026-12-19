@@ -1,4 +1,4 @@
-﻿# Local Studio
+﻿# A. I. Studio
 
 Desktop chat app for every model in your local Ollama install.
 
@@ -11,7 +11,7 @@ Desktop chat app for every model in your local Ollama install.
 - **Voice** â€“ dictate with the mic (Windows offline recognizer or any audio-capable Ollama model such as gemma4) and have replies read aloud.
 - **Schedules** â€“ interval / daily / weekly / once; every run becomes its own chat; lives in the tray.
 
-Run: double-click `Local Studio.vbs`, or `npm start`. Test: see `test/e2e.js`
+Run: double-click `A. I. Studio.vbs`, or `npm start`. Test: see `test/e2e.js`
 (`LS_TEST=test/e2e.js LS_DATA=<tmp> electron .`). Data lives in `%APPDATA%\LocalStudio`.
 
 ## Everyday features
@@ -28,7 +28,7 @@ Run: double-click `Local Studio.vbs`, or `npm start`. Test: see `test/e2e.js`
 
 ## Colibri (very large models)
 
-[Colibri](https://github.com/JustVugg/colibri) runs very large open models from disk through its own engine. Local Studio talks to its OpenAI-compatible server (default `http://127.0.0.1:8000`), so Colibri's models appear in the model menu next to your Ollama ones, with streaming, reasoning, tool calling (connectors/skills) and image input where the loaded model supports them.
+[Colibri](https://github.com/JustVugg/colibri) runs very large open models from disk through its own engine. A. I. Studio talks to its OpenAI-compatible server (default `http://127.0.0.1:8000`), so Colibri's models appear in the model menu next to your Ollama ones, with streaming, reasoning, tool calling (connectors/skills) and image input where the loaded model supports them.
 
 - **Models screen** shows Colibri's status with Start / Stop buttons (it uses the `coli` launcher that Colibri's setup installed).
 - **Settings → Colibri** sets the address, an optional API key (`COLI_API_KEY`) and an on/off switch.
@@ -36,13 +36,13 @@ Run: double-click `Local Studio.vbs`, or `npm start`. Test: see `test/e2e.js`
 
 ## Installer and auto-update
 
-Build the installer: `npm run dist` â†’ `dist/Local-Studio-Setup-<version>.exe` (+ `latest.yml`, `.blockmap`).
+Build the installer: `npm run dist` â†’ `dist/AI-Studio-Setup-<version>.exe` (+ `latest.yml`, `.blockmap`).
 
 **Publishing an update** (feed = the GitHub releases of https://github.com/Ghost-outthere/local-studio, already set as the default)
 1. Bump `version` in `package.json` and run `npm run dist`.
 2. Commit, tag and push: `git tag vX.Y.Z; git push origin main --tags`.
 3. Publish a release with the three files:
-   `gh release create vX.Y.Z dist/Local-Studio-Setup-X.Y.Z.exe dist/Local-Studio-Setup-X.Y.Z.exe.blockmap dist/latest.yml --title "Local Studio X.Y.Z" --notes "..."`
+   `gh release create vX.Y.Z dist/AI-Studio-Setup-X.Y.Z.exe dist/AI-Studio-Setup-X.Y.Z.exe.blockmap dist/latest.yml --title "A. I. Studio X.Y.Z" --notes "..."`
 
 Installed copies pick up the newest non-prerelease release. The Update feed URL in Settings overrides the default (empty = use the default). Installed copies check at startup and every 6 hours, download in the background, and show **Restart to update** in the sidebar; the update also installs when the app is closed. Only the installed app can update (not `npm start`).
 
@@ -73,7 +73,7 @@ Options: an OV/EV code-signing certificate from a CA; Azure Trusted Signing; or 
 
 ## Newer features
 
-- **Images with ComfyUI** – type `/image a red fox in snow` in any chat (or turn on *Images (ComfyUI)* under Connectors so a model can call it). Settings → ComfyUI holds the address, the ComfyUI folder (so Local Studio can start it), the default model and image size. GPU memory is freed around each image.
+- **Images with ComfyUI** – type `/image a red fox in snow` in any chat (or turn on *Images (ComfyUI)* under Connectors so a model can call it). Settings → ComfyUI holds the address, the ComfyUI folder (so A. I. Studio can start it), the default model and image size. GPU memory is freed around each image.
 - **Work in a folder** – + menu → *Work in a folder*. The model can list, read, search and edit files there; edits and writes ask first.
 - **Run code** – Python, JavaScript and PowerShell code blocks have a *Run* button (asks first, 30 s limit, temp folder).
 - **Per-chat settings** – the gear in a chat sets temperature, context length and thinking for that chat only.

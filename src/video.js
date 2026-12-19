@@ -32,9 +32,9 @@ function run(cmd, args, signal, timeout = 6 * 60 * 1000) {
     execFile(cmd, args, { signal, timeout, windowsHide: true, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8', env: { ...process.env, ...certEnv() } }, (err, stdout, stderr) => {
       if (!err) return resolve(stdout);
       if (signal?.aborted) return reject(err);
-      if (err.code === 'ENOENT') return reject(new Error(`${cmd} isn't installed. Run "winget install ${cmd === 'yt-dlp' ? 'yt-dlp.yt-dlp' : 'Gyan.FFmpeg'}" in PowerShell, then restart Local Studio.`));
+      if (err.code === 'ENOENT') return reject(new Error(`${cmd} isn't installed. Run "winget install ${cmd === 'yt-dlp' ? 'yt-dlp.yt-dlp' : 'Gyan.FFmpeg'}" in PowerShell, then restart A. I. Studio.`));
       const why = String(stderr).trim().split('\n').filter((l) => /error/i.test(l)).pop() || String(stderr).trim().split('\n').pop() || err.message;
-      if (/not a bot|sign in|log ?in|login|cookies|private video|rate.?limit|HTTP Error (401|403|429)/i.test(why)) return reject(new Error('The site refused to give this video: it is private, needs a login, or is blocking downloads from this connection for now. Local Studio does not sign in to sites. Try again later or use a different link.'));
+      if (/not a bot|sign in|log ?in|login|cookies|private video|rate.?limit|HTTP Error (401|403|429)/i.test(why)) return reject(new Error('The site refused to give this video: it is private, needs a login, or is blocking downloads from this connection for now. A. I. Studio does not sign in to sites. Try again later or use a different link.'));
       reject(new Error(why.slice(0, 400)));
     });
   });

@@ -1,4 +1,4 @@
-// The morning summary: what Local Studio did over the last day, in a few short lines.
+// The morning summary: what A. I. Studio did over the last day, in a few short lines.
 // Pure: it is given the data and returns text, so it can be tested without the app.
 const DAY = 24 * 3600 * 1000;
 const n = (k, one, many = one + 's') => `${k} ${k === 1 ? one : many}`;

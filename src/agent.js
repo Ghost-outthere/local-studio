@@ -75,14 +75,14 @@ function toWire(chat, canSee = true) {
   };
   let frames = [];
   const showFrames = () => {
-    if (frames.length) out.push({ role: 'user', content: '(Note from Local Studio: these are the still frames from the video the tool just fetched, in order.)', images: frames });
+    if (frames.length) out.push({ role: 'user', content: '(Note from A. I. Studio: these are the still frames from the video the tool just fetched, in order.)', images: frames });
     frames = [];
   };
   for (const m of chat.messages) {
     if (m.role !== 'tool') showFrames();
     if (m.role === 'user') {
       const images = (m.images || []).filter(readable);
-      const content = userText(m) + (images.length < (m.images?.length || 0) ? '\n\n(Note from Local Studio: a picture attached here was in a format that cannot be read. To use it, attach it again.)' : '');
+      const content = userText(m) + (images.length < (m.images?.length || 0) ? '\n\n(Note from A. I. Studio: a picture attached here was in a format that cannot be read. To use it, attach it again.)' : '');
       const prev = out[out.length - 1];
       if (prev?.role === 'user' && prev.appNote) {
         prev.content += '\n\n' + content;
@@ -92,7 +92,7 @@ function toWire(chat, canSee = true) {
     } else if (m.role === 'assistant') {
       if (m.gen?.length && !m.content && !m.tool_calls?.length) {
         const kind = m.gen[0].kind === 'video' ? 'video' : 'picture';
-        note = `(Note from Local Studio: its ${kind} generator, not you, made a ${kind} for the request above and showed it to the user.)`;
+        note = `(Note from A. I. Studio: its ${kind} generator, not you, made a ${kind} for the request above and showed it to the user.)`;
         flush();
         if (out.length) out[out.length - 1].appNote = true;
         continue;
@@ -157,7 +157,7 @@ function fit(wire, sys, numCtx, reserve = 0) {
   const budget = Math.floor(numCtx * 0.85) - reserve;
   let total = estTokens(sys) + wire.reduce((n, m) => n + estTokens(m.content) + (m.images?.length || 0) * 600 + estTokens(JSON.stringify(m.tool_calls || '')), 0);
   const removed = [];
-  const asked = [...wire].reverse().find((m) => m.role === 'user' && !String(m.content).startsWith('(Note from Local Studio'));
+  const asked = [...wire].reverse().find((m) => m.role === 'user' && !String(m.content).startsWith('(Note from A. I. Studio'));
   while (total > budget && wire.length > 1 && wire[0] !== asked) { // never drop the question being answered
     const m = wire.shift();
     total -= estTokens(m.content) + (m.images?.length || 0) * 600;

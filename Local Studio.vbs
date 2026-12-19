@@ -1,4 +1,4 @@
-' Double-click to start Local Studio without a console window.
+' Double-click to start A. I. Studio without a console window.
 Set sh = CreateObject("WScript.Shell")
 dir = Left(WScript.ScriptFullName, InStrRev(WScript.ScriptFullName, "\"))
 sh.CurrentDirectory = dir

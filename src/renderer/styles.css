@@ -31,8 +31,7 @@ button { cursor: pointer; }
 /* sidebar */
 #sidebar { width: 280px; flex: none; background: var(--panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; padding: 12px 10px 8px; gap: 10px; }
 .brand { display: flex; align-items: center; gap: 10px; font: 600 17px/1 Georgia, "Iowan Old Style", serif; padding: 4px 6px 2px; letter-spacing: .2px; }
-.logo { width: 24px; height: 24px; border-radius: 7px; background: linear-gradient(135deg, #e07f5a, #b9553a); position: relative; }
-.logo::after { content: ""; position: absolute; inset: 6px; border: 2px solid #fff; border-radius: 50%; }
+.logo { width: 26px; height: 26px; border-radius: 7px; background: url(../assets/icon-48.png) center / cover no-repeat; flex: none; }
 .search { position: relative; }
 .search .ico { position: absolute; left: 10px; top: 9px; color: var(--faint); }
 .search input { width: 100%; padding: 7px 10px 7px 32px; background: var(--bg); border: 1px solid var(--border); border-radius: 9px; outline: none; }

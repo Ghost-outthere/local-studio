@@ -11,7 +11,7 @@ self.addEventListener('push', (e) => {
     // no need to buzz about something already on the screen in front of you
     const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     if (m.data?.kind !== 'test' && wins.some((w) => w.visibilityState === 'visible' && w.focused)) return;
-    await self.registration.showNotification(String(m.title || 'Local Studio'), {
+    await self.registration.showNotification(String(m.title || 'A. I. Studio'), {
       body: String(m.body || ''), tag: String(m.tag || 'local-studio'), renotify: true,
       icon: '/icon-192.png', badge: '/icon-192.png', data: m.data || {},
     });

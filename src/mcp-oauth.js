@@ -1,5 +1,5 @@
 // Sign-in for remote connectors that use OAuth (the MCP authorization flow): find the service's sign-in server, register
-// Local Studio with it, send you to its page in your own browser, and keep the resulting tokens encrypted by Windows.
+// A. I. Studio with it, send you to its page in your own browser, and keep the resulting tokens encrypted by Windows.
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
@@ -53,14 +53,14 @@ async function discover(url) {
     const r = await call(m);
     if (r.ok && r.json?.authorization_endpoint && r.json?.token_endpoint) { as = r.json; break; }
   }
-  if (!as) throw new Error('This service does not describe how to sign in, so Local Studio cannot do it automatically.');
+  if (!as) throw new Error('This service does not describe how to sign in, so A. I. Studio cannot do it automatically.');
   return { as, resource: resource?.resource || '', scope: (resource?.scopes_supported || as.scopes_supported || []).join(' ') };
 }
 
 async function register(as, scope) {
   if (!as.registration_endpoint) throw new Error('This service does not let new apps register themselves. It needs a token instead: add it in the connector’s headers.');
-  const r = await call(as.registration_endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client_name: 'Local Studio', redirect_uris: [REDIRECT], grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none', ...(scope ? { scope } : {}) }) });
-  if (!r.ok || !r.json?.client_id) throw new Error('The service refused to register Local Studio: ' + String(r.json?.error_description || r.json?.error || `HTTP ${r.status}`).slice(0, 200));
+  const r = await call(as.registration_endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client_name: 'A. I. Studio', redirect_uris: [REDIRECT], grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none', ...(scope ? { scope } : {}) }) });
+  if (!r.ok || !r.json?.client_id) throw new Error('The service refused to register A. I. Studio: ' + String(r.json?.error_description || r.json?.error || `HTTP ${r.status}`).slice(0, 200));
   return { id: r.json.client_id, secret: r.json.client_secret || '' };
 }
 
@@ -81,7 +81,7 @@ function authorize(buildUrl, state) {
     const server = http.createServer((req, res) => {
       const u = new URL(req.url, REDIRECT);
       if (u.pathname !== '/callback') { res.writeHead(404); return res.end(); }
-      const page = (msg) => { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', connection: 'close' }); res.end(`<!doctype html><meta charset="utf-8"><title>Local Studio</title><body style="font:16px system-ui;background:#1b1b1d;color:#eee;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center"><h2>${msg}</h2><p>Go back to Local Studio. You can close this tab.</p></div>`); };
+      const page = (msg) => { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', connection: 'close' }); res.end(`<!doctype html><meta charset="utf-8"><title>A. I. Studio</title><body style="font:16px system-ui;background:#1b1b1d;color:#eee;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center"><h2>${msg}</h2><p>Go back to A. I. Studio. You can close this tab.</p></div>`); };
       if (u.searchParams.get('state') !== state) { page('That sign-in did not match. Please try again.'); return finish(reject, new Error('The sign-in answer did not match this request, so it was ignored. Try again.')); }
       const err = u.searchParams.get('error');
       if (err) { page('Sign-in was not completed.'); return finish(reject, new Error(`Sign-in was not completed (${u.searchParams.get('error_description') || err}).`)); }

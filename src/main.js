@@ -31,7 +31,7 @@ const mcpImport = require('./mcp-import');
 const { spawnSync } = require('child_process');
 const remote = require('./remote');
 
-app.setName('Local Studio');
+app.setName('A. I. Studio');
 if (process.env.LS_FAKE_MIC) { app.commandLine.appendSwitch('use-fake-device-for-media-stream'); app.commandLine.appendSwitch('use-fake-ui-for-media-stream'); }
 app.setPath('userData', process.env.LS_DATA || path.join(app.getPath('appData'), 'LocalStudio'));
 if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
@@ -72,7 +72,7 @@ function createWindow() {
   win = new BrowserWindow({
     width: 1320, height: 860, minWidth: 640, minHeight: 420,
     backgroundColor: store.getSettings().theme === 'light' ? '#faf9f5' : '#1f1e1b',
-    title: 'Local Studio', icon: appIcon(), show: false, autoHideMenuBar: true,
+    title: 'A. I. Studio', icon: appIcon(), show: false, autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   // Keep an (auto-hidden) menu: Electron only wires Ctrl+C/V/X/A/Z through menu roles.
@@ -102,9 +102,9 @@ function createWindow() {
 
 function createTray() {
   tray = new Tray(nativeImage.createFromBuffer(icon.png(32)));
-  tray.setToolTip('Local Studio');
+  tray.setToolTip('A. I. Studio');
   const menu = () => Menu.buildFromTemplate([
-    { label: 'Open Local Studio', click: showWin },
+    { label: 'Open A. I. Studio', click: showWin },
     { label: `${scheduler.activeCount()} active schedule(s)${store.getSettings().tasksPaused ? ' (paused)' : ''}`, enabled: false },
     { label: `${postqueue.pending()} video(s) waiting to post${store.getSettings().queuePaused ? ' (paused)' : ''}`, enabled: false },
     { label: remote.on() ? 'Phone access is on' : 'Phone access is off', enabled: false },
@@ -265,7 +265,7 @@ function buildBackup(keys) {
   return { app: 'local-studio', version: 1, created: new Date().toISOString(), keysIncluded: !!keys, settings, chats, connectors, schedules: store.schedules(), memory: notes.memory.list(), prompts: notes.prompts.list(), skills: skillDirs };
 }
 handle('backup:export', async () => {
-  const r = await dialog.showSaveDialog(win, { defaultPath: `local-studio-backup-${new Date().toISOString().slice(0, 10)}.json`, filters: [{ name: 'Local Studio backup', extensions: ['json'] }] });
+  const r = await dialog.showSaveDialog(win, { defaultPath: `local-studio-backup-${new Date().toISOString().slice(0, 10)}.json`, filters: [{ name: 'A. I. Studio backup', extensions: ['json'] }] });
   if (r.canceled || !r.filePath) return null;
   const bundle = buildBackup(true);
   fs.writeFileSync(r.filePath, JSON.stringify(bundle));
@@ -297,7 +297,7 @@ function backupCheck() {
   if (Date.now() - (Number(s.backupLast) || 0) < 20 * 3600000) return;
   try { backupNow(); } catch (e) { store.setSettings({ backupError: String(e.message || e).slice(0, 200) }); log('ERROR', 'backup failed: ' + (e.message || e)); }
 }
-// free disk space, on every drive Local Studio writes to or reads a queued video from
+// free disk space, on every drive A. I. Studio writes to or reads a queued video from
 const diskWarned = new Map();
 function diskState() {
   const min = Math.max(1, Number(store.getSettings().diskMinGb) || 5);
@@ -361,10 +361,10 @@ handle('backup:folder', async () => {
 });
 handle('backup:open', async () => { fs.mkdirSync(backupDir(), { recursive: true }); return shell.openPath(backupDir()); });
 handle('backup:import', async ({ withSettings }) => {
-  const r = await dialog.showOpenDialog(win, { title: 'Choose a Local Studio backup', properties: ['openFile'], filters: [{ name: 'Local Studio backup', extensions: ['json'] }] });
+  const r = await dialog.showOpenDialog(win, { title: 'Choose an A. I. Studio backup', properties: ['openFile'], filters: [{ name: 'A. I. Studio backup', extensions: ['json'] }] });
   if (r.canceled || !r.filePaths.length) return null;
   let b; try { b = JSON.parse(fs.readFileSync(r.filePaths[0], 'utf8')); } catch { throw new Error('That file is not a valid backup.'); }
-  if (b.app !== 'local-studio' || !Array.isArray(b.chats)) throw new Error('That file is not a Local Studio backup.');
+  if (b.app !== 'local-studio' || !Array.isArray(b.chats)) throw new Error('That file is not an A. I. Studio backup.');
   const out = { chats: 0, connectors: 0, schedules: 0, memory: 0, prompts: 0, skills: 0, settings: false };
   const have = new Set(store.listChats().map((c) => c.id));
   for (const c of b.chats) { if (c && c.id && !have.has(c.id)) { store.importChat(c); out.chats++; } }
@@ -518,7 +518,7 @@ handle('models:list', async () => {
 });
 handle('models:ps', async () => { try { return (await ollama.ps()).models || []; } catch { return []; } });
 handle('models:unload', ({ name }) => (backends.owns(name) ? backends.stop() : ollama.unload(name)));
-handle('models:delete', ({ name }) => { if (backends.owns(name)) throw new Error('Colibri models are managed by Colibri, not Local Studio.'); return ollama.remove(name); });
+handle('models:delete', ({ name }) => { if (backends.owns(name)) throw new Error('Colibri models are managed by Colibri, not A. I. Studio.'); return ollama.remove(name); });
 handle('models:ping', async ({ host }) => {
   const old = ollama.getHost();
   try { if (host) ollama.setHost(host); const v = await ollama.version(); return { ok: true, version: v.version }; }
@@ -634,7 +634,7 @@ handle('quick:open', ({ chatId }) => { if (quickWin && !quickWin.isDestroyed()) 
 handle('quick:ask', ({ text }) => {
   const st = store.getSettings();
   const model = st.defaultModel || (st.recentModels || [])[0];
-  if (!model) throw new Error('Choose a default model in Local Studio → Settings first.');
+  if (!model) throw new Error('Choose a default model in A. I. Studio → Settings first.');
   const q = String(text || '').trim();
   if (!q) throw new Error('Type a question.');
   const chat = store.createChat({ model, title: 'Quick · ' + (q.length > 44 ? q.slice(0, 42) + '…' : q) });
@@ -864,7 +864,7 @@ function friendlyError(err, c) {
   const need = c?.type !== 'http' ? needOf(c?.command) : null;
   if (/not recognized|ENOENT|is not recognized|command not found|exited \(9009\)|exited \(127\)/i.test(raw) && c?.type !== 'http') {
     const n = need && NEEDS[need];
-    return n ? `${n.label} isn’t installed (or isn’t on PATH) — “${c.command}” wasn’t found. Install ${n.label}, restart Local Studio, then try again.` : `The command “${c?.command}” wasn’t found on this PC. Install it (or give its full path), then try again.`;
+    return n ? `${n.label} isn’t installed (or isn’t on PATH) — “${c.command}” wasn’t found. Install ${n.label}, restart A. I. Studio, then try again.` : `The command “${c?.command}” wasn’t found on this PC. Install it (or give its full path), then try again.`;
   }
   if (/401|403|unauthori[sz]ed|forbidden|invalid.*(token|key)|bad credentials/i.test(raw)) return 'The server rejected the credentials — check the API key or token.';
   if (/E404|404 Not Found|npm error 404|No matching distribution|package .* not found/i.test(raw) && c?.type !== 'http') return 'That package wasn’t found. Check the spelling of the package name.';
@@ -1076,7 +1076,7 @@ app.whenReady().then(() => {
   activity.init(app.getPath('userData'));
   backends.setOnLoad((id, err, secs) => {
     activity.add('colibri', err ? `Colibri did not start (${String(err.message || err).slice(0, 100)})` : `Colibri is ready (${id}, ${secs}s)`);
-    if (err || secs >= 20) remote.alert('colibri', err ? 'Colibri did not start' : 'Colibri is ready', err ? 'Open Local Studio to see why.' : 'Your model has finished loading.');
+    if (err || secs >= 20) remote.alert('colibri', err ? 'Colibri did not start' : 'Colibri is ready', err ? 'Open A. I. Studio to see why.' : 'Your model has finished loading.');
   });
   const s = store.getSettings();
   ollama.setHost(s.host);

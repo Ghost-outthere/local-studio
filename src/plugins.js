@@ -90,7 +90,7 @@ function installBundled(entry, skillDefs, connectorDefs) {
   }
   const mcp = {};
   for (const c of connectorDefs) mcp[c.id] = c.config;
-  store.writeJSON(path.join(target, 'plugin.json'), { name: entry.name, version: '1.0.0', description: entry.description, author: 'Local Studio', ...(Object.keys(mcp).length ? { mcpServers: mcp } : {}) });
+  store.writeJSON(path.join(target, 'plugin.json'), { name: entry.name, version: '1.0.0', description: entry.description, author: 'A. I. Studio', ...(Object.keys(mcp).length ? { mcpServers: mcp } : {}) });
   return path.basename(target);
 }
 

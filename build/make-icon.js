@@ -1,6 +1,14 @@
-// Generates build/icon.ico (PNG-in-ICO) from the runtime icon. Run automatically before `npm run dist`.
+// Packs the icon pictures in src/assets into build/icon.ico (several sizes, so Windows picks a sharp one). Run automatically before `npm run dist`.
 const icon = require('../src/icon'), fs = require('fs'), path = require('path');
-const png = icon.png(256);
-const h = Buffer.alloc(22);
-h.writeUInt16LE(1, 2); h.writeUInt16LE(1, 4); h.writeUInt16LE(1, 10); h.writeUInt16LE(32, 12); h.writeUInt32LE(png.length, 14); h.writeUInt32LE(22, 18);
-fs.writeFileSync(path.join(__dirname, 'icon.ico'), Buffer.concat([h, png]));
+const sizes = icon.SIZES.filter((s) => s <= 256);
+const pngs = sizes.map((s) => icon.png(s));
+const head = Buffer.alloc(6);
+head.writeUInt16LE(1, 2); head.writeUInt16LE(sizes.length, 4);
+let offset = 6 + 16 * sizes.length;
+const dir = sizes.map((s, i) => {
+  const e = Buffer.alloc(16);
+  e[0] = s === 256 ? 0 : s; e[1] = s === 256 ? 0 : s; e.writeUInt16LE(1, 4); e.writeUInt16LE(32, 6);
+  e.writeUInt32LE(pngs[i].length, 8); e.writeUInt32LE(offset, 12); offset += pngs[i].length;
+  return e;
+});
+fs.writeFileSync(path.join(__dirname, 'icon.ico'), Buffer.concat([head, ...dir, ...pngs]));

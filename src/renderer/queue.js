@@ -113,13 +113,13 @@ async function viewQueue() {
   const scroll = $('#main .page')?.scrollTop || 0;
   const accounts = social.accounts;
   const holdBtn = h('button', { class: 'btn' + (held.queue ? ' primary' : ''), title: held.queue ? 'Let waiting posts go out again' : 'Hold every waiting post without removing any', onclick: async () => { await api('pause:set', { queue: !held.queue }); } }, held.queue ? 'Resume posting' : 'Pause posting');
-  const el = page('Post queue', 'Choose a video, approve what will be posted and when, and Local Studio uploads it.',
+  const el = page('Post queue', 'Choose a video, approve what will be posted and when, and A. I. Studio uploads it.',
     h('div', { class: 'row' }, accounts.length ? holdBtn : null, !QForm.open && accounts.length ? h('button', { class: 'btn primary', onclick: () => { QForm.open = true; if (!QForm.when) QForm.when = qLocal(Date.now() + 3600000); viewQueue(); } }, icon('plus', 14), 'Add a post') : null));
   const body = $('.page-in', el);
-  if (held.queue) body.append(h('div', { class: 'notice', dataset: { held: '1' }, style: { margin: '0 0 12px' } }, 'Posting is paused. Nothing goes out until you resume. A post that comes due meanwhile goes out when you resume, unless it is then more than an hour late. Then it is held for you to choose. An upload that had already started will finish.'));
+  if (held.queue) body.append(h('div', { class: 'notice', dataset: { held: '1' }, style: { margin: '0 0 12px' } }, 'Posting is paused. Nothing goes out until you resume. A post that comes due meanwhile goes out when you resume, unless it is then more than hour late. Then it is held for you to choose. An upload that had already started will finish.'));
   body.append(h('div', { class: 'hint', style: { margin: '0 0 12px' } }, S.settings.trayMode
-    ? 'Posts go out only while this PC is on and Local Studio is running. Closing the window keeps it running in the tray while posts are waiting. A post more than an hour late is held for you instead.'
-    : 'Posts go out only while Local Studio is open: “Keep running in the tray” is off in Settings. A post more than an hour late is held for you instead.'));
+    ? 'Posts go out only while this PC is on and A. I. Studio is running. Closing the window keeps it running in the tray while posts are waiting. A post more than hour late is held for you instead.'
+    : 'Posts go out only while A. I. Studio is open: “Keep running in the tray” is off in Settings. A post more than hour late is held for you instead.'));
   if (!accounts.length) body.append(emptyState('No accounts connected', 'Connect YouTube, TikTok, Facebook or Instagram first.', h('button', { class: 'btn primary', onclick: () => go('connectors') }, 'Open Connectors')));
   else if (QForm.open) body.append(qForm(accounts));
   const later = items.filter((it) => it.targets.some((t) => t.status !== 'posted'));

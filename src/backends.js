@@ -113,7 +113,7 @@ function grid(images) {
 }
 // Pictures ready for this model: none for a text-only one, otherwise just the newest, made small enough to send.
 function fitImages(messages, vision) {
-  const note = (m, images, text) => ({ ...m, images, content: `${m.content || ''}\n(Note from Local Studio: ${text})`.trim() });
+  const note = (m, images, text) => ({ ...m, images, content: `${m.content || ''}\n(Note from A. I. Studio: ${text})`.trim() });
   const last = messages.map((m) => !!m.images?.length).lastIndexOf(true);
   return messages.map((m, i) => {
     if (!m.images?.length) return m;
@@ -379,7 +379,7 @@ async function launch({ quiet = false } = {}) {
   }
   const logFile = path.join(os.tmpdir(), 'ls-colibri-start.log');
   const log = fs.openSync(logFile, 'w');
-  // detached: it keeps running after Local Studio closes, like starting it by hand
+  // detached: it keeps running after A. I. Studio closes, like starting it by hand
   const p = spawn('cmd.exe', ['/c', inst.cmd, ...args], { windowsHide: true, detached: true, stdio: ['ignore', log, log], env: { ...(setup().env || {}), ...process.env, PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8' } });
   fs.closeSync(log);
   let ended = null;

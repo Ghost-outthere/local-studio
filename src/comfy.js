@@ -82,7 +82,7 @@ async function start(onStatus) {
 }
 function stop() {
   return new Promise((resolve) => {
-    if (!started?.pid) return resolve({ note: 'Local Studio did not start this ComfyUI, so it is left running. Close it from its own window.' });
+    if (!started?.pid) return resolve({ note: 'A. I. Studio did not start this ComfyUI, so it is left running. Close it from its own window.' });
     execFile('taskkill', ['/PID', String(started.pid), '/T', '/F'], () => { started = null; resolve({ stopped: true }); });
   });
 }
@@ -230,8 +230,8 @@ async function generate({ kind = 'image', prompt, negative = '', width, height, 
   const { v, all } = await available();
   const pool = all.filter((x) => x.kind === (isVideo ? 'video' : 'image'));
   if (!pool.length) throw new Error(isVideo
-    ? 'This ComfyUI has no video model set up that Local Studio knows (Wan 2.2 5B or 14B, LTX-Video 13B), or the VideoHelperSuite node is missing.'
-    : 'ComfyUI has no image models Local Studio can use. Put a checkpoint in models/checkpoints, or install Z-Image Turbo.');
+    ? 'This ComfyUI has no video model set up that A. I. Studio knows (Wan 2.2 5B or 14B, LTX-Video 13B), or the VideoHelperSuite node is missing.'
+    : 'ComfyUI has no image models A. I. Studio can use. Put a checkpoint in models/checkpoints, or install Z-Image Turbo.');
   const want = [preset, isVideo ? c.videoPreset : c.imagePreset, !isVideo && c.checkpoint ? 'ckpt:' + c.checkpoint : ''].find((id) => id && pool.some((x) => x.id === id));
   const pr = pool.find((x) => x.id === want) || pool[0];
   const round8 = (n) => Math.max(256, Math.min(2048, Math.round(n / 8) * 8));
@@ -241,7 +241,7 @@ async function generate({ kind = 'image', prompt, negative = '', width, height, 
   if (c.free) await freeLlmMemory(onStatus);
   const wf = pr.build({ prompt, negative, width: w, height: h, steps, seed, frames: nFrames }, v);
   onStatus?.(isVideo
-    ? `Making a ${(nFrames / pr.fps).toFixed(1)}s video with ${pr.label} (${w}×${h})… this can take 10–30 minutes on a graphics card with limited memory. You can keep using Local Studio meanwhile.`
+    ? `Making a ${(nFrames / pr.fps).toFixed(1)}s video with ${pr.label} (${w}×${h})… this can take 10–30 minutes on a graphics card with limited memory. You can keep using A. I. Studio meanwhile.`
     : `Generating with ${pr.label} (${w}×${h})… the first image also loads the model, which can take a while.`);
   const r = await api('/prompt', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: wf, client_id: 'local-studio' }), signal }, 30000);
   if (!r.ok) {
