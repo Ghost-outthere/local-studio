@@ -109,6 +109,12 @@ function gpuNow() {
 }
 const round1 = (x) => (Number.isFinite(x) ? Math.round(x * 10) / 10 : null);
 
+let backingUp = false;
+async function updateInfo() {
+  const u = await deps.call('update:state');
+  const uploading = (await deps.call('queue:list').catch(() => [])).filter((it) => it.targets.some((t) => t.status === 'posting')).length;
+  return { status: u.status, current: u.current, version: u.version, percent: u.percent || 0, checked: u.checked || 0, error: clip(u.error, 160), busy: { replies: deps.runningIds().length, uploading } };
+}
 const routes = {
   state: async () => ({ version: deps.version, running: deps.runningIds(), approvals: approvals(), live: Object.fromEntries(live), shell: !shellBlocked() }),
   // what the PC is busy with, for the phone's status card
@@ -190,6 +196,29 @@ const routes = {
   queueRemove: async ({ id }) => { await deps.call('queue:remove', { id: need(id, 'The post') }); return true; },
   queueRun: async ({ id }) => { await deps.call('queue:run', { id: need(id, 'The post') }); return true; },
   summary: async () => deps.call('summary:get'),
+  // ---- backup now, and updates: the PC does the work, the phone only asks ----
+  backupNow: async () => {
+    if (backingUp) throw new Refused(409, 'A backup is already being saved.');
+    backingUp = true;
+    try { const r = await deps.call('backup:now'); deps.log('INFO', `phone access: backup saved (${r.chats} chats)`); return { at: Date.now(), chats: r.chats, kept: r.kept }; }
+    catch { throw new Refused(500, 'The backup could not be saved. The PC may be low on disk space, or the backup folder is not available.'); }
+    finally { backingUp = false; }
+  },
+  updateState: async () => updateInfo(),
+  updateCheck: async () => {
+    try { await deps.call('update:check'); } catch (e) { throw new Refused(409, clip(String(e.message || e).split('\n')[0], 160)); }
+    return updateInfo();
+  },
+  updateInstall: async () => {
+    const u = await updateInfo();
+    if (u.status !== 'ready') throw new Refused(409, 'No update is ready yet.');
+    if (u.busy.replies) throw new Refused(409, 'A reply is still being written. Let it finish, or use Stop everything first.');
+    if (u.busy.uploading) throw new Refused(409, 'A video is being uploaded. Let it finish first.');
+    deps.log('INFO', `phone access: installing update ${u.version}`);
+    deps.call('activity:add', { kind: 'phone', text: `Updating to ${u.version} from a phone` }).catch(() => {});
+    setTimeout(() => deps.call('update:install').catch((e) => deps.log('ERROR', 'phone access: update did not start: ' + (e.message || e))), 1500); // after the answer has gone out
+    return { restarting: true, version: u.version };
+  },
   queueCheck: async ({ id }) => { await deps.call('queue:check', { id: need(id, 'The post') }); return true; },
   // ---- connectors, skills, plugins: switch on/off and look; adding, editing, deleting and signing in stay on the PC ----
   tools: async () => {

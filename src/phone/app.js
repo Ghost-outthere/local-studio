@@ -184,6 +184,45 @@ async function showSummary() {
   const r = await call('summary');
   return modal({ title: 'Last 24 hours', body: h('div', { class: 'stack' }, r.lines.map((l) => h('div', { class: 'row', dataset: { tone: l.tone } }, h('span', { class: l.tone === 'ok' ? '' : l.tone === 'bad' ? 'err' : 'warn' }, TONE[l.tone] || '•'), h('div', { class: 'grow' }, l.text)))), buttons: [{ label: 'Close', onclick: () => {} }] });
 }
+// look for a new version, download it, and restart the PC's app into it
+async function showUpdate() {
+  const body = h('div', { class: 'stack', dataset: { updateBody: '1' } });
+  let timer = null, closed = false, old = null;
+  const stop = () => { clearInterval(timer); timer = null; };
+  modal({ title: 'Updates', body, buttons: [{ label: 'Close' }], onClose: () => { closed = true; stop(); } });
+  const say = (...kids) => { clear(body); put(body, ...kids.filter(Boolean)); };
+  const draw = (u) => {
+    if (u.status === 'dev') return say(h('div', {}, 'Updates only work in the installed app on your PC.'));
+    if (u.status === 'checking') return say(h('div', {}, 'Looking for a new version…'));
+    if (u.status === 'downloading') return say(h('div', {}, `Downloading version ${u.version}… ${u.percent}%`), h('div', { class: 'muted' }, 'It installs only when you say so.'));
+    if (u.status === 'error') return say(h('div', { class: 'err' }, 'Could not check for updates: ' + (u.error || 'unknown problem')), again());
+    if (u.status === 'ready') {
+      const busy = u.busy.replies ? 'A reply is still being written. Let it finish, or use Stop everything first.' : u.busy.uploading ? 'A video is being uploaded. Let it finish first.' : '';
+      return say(h('div', {}, `Version ${u.version} is ready. You have ${u.current}.`), busy ? h('div', { class: 'warn', dataset: { busy: '1' } }, busy) : null,
+        h('button', { class: 'btn primary', dataset: { install: '1' }, disabled: !!busy, onclick: () => attempt(async () => {
+          if (!(await confirmBox('Restart and install?', 'A. I. Studio closes on your PC and starts again with the new version. This page reconnects by itself in about a minute.', 'Restart and install', false))) return;
+          old = u.current; await call('updateInstall'); waitBack();
+        }) }, 'Restart and install'));
+    }
+    return say(h('div', {}, `You have the latest version (${u.current}).`), u.checked ? h('div', { class: 'muted' }, 'Checked ' + when(u.checked)) : null, again());
+  };
+  const again = () => h('button', { class: 'btn', dataset: { again: '1' }, onclick: () => attempt(async () => { say(h('div', {}, 'Looking for a new version…')); draw(await call('updateCheck')); follow(); }) }, 'Check again');
+  const follow = () => { stop(); timer = setInterval(async () => { if (closed) return stop(); try { const u = await call('updateState'); draw(u); if (!['checking', 'downloading', 'ready'].includes(u.status)) stop(); } catch {} }, 2000); };
+  // after "Restart and install" the PC goes away for a while: wait for it and say what version it came back as
+  const waitBack = () => {
+    say(h('div', {}, 'Restarting your PC’s app… this reconnects by itself.'));
+    stop(); let tries = 0;
+    timer = setInterval(async () => {
+      if (closed) return stop();
+      if (++tries > 100) { stop(); return say(h('div', { class: 'err' }, 'Your PC has not answered for a while. Check that it is on, then reopen this page.')); }
+      try { const u = await call('updateState'); if (u.current && u.current !== old) { stop(); say(h('div', { dataset: { updated: '1' } }, `Updated to version ${u.current} ✓`), h('div', { class: 'muted' }, 'Close and reopen this page once to load the new look.')); } } catch {}
+    }, 3000);
+  };
+  say(h('div', {}, 'Looking for a new version…'));
+  let u = await call('updateState');
+  if (!['downloading', 'ready', 'dev'].includes(u.status)) { try { u = await call('updateCheck'); } catch (e) { u = { ...u, status: 'error', error: e.message }; } }
+  draw(u); if (['checking', 'downloading', 'ready'].includes(u.status)) follow(); // a ready one is watched too, so "a reply is running" clears by itself
+}
 // a one-time nudge on the chats screen
 async function alertNudge() {
   if (!canPush || localStorage.getItem('ls-nudge') || Notification.permission === 'denied') return null;
@@ -244,6 +283,12 @@ function drawStatus(card, s) {
     line('Tailscale sign-in', s.tailscale ? (s.tailscale.expires ? (s.tailscale.days <= 0 ? 'Ended' : 'Ends in ' + s.tailscale.days + ' day' + (s.tailscale.days === 1 ? '' : 's')) + (s.tailscale.days <= 7 ? ' · sign in again soon' : '') : 'Does not end') : null),
     line('Last backup', s.backup ? (s.backup.last ? when(s.backup.last) + (s.backup.error ? ' · last try failed' : '') : s.backup.auto ? 'Not yet' : 'Off') : null),
     line('A. I. Studio', 'Version ' + s.version),
+    h('button', { class: 'btn', dataset: { backup: '1' }, style: { marginTop: '10px', marginRight: '8px' }, onclick: (e) => { e.stopPropagation(); const b = e.currentTarget; attempt(async () => {
+      b.disabled = true; b.textContent = 'Backing up…';
+      try { const r = await call('backupNow'); toast(`Backed up ${r.chats} chat${r.chats === 1 ? '' : 's'}.`); card._s = await call('status'); drawStatus(card, card._s); }
+      finally { b.disabled = false; b.textContent = 'Back up now'; }
+    }); } }, 'Back up now'),
+    h('button', { class: 'btn', dataset: { update: '1' }, style: { marginTop: '10px', marginRight: '8px' }, onclick: (e) => { e.stopPropagation(); attempt(showUpdate); } }, 'Check for updates'),
     h('button', { class: 'btn', dataset: { summary: '1' }, style: { marginTop: '10px', marginRight: '8px' }, onclick: (e) => { e.stopPropagation(); attempt(showSummary); } }, 'Last 24 hours'),
     h('button', { class: 'btn', dataset: { activity: '1' }, style: { marginTop: '10px', marginRight: '8px' }, onclick: (e) => { e.stopPropagation(); attempt(showActivity); } }, 'Recent activity'),
     h('button', { class: 'btn danger', dataset: { stopall: '1' }, style: { marginTop: '10px' }, onclick: (e) => { e.stopPropagation(); attempt(async () => {

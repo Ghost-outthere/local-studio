@@ -4,6 +4,7 @@ const { app } = require('electron');
 const store = require('./store');
 
 let au = null, notify = () => {}, timer = null;
+const T = { install: null }; // tests only: stands in for quitting and installing
 let state = { status: 'idle', version: app.getVersion() };
 
 const feedUrl = () => (store.getSettings().updateUrl || require('../package.json').updateFeed || '').trim();
@@ -47,10 +48,12 @@ async function check() {
 }
 
 function install(beforeQuit) {
-  if (!au || state.status !== 'ready') throw new Error('No update is ready.');
+  if (state.status !== 'ready') throw new Error('No update is ready.');
+  if (T.install) { T.install(); return true; }
+  if (!au) throw new Error('No update is ready.');
   beforeQuit();
   setImmediate(() => au.quitAndInstall(true, true));
   return true;
 }
 
-module.exports = { init, check, install, getState: () => state, reschedule: schedule };
+module.exports = { init, check, install, getState: () => state, reschedule: schedule, ...(process.env.LS_TEST ? { test: { set, onInstall: (fn) => { T.install = fn; } } } : {}) };

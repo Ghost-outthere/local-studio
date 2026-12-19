@@ -388,7 +388,7 @@ handle('summary:get', () => buildSummary());
 handle('activity:list', ({ limit } = {}) => activity.list(limit));
 handle('activity:add', ({ kind, text, chatId }) => activity.add(kind, text, chatId));
 handle('backup:state', () => { const s = store.getSettings(); return { auto: s.backupAuto !== false, dir: backupDir(), last: Number(s.backupLast) || 0, error: s.backupError || '', count: backupFiles().length, keep: BACKUP_KEEP }; });
-handle('backup:now', async () => backupNow());
+handle('backup:now', async () => { try { return backupNow(); } catch (e) { store.setSettings({ backupError: String(e.message || e).slice(0, 200) }); log('ERROR', 'backup failed: ' + (e.message || e)); throw e; } });
 handle('backup:folder', async () => {
   const r = await dialog.showOpenDialog(win, { title: 'Choose where backups are kept', properties: ['openDirectory', 'createDirectory'] });
   if (r.canceled || !r.filePaths.length) return null;
