@@ -8,6 +8,11 @@ const LATE_MS = 60 * 60000; // more than this late (PC off or app closed): ask i
 const TOOL = { youtube: 'youtube_upload', tiktok: 'tiktok_post_video', facebook: 'facebook_post_video', instagram: 'instagram_post_reel' };
 const TIKTOK_PRIVACY = ['SELF_ONLY', 'MUTUAL_FOLLOW_FRIENDS', 'FOLLOWER_OF_CREATOR', 'PUBLIC_TO_EVERYONE'];
 
+// A try that fails on a network problem BEFORE the platform could have the whole video is safe to repeat: nothing was posted.
+// Once the last piece has been sent we cannot know, so it is never repeated by itself.
+const RETRY_AFTER = [2 * 60000, 10 * 60000]; // two more tries after the first: 3 in all
+const transient = (msg) => /Could not reach|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|fetch failed|network|socket|timed out|\bHTTP 5\d\d\b|limiting requests/i.test(String(msg));
+const ready = (t, now = Date.now()) => t.status === 'waiting' && (!t.retryAt || t.retryAt <= now);
 const CHECK_FIRST = 3 * 60000, CHECK_AGAIN = 10 * 60000, CHECK_MISSING = 5 * 60000, CHECK_UNSURE = 15 * 60000; // when to look the post up again
 let file = '', items = [], timer = null, busy = false, checking = false, onChange = () => {}, notify = () => {}, isPaused = () => false, verify = null;
 
@@ -73,19 +78,19 @@ function remove(id) {
 function runNow(id) {
   const it = items.find((x) => x.id === id);
   if (!it) throw new Error('That post is no longer in the queue.');
-  for (const t of it.targets) if (t.status !== 'posted' && t.status !== 'posting') { t.status = 'waiting'; t.result = ''; }
+  for (const t of it.targets) if (t.status !== 'posted' && t.status !== 'posting') { t.status = 'waiting'; t.result = ''; t.retryAt = 0; t.tries = 0; }
   it.when = Date.now();
   save();
   tick(Date.now(), id); // only this one: pressing the button is a choice even while the rest is held
   return true;
 }
 
-async function postTarget(it, t) {
+async function postTarget(it, t, sent) {
   const st = fs.statSync(it.path, { throwIfNoEntry: false });
   if (!st) throw new Error('The video file is no longer there: ' + it.path);
   if (st.size !== it.size || Math.abs(st.mtimeMs - it.mtime) > 1000) throw new Error('The video file changed after you approved it, so it was not posted. Add it to the queue again.');
   const tool = social().tools.find((x) => x.name === TOOL[t.platform]);
-  return tool.run({ ...t.fields, account: t.accountId, path: it.path }, {});
+  return tool.run({ ...t.fields, account: t.accountId, path: it.path }, { cross: () => { sent.crossed = true; } });
 }
 
 async function tick(now = Date.now(), onlyId = '') {
@@ -94,19 +99,33 @@ async function tick(now = Date.now(), onlyId = '') {
   busy = true;
   try {
     let missed = 0;
-    if (!onlyId) for (const it of items) if (now - it.when > LATE_MS) for (const t of it.targets) if (t.status === 'waiting') { t.status = 'missed'; t.result = 'Local Studio was not running at the set time. Press “Post now” if you still want it.'; missed++; }
+    if (!onlyId) for (const it of items) if (now - it.when > LATE_MS) for (const t of it.targets) if (t.status === 'waiting' && !t.retryAt) { t.status = 'missed'; t.result = 'Local Studio was not running at the set time. Press “Post now” if you still want it.'; missed++; }
     if (missed) { save(); notify('Post queue', `${missed} post(s) missed their time and were not posted.`); }
     for (;;) {
-      const it = list().find((x) => (!onlyId || x.id === onlyId) && x.when <= Date.now() && x.targets.some((t) => t.status === 'waiting'));
+      const it = list().find((x) => (!onlyId || x.id === onlyId) && x.when <= Date.now() && x.targets.some((t) => ready(t)));
       if (!it) break;
-      const t = it.targets.find((x) => x.status === 'waiting');
-      t.status = 'posting';
+      const t = it.targets.find((x) => ready(x));
+      t.status = 'posting'; t.retryAt = 0;
       save(); // written before the upload starts, so a crash cannot lead to a second post
-      try { t.result = String(await postTarget(it, t)); t.status = 'posted'; t.check = { state: 'pending', due: Date.now() + CHECK_FIRST, tries: 0, note: '' }; }
-      catch (e) { t.status = 'failed'; t.result = String(e.message || e).slice(0, 600); }
+      const st = { crossed: false };
+      try { t.result = String(await postTarget(it, t, st)); t.status = 'posted'; t.check = { state: 'pending', due: Date.now() + CHECK_FIRST, tries: 0, note: '' }; }
+      catch (e) {
+        const msg = String(e.message || e).slice(0, 600);
+        t.tries = (t.tries || 0) + 1;
+        if (!st.crossed && transient(msg) && t.tries <= RETRY_AFTER.length) { // nothing can have been posted yet: wait and try again
+          t.retryAt = Date.now() + RETRY_AFTER[t.tries - 1];
+          t.status = 'waiting';
+          t.result = `The connection failed before the video was fully sent, so nothing was posted. Trying again at ${new Date(t.retryAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} (try ${t.tries + 1} of ${RETRY_AFTER.length + 1}). ${msg.slice(0, 200)}`;
+          t.at = Date.now();
+          save();
+          continue;
+        }
+        if (st.crossed && transient(msg)) { t.status = 'unknown'; t.result = 'The connection broke at the very end of the upload, so it may or may not have gone through. Check the account before posting it again. ' + msg.slice(0, 300); }
+        else { t.status = 'failed'; t.result = (t.tries > 1 ? `Failed after ${t.tries} tries. ` : '') + msg; }
+      }
       t.at = Date.now();
       save();
-      notify(t.status === 'posted' ? `Posted to ${t.label}` : `Post to ${t.label} failed`, t.status === 'posted' ? path.basename(it.path) : t.result);
+      notify(t.status === 'posted' ? `Posted to ${t.label}` : t.status === 'unknown' ? `Check ${t.label}` : `Post to ${t.label} failed`, t.status === 'posted' ? path.basename(it.path) : t.result);
     }
   } finally { busy = false; }
 }

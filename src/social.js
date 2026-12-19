@@ -331,7 +331,7 @@ async function youtubeComments(acc, { video_id, count } = {}) {
   const out = (j.items || []).map((t) => { const c = t.snippet.topLevelComment.snippet; return `- ${c.authorDisplayName} (${String(c.publishedAt).slice(0, 10)}, ${c.likeCount} likes): ${String(c.textDisplay).replace(/\s+/g, ' ').slice(0, 400)}`; });
   return out.length ? out.join('\n') : 'No comments on this video.';
 }
-async function youtubeUpload(acc, { title, description, tags, privacy, made_for_kids, path: p } = {}, { chat, signal } = {}) {
+async function youtubeUpload(acc, { title, description, tags, privacy, made_for_kids, path: p } = {}, { chat, signal, cross } = {}) {
   if (!title || !String(title).trim()) throw new Error('A title is required.');
   if (typeof made_for_kids !== 'boolean') throw new Error('made_for_kids must be true or false. YouTube requires this declaration; ask the user if it is not clear.');
   const want = ['private', 'unlisted', 'public'].includes(privacy) ? privacy : 'private';
@@ -347,6 +347,7 @@ async function youtubeUpload(acc, { title, description, tags, privacy, made_for_
     for (let pos = 0; pos < f.size;) {
       const buf = await readChunk(fd, pos, Math.min(CH, f.size - pos));
       const end = pos + buf.length - 1;
+      if (end + 1 >= f.size) cross?.(); // from the last piece on, YouTube may have the whole video
       const r = await request(loc, { method: 'PUT', signal, headers: { 'content-range': `bytes ${pos}-${end}/${f.size}`, 'content-type': f.type }, body: buf });
       if (r.status === 308) { pos = end + 1; continue; }
       if (!r.ok) throw new Error(ytError(r));
@@ -386,7 +387,7 @@ async function tiktokVideos(acc, { count } = {}) {
   if (!vs.length) return 'No videos found on this TikTok account.';
   return vs.map((v) => `- ${String(v.title || '(no caption)').replace(/\s+/g, ' ').slice(0, 120)}\n  id ${v.id} · ${new Date((v.create_time || 0) * 1000).toISOString().slice(0, 10)} · ${num(v.view_count)} views · ${num(v.like_count)} likes · ${num(v.comment_count)} comments · ${num(v.share_count)} shares\n  ${v.share_url || ''}`).join('\n');
 }
-async function tiktokPost(acc, { title, privacy, path: p } = {}, { chat, signal } = {}) {
+async function tiktokPost(acc, { title, privacy, path: p } = {}, { chat, signal, cross } = {}) {
   const f = videoFile(p, chat);
   const info = await tt(acc, '/v2/post/publish/creator_info/query/', { method: 'POST', signal });
   const allowed = info.privacy_level_options || [];
@@ -401,6 +402,7 @@ async function tiktokPost(acc, { title, privacy, path: p } = {}, { chat, signal 
     for (let i = 0; i < total; i++) {
       const start = i * chunk, end = i === total - 1 ? f.size - 1 : start + chunk - 1;
       const buf = await readChunk(fd, start, end - start + 1);
+      if (i === total - 1) cross?.();
       const r = await request(init.upload_url, { method: 'PUT', signal, headers: { 'content-type': f.type, 'content-range': `bytes ${start}-${end}/${f.size}` }, body: buf });
       if (r.status >= 400) throw new Error(`TikTok upload failed (HTTP ${r.status}).`);
     }
@@ -459,11 +461,12 @@ async function facebookPostText(acc, { message, link } = {}) {
   const r = await graph(acc, `/${acc.extra.pageId}/feed`, { method: 'POST', params: { message: String(message).slice(0, 60000), ...(link ? { link } : {}) } });
   return `Posted to the Facebook Page "${acc.label}".\nPost id: ${r.id}`;
 }
-async function facebookPostVideo(acc, { title, description, visibility, path: p } = {}, { chat, signal } = {}) {
+async function facebookPostVideo(acc, { title, description, visibility, path: p } = {}, { chat, signal, cross } = {}) {
   const f = videoFile(p, chat);
   if (f.size > 1024 * 1024 * 1024) throw new Error('That video is larger than 1 GB, which is too big to post this way.');
   const publish = visibility === 'public';
   const mp = multipart({ title: title || undefined, description: description || '', published: publish ? 'true' : 'false' }, f);
+  cross?.();
   const r = await graph(acc, `/${acc.extra.pageId}/videos`, { method: 'POST', body: mp.body, type: mp.type, signal });
   return `Uploaded the video to the Facebook Page "${acc.label}" (${publish ? 'published publicly' : 'saved unpublished: only Page admins can see it until it is published'}).\nVideo id: ${r.id}`;
 }
@@ -484,7 +487,7 @@ async function instagramComments(acc, { media_id, count } = {}) {
   const out = (j.data || []).map((c) => `- @${c.username} (${String(c.timestamp).slice(0, 10)}, ${num(c.like_count)} likes): ${String(c.text).replace(/\s+/g, ' ').slice(0, 400)}`);
   return out.length ? out.join('\n') : 'No comments on this post.';
 }
-async function instagramReel(acc, { caption, share_to_feed, path: p } = {}, { chat, signal } = {}) {
+async function instagramReel(acc, { caption, share_to_feed, path: p } = {}, { chat, signal, cross } = {}) {
   const f = videoFile(p, chat);
   if (!/\.(mp4|mov)$/i.test(f.abs)) throw new Error('Instagram Reels must be an .mp4 or .mov file.');
   if (f.size > 300 * 1024 * 1024) throw new Error('Instagram Reels can be at most 300 MB.');
@@ -502,6 +505,7 @@ async function instagramReel(acc, { caption, share_to_feed, path: p } = {}, { ch
     await sleep(MOCK ? 100 : 4000);
   }
   if (state !== 'FINISHED') throw new Error('Instagram is still processing the video. Try again in a few minutes.');
+  cross?.();
   const pub = await graph(acc, `/${acc.extra.igId}/media_publish`, { method: 'POST', signal, params: { creation_id: init.id } });
   let link = '';
   try { link = (await graph(acc, '/' + pub.id, { params: { fields: 'permalink' } })).permalink || ''; } catch {}

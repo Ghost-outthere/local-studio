@@ -2,6 +2,7 @@
 'use strict';
 
 const KEY = 'ls-token';
+const P_SYNC_MS = 12000;
 const P = { token: localStorage.getItem(KEY) || '', tab: 'chats', sub: 'connectors', chatId: null, chat: null, state: { running: [], approvals: [], live: {} }, models: [], attach: [], draft: {}, stream: null, post: { targets: {}, about: '', uploadId: '', name: '', when: '' } };
 
 async function call(name, body) {
@@ -25,11 +26,13 @@ async function listen() {
     const r = await fetch('/api/events', { headers: { authorization: 'Bearer ' + P.token }, signal: ac.signal });
     if (r.status === 401) return forget();
     const reader = r.body.getReader(), dec = new TextDecoder();
+    P.beat = Date.now();
     await refresh(); // whatever happened while we were away
     let buf = '';
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
+      P.beat = Date.now(); // the PC sends a sign of life every 20 s, so silence means the connection died without telling us
       buf += dec.decode(value, { stream: true });
       let i;
       while ((i = buf.indexOf('\n\n')) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 2); if (line.startsWith('data: ')) onEvent(JSON.parse(line.slice(6))); }
@@ -38,6 +41,16 @@ async function listen() {
   if (P.stream === ac && P.token) setTimeout(() => { if (P.stream === ac) listen(); }, 3000);
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && P.token) listen(); });
+window.addEventListener('online', () => { if (P.token) listen(); });
+// A phone that changes network or sleeps can be left with a connection that looks open but carries nothing. Then a finished reply
+// would keep showing "Stop". So: reconnect when it has been silent too long, and while anything shows as running, ask the PC now and then.
+const runKey = () => JSON.stringify([...(P.state.running || [])].sort());
+setInterval(async () => {
+  if (!P.token || document.hidden) return;
+  if (P.beat && Date.now() - P.beat > 55000) { P.beat = Date.now(); return listen(); }
+  if (!(P.state.running || []).length) return;
+  try { const s = await call('state'); if (JSON.stringify([...(s.running || [])].sort()) !== runKey()) await refresh(); } catch {}
+}, P_SYNC_MS);
 
 let drawT = 0;
 const drawSoon = () => { if (!drawT) drawT = setTimeout(() => { drawT = 0; drawLive(); }, 120); };
