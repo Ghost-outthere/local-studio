@@ -1070,6 +1070,19 @@ async function viewSettings() {
       row('Image size', 'Width and height of new images, in pixels.', (() => { const sel = h('select', { onchange: () => set({ comfySize: +sel.value }) }); [512, 768, 1024, 1280].forEach((n) => sel.append(h('option', { value: n, selected: n === (s.comfySize || 1024) }, `${n} × ${n}`))); return sel; })()),
       row('Free GPU memory', 'Unloads language models before drawing, and ComfyUI’s model afterwards, so a graphics card with limited memory can do both.', toggle(s.comfyFree !== false, (v) => set({ comfyFree: v })))),
     h('div', { class: 'sect' }, h('h3', {}, 'Backup'),
+      (() => {
+        const box = h('div', { 'data-autobackup': '1' });
+        const draw = async () => {
+          const b = await api('backup:state');
+          box.replaceChildren(
+            row('Back up automatically', 'Once a day, Local Studio saves your chats, memory, prompts, schedules, connectors and skills to a file and keeps the newest ' + b.keep + '. Connector keys and tokens are left out of these files, so you re-enter them after a restore.', toggle(b.auto, async (v) => { await api('settings:set', { patch: { backupAuto: v } }); S.settings = await api('settings:get'); draw(); })),
+            row('Saved in', b.dir, h('div', { class: 'row', style: { gap: '8px' } },
+              h('button', { class: 'btn', onclick: async () => { try { await api('backup:open'); } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Open folder'),
+              h('button', { class: 'btn', onclick: async () => { try { if (await api('backup:folder')) draw(); } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Change…'))),
+            row('Last backup', (b.last ? new Date(b.last).toLocaleString() : 'None yet') + (b.count ? ` · ${b.count} kept` : '') + (b.error ? ' · last try failed: ' + b.error : ''), h('button', { class: 'btn', onclick: async (e) => { const bt = e.currentTarget; bt.disabled = true; try { const r = await api('backup:now'); toast(`Saved ${r.chats} chats.`); } catch (err) { toast(cleanErr(err), 'err'); } draw(); } }, icon('download', 14), 'Back up now')));
+        };
+        draw(); return box;
+      })(),
       row('Export a backup', 'Saves your chats, memory, prompts, connectors, schedules and skills to one file. It contains your connector keys, so keep it private. Library indexes and plugins are not included.', h('button', { class: 'btn', onclick: async () => { try { const r = await api('backup:export'); if (r) toast(`Saved ${r.chats} chats, ${r.skills} skills and ${r.connectors} connectors.`); } catch (e) { toast(cleanErr(e), 'err'); } } }, icon('download', 14), 'Export…')),
       row('Restore from a backup', 'Adds what is missing; nothing you already have is overwritten or deleted.', h('button', { class: 'btn', onclick: async () => {
         const withSettings = await confirmBox('Restore settings too?', 'Your chats, connectors, skills, memory and prompts are added either way. Choose “Restore settings” to also replace your current settings with the backup’s; Cancel keeps your current settings and goes on to pick the file.', 'Restore settings', false);

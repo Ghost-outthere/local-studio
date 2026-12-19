@@ -18,6 +18,7 @@ const DEFAULTS = {
   systemPrompt: '',
   trayMode: true,
   launchAtLogin: false,
+  backupAuto: true, backupDir: '', backupLast: 0, backupError: '',
   queuePaused: false, tasksPaused: false, // held by hand: nothing is removed, it just does not run
   recentModels: [],
   embedModel: '', ragTopK: 5,

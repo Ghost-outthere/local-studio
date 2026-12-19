@@ -232,9 +232,8 @@ handle('stats:usage', () => {
   return { replies, tokens, chats: store.listChats().length, models: [...per.values()].map((e) => ({ model: e.model, replies: e.replies, tokens: e.tokens, tps: e.tpsN ? +(e.tpsSum / e.tpsN).toFixed(1) : 0, last: e.last })).sort((a, b) => b.replies - a.replies), days: out };
 });
 // ---- backup & restore (chats, memory, prompts, connectors, schedules, skills, optionally settings) ----
-handle('backup:export', async () => {
-  const r = await dialog.showSaveDialog(win, { defaultPath: `local-studio-backup-${new Date().toISOString().slice(0, 10)}.json`, filters: [{ name: 'Local Studio backup', extensions: ['json'] }] });
-  if (r.canceled || !r.filePath) return null;
+// Everything a backup holds. Keys and tokens are left out unless asked for, so a file in a folder is safe to keep around.
+function buildBackup(keys) {
   const skillDirs = [];
   const sroot = store.p('skills');
   if (fs.existsSync(sroot)) for (const e of fs.readdirSync(sroot, { withFileTypes: true })) {
@@ -244,10 +243,52 @@ handle('backup:export', async () => {
     skillDirs.push({ dir: e.name, files });
   }
   const chats = store.listChats().map((m) => store.getChat(m.id)).filter(Boolean);
-  const bundle = { app: 'local-studio', version: 1, created: new Date().toISOString(), settings: store.getSettings(), chats, connectors: store.connectors(), schedules: store.schedules(), memory: notes.memory.list(), prompts: notes.prompts.list(), skills: skillDirs };
+  const blank = (o) => Object.fromEntries(Object.keys(o || {}).map((k) => [k, '']));
+  const connectors = store.connectors().map((c) => keys ? c : { ...c, env: blank(c.env), headers: blank(c.headers) });
+  const settings = { ...store.getSettings() };
+  if (!keys) settings.colibriKey = '';
+  return { app: 'local-studio', version: 1, created: new Date().toISOString(), keysIncluded: !!keys, settings, chats, connectors, schedules: store.schedules(), memory: notes.memory.list(), prompts: notes.prompts.list(), skills: skillDirs };
+}
+handle('backup:export', async () => {
+  const r = await dialog.showSaveDialog(win, { defaultPath: `local-studio-backup-${new Date().toISOString().slice(0, 10)}.json`, filters: [{ name: 'Local Studio backup', extensions: ['json'] }] });
+  if (r.canceled || !r.filePath) return null;
+  const bundle = buildBackup(true);
   fs.writeFileSync(r.filePath, JSON.stringify(bundle));
-  return { file: r.filePath, chats: chats.length, skills: skillDirs.length, connectors: bundle.connectors.length };
+  return { file: r.filePath, chats: bundle.chats.length, skills: bundle.skills.length, connectors: bundle.connectors.length };
 });
+// ---- automatic backups: one file a day in a folder, the newest 7 kept, no keys inside ----
+const backupDir = () => String(store.getSettings().backupDir || '').trim() || path.join(app.getPath('documents'), 'Local Studio backups');
+const BACKUP_KEEP = 7;
+function backupFiles() {
+  try { return fs.readdirSync(backupDir()).filter((f) => /^local-studio-auto-\d{4}-\d{2}-\d{2}\.json$/.test(f)).sort(); } catch { return []; }
+}
+function backupNow() {
+  const day = new Date(); const stamp = day.getFullYear() + '-' + String(day.getMonth() + 1).padStart(2, '0') + '-' + String(day.getDate()).padStart(2, '0');
+  const dir = backupDir();
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `local-studio-auto-${stamp}.json`), tmp = file + '.tmp';
+  const bundle = buildBackup(false);
+  fs.writeFileSync(tmp, JSON.stringify(bundle)); fs.renameSync(tmp, file);
+  const all = backupFiles();
+  for (const f of all.slice(0, Math.max(0, all.length - BACKUP_KEEP))) { try { fs.unlinkSync(path.join(dir, f)); } catch {} }
+  store.setSettings({ backupLast: Date.now(), backupError: '' });
+  log('INFO', `backup: saved ${bundle.chats.length} chats to ${file}`);
+  return { file, chats: bundle.chats.length, kept: backupFiles().length };
+}
+function backupCheck() {
+  const s = store.getSettings();
+  if (s.backupAuto === false) return;
+  if (Date.now() - (Number(s.backupLast) || 0) < 20 * 3600000) return;
+  try { backupNow(); } catch (e) { store.setSettings({ backupError: String(e.message || e).slice(0, 200) }); log('ERROR', 'backup failed: ' + (e.message || e)); }
+}
+handle('backup:state', () => { const s = store.getSettings(); return { auto: s.backupAuto !== false, dir: backupDir(), last: Number(s.backupLast) || 0, error: s.backupError || '', count: backupFiles().length, keep: BACKUP_KEEP }; });
+handle('backup:now', async () => backupNow());
+handle('backup:folder', async () => {
+  const r = await dialog.showOpenDialog(win, { title: 'Choose where backups are kept', properties: ['openDirectory', 'createDirectory'] });
+  if (r.canceled || !r.filePaths.length) return null;
+  store.setSettings({ backupDir: r.filePaths[0] }); return r.filePaths[0];
+});
+handle('backup:open', async () => { fs.mkdirSync(backupDir(), { recursive: true }); return shell.openPath(backupDir()); });
 handle('backup:import', async ({ withSettings }) => {
   const r = await dialog.showOpenDialog(win, { title: 'Choose a Local Studio backup', properties: ['openFile'], filters: [{ name: 'Local Studio backup', extensions: ['json'] }] });
   if (r.canceled || !r.filePaths.length) return null;
@@ -980,7 +1021,8 @@ app.whenReady().then(() => {
     notify: (title, body) => { log(/failed|missed/.test(title + body) ? 'ERROR' : 'INFO', `post queue: ${title} — ${String(body).slice(0, 200)}`); remote.alert('posts', title, ''); if (Notification.isSupported()) { const n = new Notification({ title, body: String(body).replace(/\s+/g, ' ').slice(0, 160), icon: appIcon() }); n.on('click', () => { showWin(); send('navigate', { view: 'queue' }); }); n.show(); } },
   });
   startPhoneAccess();
-  if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs });
+  if (!process.env.LS_TEST) { setTimeout(backupCheck, 60000); setInterval(backupCheck, 3600000); }
+  if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs, backupNow, backupCheck });
 });
 app.on('before-quit', () => { quitting = true; scheduler.stop(); postqueue.stop(); mcp.closeAll(); for (const r of runs.values()) r.ac.abort(); });
 app.on('window-all-closed', () => { if (quitting || (scheduler.activeCount() === 0 && postqueue.pending() === 0 && !remote.on()) || !store.getSettings().trayMode) app.quit(); });

@@ -121,7 +121,7 @@ const routes = {
     const waiting = queue.filter((it) => it.targets.some((t) => t.status === 'waiting')), next = Math.min(...waiting.map((it) => Number(it.when) || Infinity));
     const soon = Math.min(...sched.filter((s) => s.enabled && s.nextRun).map((s) => s.nextRun));
     return {
-      version: deps.version, colibri, paused: await deps.call('pause:get'),
+      version: deps.version, colibri, paused: await deps.call('pause:get'), backup: await deps.call('backup:state').then((b) => ({ auto: b.auto, last: b.last, error: !!b.error })).catch(() => null),
       gpu: g ? { name: clip(g.name, 40), util: g.util == null ? null : Math.round(g.util), used: round1(g.used), total: round1(g.total), temp: g.temp == null ? null : Math.round(g.temp), power: g.power == null ? null : Math.round(g.power) } : null,
       loaded: ps.map((m) => clip(m.name, 60)).slice(0, 6),
       work: { replies: deps.runningIds().length, approvals: deps.approvals().length, tasks: sched.filter((s) => s.enabled).length, nextTask: Number.isFinite(soon) ? soon : 0, posts: waiting.length, nextPost: Number.isFinite(next) ? next : 0 },

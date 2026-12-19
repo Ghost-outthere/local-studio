@@ -207,6 +207,7 @@ function drawStatus(card, s) {
     line('Replies running', String(w.replies)), line('Waiting for you', w.approvals ? `${w.approvals} to approve` : null),
     line('Scheduled tasks', w.tasks ? `${w.tasks} on${w.nextTask ? ' · next ' + whenIn(w.nextTask) : ''}` : 'None on'),
     line('Posts waiting', w.posts ? `${w.posts}${w.nextPost ? ' · next ' + whenIn(w.nextPost) : ''}` : 'None'),
+    line('Last backup', s.backup ? (s.backup.last ? when(s.backup.last) + (s.backup.error ? ' · last try failed' : '') : s.backup.auto ? 'Not yet' : 'Off') : null),
     line('Local Studio', 'Version ' + s.version),
     h('button', { class: 'btn danger', dataset: { stopall: '1' }, style: { marginTop: '10px' }, onclick: (e) => { e.stopPropagation(); attempt(async () => {
       if (!(await confirmBox('Stop everything?', 'This stops any reply being written, holds every waiting post and pauses scheduled tasks, until you press Resume. Nothing is deleted. An upload that has already started will finish.', 'Stop everything', true))) return;
