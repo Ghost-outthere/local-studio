@@ -55,8 +55,9 @@ function log(level, msg) {
 process.on('uncaughtException', (e) => log('ERROR', 'uncaught: ' + (e?.stack || e)));
 process.on('unhandledRejection', (e) => log('ERROR', 'unhandled rejection: ' + (e?.stack || e)));
 const replyOn = new Map(); // chatId -> how its reply ended, for the activity diary
+const taskChats = new Set(); // chats a scheduled task is writing: the task's own line covers them
 function diary(ch, p) {
-  if (ch !== 'chat:event' || !p || !p.chatId) return;
+  if (ch !== 'chat:event' || !p || !p.chatId || taskChats.has(p.chatId)) return;
   if (p.type === 'start') replyOn.set(p.chatId, 'going');
   else if (p.type === 'error' || p.type === 'stopped') { if (replyOn.has(p.chatId)) replyOn.set(p.chatId, p.type); }
   else if (p.type === 'done' && replyOn.has(p.chatId)) {
@@ -151,6 +152,7 @@ async function runScheduled(s) {
   send('chats:changed');
   const ac = new AbortController();
   runs.set(chat.id, { ac });
+  taskChats.add(chat.id);
   let error;
   await agent.run({
     chat, signal: ac.signal, unattended: true, allowActions: !!s.allowActions, useTools: !!s.useTools,
@@ -158,6 +160,7 @@ async function runScheduled(s) {
     approve: async () => 'deny',
   });
   runs.delete(chat.id);
+  taskChats.delete(chat.id);
   send('chats:changed');
   try {
     const last = [...chat.messages].reverse().find((m) => m.role === 'assistant' && m.content);
@@ -366,6 +369,15 @@ async function tsCheck(now = Date.now()) {
   return v;
 }
 handle('ts:state', async () => { const v = await tsState(); return v && { ...v, days: tsDays(v) }; });
+// a new version has been downloaded: tell the phone once per version
+function updateReady(s) {
+  const v = String(s.version || '');
+  if (!v || store.getSettings().updateAlerted === v) return;
+  store.setSettings({ updateAlerted: v });
+  activity.add('updates', `Update ${v} is ready to install`);
+  log('INFO', `update ${v} is ready`);
+  remote.alert('updates', 'Update ready', `Version ${v} is ready. Open A. I. Studio on your phone and choose Check for updates.`);
+}
 // the morning summary
 function buildSummary() {
   const s = store.getSettings();
@@ -1167,7 +1179,7 @@ app.whenReady().then(() => {
   bindQuick();
   app.on('will-quit', () => globalShortcut.unregisterAll());
   if (process.argv.includes('--hidden')) win.once('ready-to-show', () => win.hide());
-  updater.init(send);
+  updater.init((ch, s) => { send(ch, s); if (ch === 'update:state' && s && s.status === 'ready') { try { updateReady(s); } catch {} } });
   scheduler.start({ runJob: runScheduled, onChange: () => send('schedules:changed'), paused: () => !!store.getSettings().tasksPaused });
   postqueue.start(app.getPath('userData'), {
     onChange: () => send('queue:changed'),

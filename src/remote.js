@@ -19,7 +19,7 @@ const live = new Map(); // chatId -> what a reply in progress has said so far
 const phoneRuns = new Map(); // chatId -> when a reply asked for from the phone began, so it can say when it is ready
 const sentAt = new Map(); // device id -> recent alert times, to keep a runaway from flooding a phone
 const activity_note = (text) => deps && deps.call('activity:add', { kind: 'stop', text }).catch(() => {});
-const KINDS = ['approvals', 'replies', 'tasks', 'posts', 'colibri', 'disk', 'tailscale', 'summary'];
+const KINDS = ['approvals', 'replies', 'tasks', 'posts', 'colibri', 'disk', 'tailscale', 'updates', 'summary'];
 const wantsKind = (p, k) => (k === 'summary' ? p?.[k] === true : p?.[k] !== false); // the morning summary is opt-in, the rest are on until switched off
 
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
