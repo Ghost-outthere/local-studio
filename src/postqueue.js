@@ -8,7 +8,8 @@ const LATE_MS = 60 * 60000; // more than this late (PC off or app closed): ask i
 const TOOL = { youtube: 'youtube_upload', tiktok: 'tiktok_post_video', facebook: 'facebook_post_video', instagram: 'instagram_post_reel' };
 const TIKTOK_PRIVACY = ['SELF_ONLY', 'MUTUAL_FOLLOW_FRIENDS', 'FOLLOWER_OF_CREATOR', 'PUBLIC_TO_EVERYONE'];
 
-let file = '', items = [], timer = null, busy = false, onChange = () => {}, notify = () => {}, isPaused = () => false;
+const CHECK_FIRST = 3 * 60000, CHECK_AGAIN = 10 * 60000, CHECK_MISSING = 5 * 60000, CHECK_UNSURE = 15 * 60000; // when to look the post up again
+let file = '', items = [], timer = null, busy = false, checking = false, onChange = () => {}, notify = () => {}, isPaused = () => false, verify = null;
 
 function save() {
   fs.writeFileSync(file + '.tmp', JSON.stringify(items, null, 2));
@@ -101,7 +102,7 @@ async function tick(now = Date.now(), onlyId = '') {
       const t = it.targets.find((x) => x.status === 'waiting');
       t.status = 'posting';
       save(); // written before the upload starts, so a crash cannot lead to a second post
-      try { t.result = String(await postTarget(it, t)); t.status = 'posted'; }
+      try { t.result = String(await postTarget(it, t)); t.status = 'posted'; t.check = { state: 'pending', due: Date.now() + CHECK_FIRST, tries: 0, note: '' }; }
       catch (e) { t.status = 'failed'; t.result = String(e.message || e).slice(0, 600); }
       t.at = Date.now();
       save();
@@ -110,14 +111,57 @@ async function tick(now = Date.now(), onlyId = '') {
   } finally { busy = false; }
 }
 
+// A little after a post went out, look it up on the platform again. A post the upload call called "done" can still be
+// rejected, held back for processing, or deleted, and nothing else would tell you.
+async function verifyDue(now = Date.now()) {
+  if (checking) return 0;
+  checking = true;
+  let n = 0;
+  try {
+    const check = verify || ((id, platform, result) => social().verifyPost(id, platform, result));
+    for (const it of items) for (const t of it.targets) {
+      const c = t.check;
+      if (t.status !== 'posted' || !c || !['pending', 'processing', 'recheck'].includes(c.state) || c.due > now) continue;
+      let r;
+      try { r = await check(t.accountId, t.platform, t.result); } catch (e) { r = { state: 'unknown', note: String(e.message || e).slice(0, 160) }; }
+      const at = Date.now(), name = path.basename(it.path);
+      c.at = at; c.note = String(r.note || '').slice(0, 300); c.tries = (c.tries || 0) + 1; n++;
+      if (r.state === 'ok') c.state = 'ok';
+      else if (r.state === 'processing') {
+        if (c.tries >= 6) { c.state = 'slow'; notify(`Check ${t.label}`, `${name} is still being processed after a long time. Look at the account.`); }
+        else { c.state = 'processing'; c.due = at + CHECK_AGAIN; }
+      } else if (r.state === 'missing') {
+        if (c.tries < 2) { c.state = 'recheck'; c.due = at + CHECK_MISSING; } // a brand-new post is sometimes not listed yet
+        else { c.state = 'missing'; notify(`Check ${t.label}`, `${name} was uploaded but could not be found on the account.`); }
+      } else if (r.state === 'problem') { c.state = 'problem'; notify(`Problem on ${t.label}`, `${name}: ${c.note}`.slice(0, 200)); }
+      else if (c.tries < 3) { c.state = 'recheck'; c.due = at + CHECK_UNSURE; } // could not tell (offline, signed out): try again later, say nothing yet
+      else c.state = 'unknown';
+      save();
+    }
+  } finally { checking = false; }
+  return n;
+}
+
+// "Check again": look it up now, whatever it said before
+function checkNow(id) {
+  const it = items.find((x) => x.id === id);
+  if (!it) throw new Error('That post is no longer in the queue.');
+  let any = false;
+  for (const t of it.targets) if (t.status === 'posted' && t.check) { t.check = { state: 'pending', due: 0, tries: 0, note: '' }; any = true; }
+  if (!any) throw new Error('Nothing on this one has been posted yet.');
+  save();
+  return verifyDue(Date.now()).then(() => true);
+}
+
 function start(dir, opts = {}) {
   onChange = opts.onChange || onChange;
+  verify = opts.verify || verify;
   notify = opts.notify || notify;
   isPaused = opts.paused || isPaused;
   load(dir);
-  timer = setInterval(() => tick().catch(() => {}), 20000);
-  setTimeout(() => tick().catch(() => {}), 3000);
+  timer = setInterval(() => { tick().catch(() => {}); verifyDue().catch(() => {}); }, 20000);
+  setTimeout(() => { tick().catch(() => {}); verifyDue().catch(() => {}); }, 3000);
 }
 const stop = () => clearInterval(timer);
 
-module.exports = { start, stop, load, tick, list, pending, add, remove, runNow };
+module.exports = { start, stop, load, tick, list, pending, add, remove, runNow, verifyDue, checkNow, setVerify: (fn) => { verify = fn; } };

@@ -946,6 +946,7 @@ handle('queue:list', () => postqueue.list());
 handle('queue:add', ({ post }) => { const it = postqueue.add(post); log('INFO', `post queue: added ${path.basename(it.path)} for ${it.targets.map((t) => t.label).join(', ')}`); return it; });
 handle('queue:remove', ({ id }) => postqueue.remove(id));
 handle('queue:run', ({ id }) => postqueue.runNow(id));
+handle('queue:check', ({ id }) => postqueue.checkNow(id));
 handle('queue:pickFile', async () => {
   const r = await dialog.showOpenDialog(win, { title: 'Choose a video to post', properties: ['openFile'], filters: [{ name: 'Video', extensions: ['mp4', 'mov', 'webm', 'mkv', 'm4v'] }] });
   return r.canceled ? '' : r.filePaths[0];

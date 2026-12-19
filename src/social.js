@@ -508,6 +508,57 @@ async function instagramReel(acc, { caption, share_to_feed, path: p } = {}, { ch
   return `Posted a Reel to Instagram (${acc.label}).\nMedia id: ${pub.id}${link ? '\nLink: ' + link : ''}`;
 }
 
+// ---------- did it really arrive? ----------
+// Looks the post up on the platform again, using the id the upload gave back. Never changes anything there.
+// state: ok (it is there) | processing (the platform is still working on it) | missing (not found) | problem (the platform rejected it) | unknown (could not tell)
+const idFrom = (result, label) => (String(result || '').match(new RegExp(label + ':? ([\\w.-]+)', 'i')) || [])[1] || '';
+async function verifyPost(accountId, platform, result) {
+  const acc = readVault().accounts.find((a) => a.id === accountId);
+  if (!acc) return { state: 'unknown', note: 'The account is no longer connected, so it could not be checked.' };
+  try {
+    if (platform === 'youtube') {
+      const id = idFrom(result, 'Video id');
+      if (!id) return { state: 'unknown', note: 'No video id was kept for this one.' };
+      const j = await yt(acc, `/videos?part=status&id=${encodeURIComponent(id)}`);
+      const v = j.items?.[0];
+      if (!v) return { state: 'missing', note: 'YouTube has no video with this id. It may have been removed or rejected.' };
+      const s = v.status || {};
+      if (s.uploadStatus === 'rejected' || s.uploadStatus === 'failed') return { state: 'problem', note: `YouTube ${s.uploadStatus} it${s.rejectionReason || s.failureReason ? ' (' + (s.rejectionReason || s.failureReason) + ')' : ''}.` };
+      if (s.uploadStatus === 'uploaded') return { state: 'processing', note: 'YouTube is still processing the video.' };
+      return { state: 'ok', note: `On YouTube (${s.privacyStatus || 'visibility unknown'}).` };
+    }
+    if (platform === 'tiktok') {
+      const id = idFrom(result, 'Publish id');
+      if (!id) return { state: 'unknown', note: 'No publish id was kept for this one.' };
+      const s = await tt(acc, '/v2/post/publish/status/fetch/', { method: 'POST', body: { publish_id: id } });
+      if (s.status === 'PUBLISH_COMPLETE') return { state: 'ok', note: 'TikTok says it is published.' };
+      if (s.status === 'FAILED') return { state: 'problem', note: 'TikTok could not publish it' + (s.fail_reason ? ': ' + s.fail_reason : '') + '.' };
+      return { state: 'processing', note: 'TikTok is still working on it' + (s.status ? ' (' + s.status + ')' : '') + '.' };
+    }
+    if (platform === 'facebook') {
+      const id = idFrom(result, 'Video id');
+      if (!id) return { state: 'unknown', note: 'No video id was kept for this one.' };
+      const v = await graph(acc, '/' + encodeURIComponent(id), { params: { fields: 'id,published,status' } });
+      const st = v.status?.video_status || '';
+      if (st === 'error') return { state: 'problem', note: 'Facebook could not process the video.' };
+      if (st && st !== 'ready') return { state: 'processing', note: 'Facebook is still processing the video.' };
+      return { state: 'ok', note: v.published === false ? 'On the Page, saved unpublished.' : 'On the Page.' };
+    }
+    if (platform === 'instagram') {
+      const id = idFrom(result, 'Media id');
+      if (!id) return { state: 'unknown', note: 'No media id was kept for this one.' };
+      const m = await graph(acc, '/' + encodeURIComponent(id), { params: { fields: 'id,permalink,timestamp' } });
+      return m.id ? { state: 'ok', note: 'On Instagram.' } : { state: 'missing', note: 'Instagram has no post with this id.' };
+    }
+  } catch (e) {
+    const msg = String(e.message || e);
+    // the platform answered "no such thing": gone. Anything else (offline, signed out, limits) says nothing about the post.
+    if (/does not exist|not found|Unsupported get request|\(code 100\)|code 100|Unable to fetch/i.test(msg) && platform !== 'youtube') return { state: 'missing', note: 'The platform has no post with this id.' };
+    return { state: 'unknown', note: 'Could not check: ' + msg.slice(0, 160) };
+  }
+  return { state: 'unknown', note: 'This platform cannot be checked.' };
+}
+
 // ---------- the tools the models see ----------
 const acct = { type: 'string', description: 'Which connected account, by its name. Optional when only one is connected.' };
 const ap = (extra = {}, required = []) => ({ type: 'object', properties: { account: acct, ...extra }, ...(required.length ? { required } : {}) });
@@ -544,4 +595,4 @@ const tools = [
     run: on('instagram', (a, args, ctx) => instagramReel(a, args, ctx)) },
 ];
 
-module.exports = { status, saveKeys, signIn, cancelSignIn, signOut, renameAccount, tools, TIKTOK_REDIRECT, META_REDIRECT, videoFile };
+module.exports = { verifyPost, status, saveKeys, signIn, cancelSignIn, signOut, renameAccount, tools, TIKTOK_REDIRECT, META_REDIRECT, videoFile };

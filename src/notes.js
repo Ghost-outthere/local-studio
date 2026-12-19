@@ -46,7 +46,8 @@ function search(q, limit = 40) {
       count++;
       if (!snippet) snippet = (i > 40 ? '…' : '') + t.slice(Math.max(0, i - 40), i + q.length + 70).replace(/\s+/g, ' ') + (t.length > i + q.length + 70 ? '…' : '');
     }
-    if (count) out.push({ id: c.id, title: c.title, updated: c.updated, count, snippet });
+    const inTitle = String(c.title || '').toLowerCase().includes(q);
+    if (count || inTitle) out.push({ id: c.id, title: c.title, updated: c.updated, count, snippet });
   }
   return out.sort((a, b) => b.updated - a.updated).slice(0, limit);
 }

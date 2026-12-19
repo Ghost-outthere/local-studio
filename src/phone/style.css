@@ -18,7 +18,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .btn:disabled { opacity: .5; }
 .btn.wide { width: 100%; }
 .btn.sm { min-height: 36px; padding: 4px 12px; font-size: 14px; }
-input[type=text], input[type=datetime-local], select, textarea { width: 100%; min-height: 44px; padding: 10px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
+input[type=text], input[type=search], input[type=datetime-local], select, textarea { width: 100%; min-height: 44px; padding: 10px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
 textarea { resize: none; }
 input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); }
 .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 12px; margin-bottom: 10px; }
@@ -58,3 +58,6 @@ input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); }
 .seg .btn { flex: 1; }
 .card pre { white-space: pre-wrap; word-break: break-word; max-height: 50vh; overflow: auto; }
 #tabs button { padding-left: 4px; padding-right: 4px; }
+
+mark { background: #f5d76e; color: #1a1a1a; border-radius: 3px; padding: 0 2px; }
+#chatq { width: 100%; box-sizing: border-box; margin: 0 0 4px; }

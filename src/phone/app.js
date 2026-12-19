@@ -253,10 +253,61 @@ async function viewChats() {
   main.append(...P.state.approvals.map((a) => askCard(a, true)));
   put(main, await statusCard(), await alertNudge());
   if (P.tab !== 'chats' || P.chatId) return;
-  if (!list.length) main.append(h('div', { class: 'muted' }, 'No chats yet.'));
-  main.append(...list.map((c) => h('button', { class: 'card tap', onclick: () => openChat(c.id) },
-    h('div', { class: 'row' }, h('b', { class: 'grow one' }, c.title), P.state.running.includes(c.id) ? h('span', { class: 'pill warn' }, 'Replying') : h('span', { class: 'muted' }, ago(c.updated))),
-    h('div', { class: 'muted one' }, c.preview || 'No reply yet'))));
+  const found = h('div', { class: 'stack' });
+  const rows = h('div', { class: 'stack' });
+  const q = h('input', { type: 'search', id: 'chatq', placeholder: 'Search all chats', value: P.q || '', autocomplete: 'off', enterkeyhint: 'search' });
+  let timer = 0, seq = 0;
+  const showList = () => {
+    clear(found); clear(rows);
+    if (!list.length) rows.append(h('div', { class: 'muted' }, 'No chats yet.'));
+    rows.append(...list.map((c) => h('button', { class: 'card tap', onclick: () => openChat(c.id) },
+      h('div', { class: 'row' }, h('b', { class: 'grow one' }, c.title), P.state.running.includes(c.id) ? h('span', { class: 'pill warn' }, 'Replying') : h('span', { class: 'muted' }, ago(c.updated))),
+      h('div', { class: 'muted one' }, c.preview || 'No reply yet'))));
+  };
+  const runSearch = async () => {
+    const term = q.value.trim(), mine = ++seq;
+    P.q = q.value;
+    if (term.length < 2) return showList();
+    const r = await attempt(() => call('searchChats', { q: term }));
+    if (mine !== seq || !r) return;
+    clear(rows); clear(found);
+    if (!r.items.length) found.append(h('div', { class: 'muted' }, `Nothing found for “${term}”.`));
+    found.append(...r.items.map((x) => h('button', { class: 'card tap', onclick: () => openChat(x.id, false, term) },
+      h('div', { class: 'row' }, h('b', { class: 'grow one' }, x.title), h('span', { class: 'muted' }, ago(x.updated))),
+      x.snippet ? h('div', { class: 'muted' }, x.snippet) : null,
+      h('div', { class: 'muted' }, x.count ? `${x.count} message${x.count === 1 ? '' : 's'} match` : 'Matches the title'))));
+  };
+  q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(runSearch, 250); });
+  main.append(q, found, rows);
+  showList();
+  if ((P.q || '').trim().length >= 2) runSearch();
+}
+
+// wrap every match of the search words inside a message in <mark>, so you can see why it was found
+function markHits(root, term) {
+  const t = String(term || '').toLowerCase();
+  if (t.length < 2) return null;
+  let first = null;
+  const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  while (walk.nextNode()) nodes.push(walk.currentNode);
+  for (const n of nodes) {
+    const s = n.nodeValue, low = s.toLowerCase();
+    let i = low.indexOf(t);
+    if (i < 0 || n.parentElement.closest('pre, summary')) continue;
+    const frag = document.createDocumentFragment();
+    let at = 0;
+    while (i >= 0) {
+      frag.append(s.slice(at, i));
+      const m = h('mark', {}, s.slice(i, i + t.length));
+      first = first || m;
+      frag.append(m);
+      at = i + t.length; i = low.indexOf(t, at);
+    }
+    frag.append(s.slice(at));
+    n.replaceWith(frag);
+  }
+  return first;
 }
 
 function bubble(m) {
@@ -268,15 +319,16 @@ function bubble(m) {
 const atBottom = () => { const m = $('#main'); return m.scrollHeight - m.scrollTop - m.clientHeight < 80; };
 const toBottom = () => { const m = $('#main'); m.scrollTop = m.scrollHeight; };
 
-async function openChat(id, keep) {
+async function openChat(id, keep, find) {
   const fresh = P.chatId !== id || !P.chat;
+  if (find !== undefined || fresh) P.find = find || '';
   P.chatId = id; P.tab = 'chats';
   if (fresh) { P.attach = []; frame('Loading…', { back: () => go('chats') }); }
   if (!P.models.length) await loadModels();
   let chat;
-  try { chat = await call('chat', { id }); } catch (e) { toast(e.message, 'err'); return go('chats'); }
+  try { chat = await call('chat', { id, find: P.find || undefined }); } catch (e) { toast(e.message, 'err'); return go('chats'); }
   if (P.chatId !== id) return;
-  const stick = !keep || fresh || atBottom();
+  const stick = (!keep || fresh || atBottom()) && !P.find;
   P.chat = chat;
   const typed = $('#say')?.value;
   if (typed !== undefined && $('#say').dataset.chat === id) P.draft[id] = typed;
@@ -285,10 +337,14 @@ async function openChat(id, keep) {
   sel.addEventListener('change', () => { chat.model = sel.value; });
   const main = frame(chat.title, { back: () => go('chats'), action: sel });
   if (chat.earlier) main.append(h('div', { class: 'muted' }, `${chat.earlier} earlier messages are on your PC.`));
-  main.append(...chat.messages.map(bubble), h('div', { id: 'live' }));
+  main.append(...chat.messages.map(bubble));
+  if (chat.later) main.append(h('button', { class: 'btn sm', onclick: () => openChat(id, false, '') }, `${chat.later} later messages. Jump to the latest`));
+  main.append(h('div', { id: 'live' }));
+  const hit = P.find ? markHits(main, P.find) : null;
   composer(running);
   drawTabs();
   drawLive(stick);
+  if (hit) hit.scrollIntoView({ block: 'center' });
 }
 function drawLive(stick = atBottom()) {
   const box = $('#live');
@@ -338,7 +394,7 @@ function composer(running) {
     : h('button', { class: 'btn primary', onclick: () => attempt(async () => {
       if (!say.value.trim() && !P.attach.length) return;
       main.disabled = true;
-      try { await call('send', { chatId: id, text: say.value, images: P.attach.map((u) => u.split(',')[1]), model: P.chat.model }); P.draft[id] = ''; say.value = ''; P.attach = []; P.state = await call('state'); await openChat(id); }
+      try { await call('send', { chatId: id, text: say.value, images: P.attach.map((u) => u.split(',')[1]), model: P.chat.model }); P.draft[id] = ''; say.value = ''; P.attach = []; P.state = await call('state'); await openChat(id, false, ''); }
       finally { main.disabled = false; }
     }) }, 'Send');
   const panel = h('div', { class: 'stack' });
@@ -354,6 +410,7 @@ function composer(running) {
 
 // ---------------- post queue ----------------
 const NAMES = { youtube: 'YouTube', tiktok: 'TikTok', facebook: 'Facebook', instagram: 'Instagram' };
+const CHECKS = { pending: ['Will be checked shortly', ''], recheck: ['Will be checked again shortly', ''], processing: ['Still processing there', ''], ok: ['Confirmed on the account', 'ok'], missing: ['Not found on the account', 'err'], problem: ['Rejected', 'err'], slow: ['Still processing after a long time', 'warn'], unknown: ['Could not confirm', 'warn'] };
 const STATUS = { waiting: ['Waiting', ''], posting: ['Uploading', 'warn'], posted: ['Posted', 'ok'], failed: ['Failed', 'err'], missed: ['Missed', 'warn'], unknown: ['Check account', 'warn'] };
 async function viewQueue() {
   const q = await attempt(() => call('queue'));
@@ -371,9 +428,10 @@ async function viewQueue() {
     const busy = it.targets.some((t) => t.status === 'posting');
     main.append(h('div', { class: 'card' },
       h('b', {}, it.name), h('div', { class: 'muted' }, when(it.when)),
-      ...it.targets.map((t) => h('div', {}, h('div', { class: 'row' }, h('span', { class: 'grow one' }, `${NAMES[t.platform]} · ${t.label}`), h('span', { class: 'pill ' + STATUS[t.status][1] }, STATUS[t.status][0])), t.result && t.status !== 'posted' ? h('div', { class: 'muted' }, t.result) : null)),
+      ...it.targets.map((t) => h('div', {}, h('div', { class: 'row' }, h('span', { class: 'grow one' }, `${NAMES[t.platform]} · ${t.label}`), h('span', { class: 'pill ' + STATUS[t.status][1] }, STATUS[t.status][0])), t.result && t.status !== 'posted' ? h('div', { class: 'muted' }, t.result) : null, t.status === 'posted' && t.check && CHECKS[t.check.state] ? h('div', { class: 'row', dataset: { check: t.check.state } }, h('span', { class: 'pill ' + CHECKS[t.check.state][1] }, CHECKS[t.check.state][0]), t.check.note ? h('span', { class: 'muted' }, t.check.note) : null) : null)),
       busy ? null : h('div', { class: 'row', style: { marginTop: '8px' } },
         again ? h('button', { class: 'btn sm', onclick: () => act('queueRun', ['Post now?', `Upload “${it.name}” to every account on it that has not had it yet.`, 'Post now']) }, 'Post now') : null,
+        it.targets.some((t) => t.status === 'posted' && t.check) ? h('button', { class: 'btn sm', onclick: () => act('queueCheck') }, 'Check again') : null,
         h('button', { class: 'btn sm danger', onclick: () => act('queueRemove', ['Remove from the queue?', 'Anything already posted stays posted.', 'Remove']) }, 'Remove'))));
   }
 }

@@ -1,5 +1,6 @@
 // =============== POST QUEUE ===============
 const QKIND = { youtube: 'YouTube', tiktok: 'TikTok', facebook: 'Facebook Page', instagram: 'Instagram' };
+const QCHECK = { pending: ['', 'Will be checked shortly'], recheck: ['', 'Will be checked again shortly'], processing: ['', 'Still processing there'], ok: ['ok', 'Confirmed on the account'], missing: ['err', 'Not found on the account'], problem: ['err', 'Rejected'], slow: ['warn', 'Still processing after a long time'], unknown: ['warn', 'Could not confirm'] };
 const QSTATE = { waiting: ['', 'Waiting'], posting: ['', 'Uploading…'], posted: ['ok', 'Posted'], failed: ['err', 'Failed'], missed: ['err', 'Missed'], unknown: ['err', 'Check account'] };
 const QPRIV = {
   youtube: [['private', 'Private'], ['unlisted', 'Unlisted'], ['public', 'Public']],
@@ -96,10 +97,12 @@ function qCard(it) {
   return h('div', { class: 'card qitem', style: { display: 'grid', gap: '8px' } },
     h('div', { class: 'row' }, h('div', { style: { flex: 1, minWidth: 0 } }, h('b', { title: it.path }, qName(it.path)), h('div', { class: 'faint', style: { fontSize: '12.5px' } }, qWhen(it.when))),
       again.length && !busy ? h('button', { class: 'btn sm', onclick: run }, 'Post now') : null,
+      it.targets.some((t) => t.status === 'posted' && t.check) ? h('button', { class: 'btn sm ghost', title: 'Look the post up on the account again', onclick: async () => { try { await api('queue:check', { id: it.id }); } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Check again') : null,
       busy ? null : h('button', { class: 'btn sm ghost', onclick: async () => { if (await confirmBox('Remove from the queue?', 'The video file stays on your PC, and anything already posted stays posted.', 'Remove')) { await api('queue:remove', { id: it.id }); viewQueue(); } } }, 'Remove')),
     ...it.targets.map((t) => h('div', {},
       h('div', { class: 'row' }, h('span', { class: 'pill ' + QSTATE[t.status][0] }, QSTATE[t.status][1]), h('span', {}, `${QKIND[t.platform]} · ${t.label}`), h('span', { class: 'faint', style: { fontSize: '12.5px' } }, t.fields.title || t.fields.caption || '')),
-      t.result ? h('div', { class: 'faint', style: { fontSize: '12.5px', whiteSpace: 'pre-wrap', margin: '2px 0 0 4px' } }, t.result) : null)));
+      t.result ? h('div', { class: 'faint', style: { fontSize: '12.5px', whiteSpace: 'pre-wrap', margin: '2px 0 0 4px' } }, t.result) : null,
+      t.status === 'posted' && t.check && QCHECK[t.check.state] ? h('div', { class: 'row', 'data-check': t.check.state, style: { margin: '2px 0 0 4px' } }, h('span', { class: 'pill ' + QCHECK[t.check.state][0] }, QCHECK[t.check.state][1]), t.check.note ? h('span', { class: 'faint', style: { fontSize: '12.5px' } }, t.check.note) : null) : null)));
 }
 
 let qDraw = 0;

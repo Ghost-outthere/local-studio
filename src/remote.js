@@ -130,7 +130,21 @@ const routes = {
     };
   },
   chats: async () => (await deps.call('chats:list')).slice(0, 100).map((c) => ({ id: c.id, title: c.title, model: c.model, updated: c.updated, preview: c.preview })),
-  chat: async ({ id }) => { const c = chatOf(id); return { id: c.id, title: c.title, model: c.model, messages: c.messages.slice(-60).map(message), earlier: Math.max(0, c.messages.length - 60) }; },
+  chat: async ({ id, find }) => {
+    const c = chatOf(id), n = c.messages.length, q = String(find || '').trim().toLowerCase();
+    let start = Math.max(0, n - 60);
+    if (q.length >= 2) { // coming from a search: show the stretch around the first match, not the end
+      const i = c.messages.findIndex((m) => m.role !== 'tool' && m.role !== 'error' && String(m.content || '').toLowerCase().includes(q));
+      if (i >= 0) start = Math.max(0, Math.min(i - 3, n - 60));
+    }
+    const end = Math.min(n, start + 60);
+    return { id: c.id, title: c.title, model: c.model, messages: c.messages.slice(start, end).map(message), earlier: start, later: n - end };
+  },
+  searchChats: async ({ q }) => {
+    const t = String(q || '').trim().slice(0, 100);
+    if (t.length < 2) return { items: [] };
+    return { items: (await deps.call('chats:searchText', { q: t })).slice(0, 30).map((x) => ({ id: x.id, title: x.title, updated: x.updated, count: x.count, snippet: String(x.snippet || '').slice(0, 200) })) };
+  },
   // the PC's own choice of model first, as a new chat there would have
   newChat: async ({ model }) => { const s = deps.settings(); return { id: (await deps.call('chats:create', { model: s.defaultModel || s.recentModels?.[0] || String(model || '') })).id }; },
   send: async ({ chatId, text, images, model }) => {
@@ -165,7 +179,7 @@ const routes = {
   toggleTask: async ({ id, enabled }) => { await deps.call('schedules:toggle', { id: need(id, 'The task'), enabled: !!enabled }); return true; },
   queue: async () => ({
     paused: (await deps.call('pause:get')).queue,
-    items: (await deps.call('queue:list')).map((it) => ({ id: it.id, name: path.basename(it.path), when: it.when, targets: it.targets.map((t) => ({ label: t.label, platform: t.platform, status: t.status, result: t.result, title: t.fields?.title || t.fields?.caption || '' })) })),
+    items: (await deps.call('queue:list')).map((it) => ({ id: it.id, name: path.basename(it.path), when: it.when, targets: it.targets.map((t) => ({ label: t.label, platform: t.platform, status: t.status, result: t.result, title: t.fields?.title || t.fields?.caption || '', check: t.check ? { state: t.check.state, note: t.check.note || '' } : null })) })),
     accounts: (await deps.call('social:status')).accounts.map((a) => ({ id: a.id, platform: a.platform, label: a.label })),
   }),
   queueAdd: async ({ uploadId, when, targets }) => {
@@ -174,6 +188,7 @@ const routes = {
   },
   queueRemove: async ({ id }) => { await deps.call('queue:remove', { id: need(id, 'The post') }); return true; },
   queueRun: async ({ id }) => { await deps.call('queue:run', { id: need(id, 'The post') }); return true; },
+  queueCheck: async ({ id }) => { await deps.call('queue:check', { id: need(id, 'The post') }); return true; },
   // ---- connectors, skills, plugins: switch on/off and look; adding, editing, deleting and signing in stay on the PC ----
   tools: async () => {
     const [conns, skills, plugins, starters] = await Promise.all([deps.call('connectors:list'), deps.call('skills:list'), deps.call('plugins:list'), deps.call('skills:catalog')]);
