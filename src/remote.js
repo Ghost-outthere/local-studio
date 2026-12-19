@@ -19,7 +19,7 @@ const live = new Map(); // chatId -> what a reply in progress has said so far
 const phoneRuns = new Map(); // chatId -> when a reply asked for from the phone began, so it can say when it is ready
 const sentAt = new Map(); // device id -> recent alert times, to keep a runaway from flooding a phone
 const activity_note = (text) => deps && deps.call('activity:add', { kind: 'stop', text }).catch(() => {});
-const KINDS = ['approvals', 'replies', 'tasks', 'posts', 'colibri', 'disk', 'summary'];
+const KINDS = ['approvals', 'replies', 'tasks', 'posts', 'colibri', 'disk', 'tailscale', 'summary'];
 const wantsKind = (p, k) => (k === 'summary' ? p?.[k] === true : p?.[k] !== false); // the morning summary is opt-in, the rest are on until switched off
 
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
@@ -124,7 +124,7 @@ const routes = {
     const waiting = queue.filter((it) => it.targets.some((t) => t.status === 'waiting')), next = Math.min(...waiting.map((it) => Number(it.when) || Infinity));
     const soon = Math.min(...sched.filter((s) => s.enabled && s.nextRun).map((s) => s.nextRun));
     return {
-      version: deps.version, colibri, disk: await deps.call('disk:state').catch(() => null), paused: await deps.call('pause:get'), backup: await deps.call('backup:state').then((b) => ({ auto: b.auto, last: b.last, error: !!b.error })).catch(() => null),
+      version: deps.version, colibri, disk: await deps.call('disk:state').catch(() => null), tailscale: await deps.call('ts:state').catch(() => null), paused: await deps.call('pause:get'), backup: await deps.call('backup:state').then((b) => ({ auto: b.auto, last: b.last, error: !!b.error })).catch(() => null),
       gpu: g ? { name: clip(g.name, 40), util: g.util == null ? null : Math.round(g.util), used: round1(g.used), total: round1(g.total), temp: g.temp == null ? null : Math.round(g.temp), power: g.power == null ? null : Math.round(g.power) } : null,
       loaded: ps.map((m) => clip(m.name, 60)).slice(0, 6),
       work: { replies: deps.runningIds().length, approvals: deps.approvals().length, tasks: sched.filter((s) => s.enabled).length, nextTask: Number.isFinite(soon) ? soon : 0, posts: waiting.length, nextPost: Number.isFinite(next) ? next : 0 },
@@ -454,12 +454,14 @@ const parse = (s) => { try { return JSON.parse(s); } catch { return null; } };
 async function tailscale(port) {
   if (!process.env.LS_TAILSCALE && !exe()) return { state: 'missing' };
   const st = parse((await run(['status', '--json'])).out);
-  if (st?.BackendState !== 'Running') return { state: 'stopped' };
+  if (st?.BackendState !== 'Running') return { state: 'stopped', signedOut: st?.BackendState === 'NeedsLogin' };
   const name = String(st.Self?.DNSName || '').replace(/\.$/, '');
   const web = parse((await run(['serve', 'status', '--json'])).out)?.Web || {};
   const root = web[`${name}:443`]?.Handlers?.['/']?.Proxy || '';
   const ours = root === `http://127.0.0.1:${port}`;
-  return { state: 'ready', url: ours ? 'https://' + name : '', taken: !!root && !ours };
+  const exp = Date.parse(st.Self?.KeyExpiry || ''); // Tailscale signs a device out when its key expires; no date (or year 1) means it never does
+  const expires = Number.isFinite(exp) && exp > Date.UTC(2000, 0, 1) ? exp : 0;
+  return { state: 'ready', url: ours ? 'https://' + name : '', taken: !!root && !ours, expires };
 }
 async function serve(port) {
   const t = await tailscale(port);

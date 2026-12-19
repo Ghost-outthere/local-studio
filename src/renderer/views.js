@@ -919,6 +919,40 @@ function onPullEvent(p) {
 // =============== SETTINGS ===============
 // Settings → Phone access
 let phoneRow = null, phoneCode = null;
+// bring back a single chat from a backup
+async function restoreChatDialog() {
+  const files = await api('backup:files').catch(() => []);
+  const sel = h('select', { dataset: { rcFile: '1' }, style: { width: '100%' } });
+  for (const f of files) sel.append(h('option', { value: f.file }, `${f.day} (automatic backup)`));
+  sel.append(h('option', { value: '::pick' }, 'Choose another backup file…'));
+  const q = h('input', { type: 'text', placeholder: 'Search these chats', dataset: { rcQ: '1' }, style: { width: '100%' } });
+  const list = h('div', { dataset: { rcList: '1' }, style: { display: 'grid', gap: '6px', maxHeight: '46vh', overflow: 'auto' } });
+  let chats = [], file = files[0]?.file || '';
+  const draw = () => {
+    clear(list);
+    const w = q.value.trim().toLowerCase();
+    const shown = chats.filter((c) => !w || (c.title + ' ' + c.preview).toLowerCase().includes(w));
+    if (!shown.length) list.append(h('div', { class: 'muted' }, chats.length ? 'No chat matches.' : file ? 'This backup has no chats.' : 'There are no automatic backups yet. Use “Choose another backup file…”.'));
+    for (const c of shown.slice(0, 200)) {
+      const go = h('button', { class: 'btn', dataset: { rcGo: c.id }, onclick: async () => {
+        go.disabled = true;
+        try { const r = await api('backup:restoreChat', { file, id: c.id }); go.textContent = r.copy ? 'Restored as a copy ✓' : 'Restored ✓'; toast(r.copy ? 'You still have that chat, so the old one came back as a copy.' : 'Chat restored.'); await refreshChats(); renderNav(); }
+        catch (e) { toast(cleanErr(e), 'err'); go.disabled = false; }
+      } }, c.exists ? 'Restore a copy' : 'Restore');
+      list.append(h('div', { class: 'setrow', dataset: { rcRow: c.id } }, h('div', { class: 'l' }, h('b', {}, c.title), h('span', {}, `${c.updated ? new Date(c.updated).toLocaleDateString([], { dateStyle: 'medium' }) + ' · ' : ''}${c.count} message${c.count === 1 ? '' : 's'}${c.model ? ' · ' + c.model : ''}${c.exists ? ' · you still have it' : ''}`), c.preview ? h('span', { class: 'muted', style: { display: 'block', marginTop: '2px' } }, '“' + c.preview + '”') : null), h('div', { class: 'c' }, go)));
+    }
+  };
+  const load = async () => { clear(list).append(h('div', { class: 'muted' }, 'Reading the backup…')); try { chats = file ? await api('backup:chats', { file }) : []; } catch (e) { chats = []; toast(cleanErr(e), 'err'); } draw(); };
+  sel.addEventListener('change', async () => {
+    if (sel.value === '::pick') {
+      try { const r = await api('backup:pick'); if (r) { file = r.file; sel.insertBefore(h('option', { value: '::picked' }, r.name), sel.lastChild); sel.value = '::picked'; } else sel.value = file || (files[0]?.file || ''); } catch (e) { toast(cleanErr(e), 'err'); sel.value = file || (files[0]?.file || ''); }
+    } else file = sel.value;
+    await load();
+  });
+  q.addEventListener('input', draw);
+  modal({ title: 'Restore one chat', wide: true, body: h('div', { style: { display: 'grid', gap: '10px' } }, sel, q, list), buttons: [{ label: 'Close' }] });
+  await load();
+}
 async function drawPhone(box, row = phoneRow) {
   phoneRow = row;
   let p; try { p = await api('remote:status'); } catch (e) { box.textContent = cleanErr(e); return; }
@@ -938,6 +972,12 @@ async function drawPhone(box, row = phoneRow) {
     drawPhone(box);
   } }, 'Create address'));
   if (p.on) box.append(address);
+  if (p.on && t.state === 'ready') {
+    const left = t.expires ? Math.ceil((t.expires - Date.now()) / 86400000) : null;
+    box.append(row('Tailscale sign-in', 'When it ends, your phone cannot reach this PC until you sign in to Tailscale again. To stop that for good, turn off key expiry for this PC in the Tailscale admin page.',
+      h('div', { class: 'row', dataset: { tsExpiry: '1' } }, h('span', { class: left != null && left <= 7 ? 'pill err' : 'muted' }, t.expires ? `Ends ${new Date(t.expires).toLocaleDateString([], { dateStyle: 'medium' })} · ${left <= 0 ? 'now' : 'in ' + left + ' day' + (left === 1 ? '' : 's')}` : 'Does not end'),
+        h('button', { class: 'btn', onclick: () => api('app:openExternal', { url: 'https://login.tailscale.com/admin/machines' }) }, 'Open admin page'))));
+  }
   const code = phoneCode && phoneCode.expires > Date.now() && !p.devices.some((d) => d.created > phoneCode.made) ? phoneCode : null;
   if (p.on) box.append(row('Pair a phone', code ? 'Type this on your phone. It works once, for 10 minutes.' : 'Makes a one-time code to type on your phone.', code
     ? h('code', { dataset: { code: '1' }, style: { fontSize: '22px', letterSpacing: '2px' } }, code.code)
@@ -1106,6 +1146,7 @@ async function viewSettings() {
         draw(); return box;
       })(),
       row('Export a backup', 'Saves your chats, memory, prompts, connectors, schedules and skills to one file. It contains your connector keys, so keep it private. Library indexes and plugins are not included.', h('button', { class: 'btn', onclick: async () => { try { const r = await api('backup:export'); if (r) toast(`Saved ${r.chats} chats, ${r.skills} skills and ${r.connectors} connectors.`); } catch (e) { toast(cleanErr(e), 'err'); } } }, icon('download', 14), 'Export…')),
+      row('Restore one chat', 'Pick a chat from one of the daily backups, or from a backup file, and bring just that chat back. A chat you still have is kept, and the old one comes back as a copy.', h('button', { class: 'btn', onclick: restoreChatDialog }, icon('refresh', 14), 'Choose a chat…')),
       row('Restore from a backup', 'Adds what is missing; nothing you already have is overwritten or deleted.', h('button', { class: 'btn', onclick: async () => {
         const withSettings = await confirmBox('Restore settings too?', 'Your chats, connectors, skills, memory and prompts are added either way. Choose “Restore settings” to also replace your current settings with the backup’s; Cancel keeps your current settings and goes on to pick the file.', 'Restore settings', false);
         try { const r = await api('backup:import', { withSettings }); if (!r) return; toast(`Restored ${r.chats} chats, ${r.connectors} connectors, ${r.skills} skills, ${r.memory} memories, ${r.prompts} prompts${r.settings ? ' and settings' : ''}.`);

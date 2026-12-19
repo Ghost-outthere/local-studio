@@ -3,7 +3,7 @@
 const DAY = 24 * 3600 * 1000;
 const n = (k, one, many = one + 's') => `${k} ${k === 1 ? one : many}`;
 
-function build({ now = Date.now(), queue = [], activity = [], backup = {}, paused = {}, disk = null } = {}) {
+function build({ now = Date.now(), queue = [], activity = [], backup = {}, paused = {}, disk = null, tailscale = null } = {}) {
   const since = now - DAY, rows = []; // rows: { tone: ok | warn | bad, text, short }
   const add = (tone, text, short) => rows.push({ tone, text, short: short || text });
 
@@ -38,6 +38,7 @@ function build({ now = Date.now(), queue = [], activity = [], backup = {}, pause
   }
 
   // disk space: a full disk makes everything above fail
+  if (tailscale) add('bad', tailscale.out ? 'Tailscale is signed out: your phone cannot reach this PC.' : `Tailscale sign-in ends in ${tailscale.days} day${tailscale.days === 1 ? '' : 's'}.`, 'Tailscale sign-in ending');
   for (const d of disk?.drives || []) if (d.low) add('bad', `Low disk space: ${d.drive} has ${d.freeGb} GB free.`, `${d.drive} low on space`);
 
   // things left switched off are easy to forget

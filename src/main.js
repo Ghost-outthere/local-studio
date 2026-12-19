@@ -331,10 +331,45 @@ handle('disk:use', async () => {
   for (const it of postqueue.list()) if (it.targets.some((t) => t.status === 'waiting' || t.status === 'posting')) q.set(path.dirname(it.path), (q.get(path.dirname(it.path)) || 0) + (Number(it.size) || 0));
   return { items, queued: [...q].map(([dir, bytes]) => ({ path: dir, bytes })).sort((a, b) => b.bytes - a.bytes) };
 });
+// Tailscale sign-in: when it ends, the phone silently loses this PC
+const TS_WARN_DAYS = 7, tsSeen = new Map();
+let tsCache = { at: 0, v: null };
+async function tsState(fresh) {
+  if (!fresh && tsCache.v && Date.now() - tsCache.at < 60000) return tsCache.v;
+  const t = await remote.tailscale(phonePort()).catch(() => null);
+  tsCache = { at: Date.now(), v: t ? { state: t.state, signedOut: !!t.signedOut, expires: t.expires || 0 } : null };
+  return tsCache.v;
+}
+const tsDays = (v, now = Date.now()) => (v && v.expires ? Math.ceil((v.expires - now) / 86400000) : null);
+// what the daily summary says: only when the sign-in is about to end, or already has
+function tsTrouble(now = Date.now()) {
+  const v = tsCache.v;
+  if (!v || !remote.on()) return null;
+  if (v.signedOut || (v.expires && v.expires <= now)) return { out: true };
+  const d = tsDays(v, now);
+  return d != null && d <= TS_WARN_DAYS ? { days: d } : null;
+}
+async function tsCheck(now = Date.now()) {
+  if (!remote.on()) return null;
+  const v = await tsState(true);
+  const bad = tsTrouble(now);
+  if (!bad) { tsSeen.clear(); return v; }
+  const kind = bad.out ? 'out' : 'soon';
+  if (now - (tsSeen.get(kind) || 0) < 24 * 3600000) return v; // once a day
+  tsSeen.set(kind, now);
+  const title = bad.out ? 'Tailscale signed out' : 'Tailscale sign-in ends soon';
+  const text = bad.out ? 'Your phone cannot reach this PC until you sign in to Tailscale again.' : `In ${bad.days} day${bad.days === 1 ? '' : 's'} your phone loses this PC unless you sign in to Tailscale again.`;
+  log('WARN', `${title}: ${text}`);
+  activity.add('tailscale', `${title}: ${text}`);
+  remote.alert('tailscale', title, text);
+  if (Notification.isSupported() && !process.env.LS_TEST) { try { new Notification({ title, body: text, icon: appIcon() }).show(); } catch {} }
+  return v;
+}
+handle('ts:state', async () => { const v = await tsState(); return v && { ...v, days: tsDays(v) }; });
 // the morning summary
 function buildSummary() {
   const s = store.getSettings();
-  return summary.build({ queue: postqueue.list(), activity: activity.list(300), backup: { auto: s.backupAuto !== false, last: Number(s.backupLast) || 0, error: s.backupError || '' }, paused: { queue: !!s.queuePaused, tasks: !!s.tasksPaused }, disk: diskState() });
+  return summary.build({ queue: postqueue.list(), activity: activity.list(300), backup: { auto: s.backupAuto !== false, last: Number(s.backupLast) || 0, error: s.backupError || '' }, paused: { queue: !!s.queuePaused, tasks: !!s.tasksPaused }, disk: diskState(), tailscale: tsTrouble() });
 }
 function summaryCheck(now = new Date()) {
   const s = store.getSettings(), key = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
@@ -390,6 +425,46 @@ handle('backup:import', async ({ withSettings }) => {
   if (withSettings && b.settings) { store.setSettings(b.settings); out.settings = true; if (b.settings.host) ollama.setHost(b.settings.host); }
   send('chats:changed');
   return out;
+});
+// ---- restore one chat from a backup ----
+let pickedBackup = '', backupRead = { key: '', b: null };
+function readBackup(token) {
+  let file;
+  if (token === '::picked') file = pickedBackup;
+  else { if (!/^local-studio-auto-\d{4}-\d{2}-\d{2}\.json$/.test(String(token))) throw new Error('Choose one of the backups in the list.'); file = path.join(backupDir(), token); }
+  let st; try { st = fs.statSync(file); } catch { throw new Error('That backup file is no longer there.'); }
+  const key = file + '|' + st.mtimeMs + '|' + st.size;
+  if (backupRead.key === key) return backupRead.b;
+  let b; try { b = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { throw new Error('That file is not a valid backup.'); }
+  if (b.app !== 'local-studio' || !Array.isArray(b.chats)) throw new Error('That file is not an A. I. Studio backup.');
+  backupRead = { key, b };
+  return b;
+}
+handle('backup:files', () => backupFiles().reverse().map((f) => { let size = 0; try { size = fs.statSync(path.join(backupDir(), f)).size; } catch {} return { file: f, day: f.slice(18, 28), size }; }));
+handle('backup:pick', async () => {
+  const r = await dialog.showOpenDialog(win, { title: 'Choose an A. I. Studio backup', properties: ['openFile'], filters: [{ name: 'A. I. Studio backup', extensions: ['json'] }] });
+  if (r.canceled || !r.filePaths.length) return null;
+  pickedBackup = r.filePaths[0];
+  readBackup('::picked'); // refuse a wrong file now
+  return { file: '::picked', name: path.basename(pickedBackup) };
+});
+handle('backup:chats', ({ file }) => {
+  const b = readBackup(file);
+  return b.chats.filter((c) => c && c.id).map((c) => {
+    const last = [...(c.messages || [])].reverse().find((m) => m && typeof m.content === 'string' && m.content.trim());
+    return { id: c.id, title: String(c.title || 'Untitled'), model: String(c.model || ''), updated: c.updated || c.created || 0, count: (c.messages || []).length, preview: last ? last.content.replace(/\s+/g, ' ').slice(0, 110) : '', exists: !!store.getChat(c.id) };
+  }).sort((a, b2) => b2.updated - a.updated);
+});
+handle('backup:restoreChat', ({ file, id }) => {
+  const c = readBackup(file).chats.find((x) => x && x.id === id);
+  if (!c) throw new Error('That chat is not in this backup.');
+  const copy = !!store.getChat(c.id); // never overwrite a chat you still have: bring it back next to it
+  const out = copy ? { ...JSON.parse(JSON.stringify(c)), id: store.uid(), title: String(c.title || 'Chat') + ' (restored)', updated: Date.now() } : JSON.parse(JSON.stringify(c));
+  store.importChat(out);
+  send('chats:changed');
+  activity.add('backup', `Restored chat “${String(out.title).slice(0, 60)}” from a backup`);
+  log('INFO', `backup: restored chat ${out.id}${copy ? ' as a copy' : ''}`);
+  return { id: out.id, title: out.title, copy };
 });
 // ---- ComfyUI: status, start/stop, image generation ----
 handle('comfy:status', () => comfy.status());
@@ -1100,8 +1175,8 @@ app.whenReady().then(() => {
     notify: (title, body) => { log(/failed|missed/.test(title + body) ? 'ERROR' : 'INFO', `post queue: ${title} — ${String(body).slice(0, 200)}`); activity.add('post', title + (body ? ' — ' + body : '')); remote.alert('posts', title, ''); if (Notification.isSupported()) { const n = new Notification({ title, body: String(body).replace(/\s+/g, ' ').slice(0, 160), icon: appIcon() }); n.on('click', () => { showWin(); send('navigate', { view: 'queue' }); }); n.show(); } },
   });
   startPhoneAccess();
-  if (!process.env.LS_TEST) { setTimeout(backupCheck, 60000); setInterval(backupCheck, 3600000); setInterval(summaryCheck, 60000); setTimeout(diskCheck, 30000); setInterval(diskCheck, 10 * 60000); }
-  if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs, backupNow, backupCheck, summaryCheck, diskCheck, diskState });
+  if (!process.env.LS_TEST) { setTimeout(backupCheck, 60000); setInterval(backupCheck, 3600000); setInterval(summaryCheck, 60000); setTimeout(diskCheck, 30000); setInterval(diskCheck, 10 * 60000); setTimeout(tsCheck, 45000); setInterval(tsCheck, 30 * 60000); }
+  if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs, backupNow, backupCheck, summaryCheck, diskCheck, diskState, tsCheck });
 });
 app.on('before-quit', () => { quitting = true; activity.flush(); scheduler.stop(); postqueue.stop(); mcp.closeAll(); for (const r of runs.values()) r.ac.abort(); });
 app.on('window-all-closed', () => { if (quitting || (scheduler.activeCount() === 0 && postqueue.pending() === 0 && !remote.on()) || !store.getSettings().trayMode) app.quit(); });

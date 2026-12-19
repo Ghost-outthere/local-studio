@@ -124,7 +124,7 @@ let installEvent = null;
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvent = e; });
 window.addEventListener('appinstalled', () => { installEvent = null; });
 const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
-const KIND_LABELS = [['disk', 'Low disk space', 'When the PC is running low on disk space, which can make uploads and backups fail'], ['summary', 'Daily summary', 'Each morning: what was posted, what failed, tasks, backup, and anything left paused'], ['approvals', 'Needs your OK', 'When the model wants to use a tool and is waiting for you'], ['replies', 'Reply ready', 'When a long reply you asked for here is finished'], ['tasks', 'Tasks', 'When a scheduled task finishes or fails'], ['posts', 'Posts', 'When a queued video is posted or fails'], ['colibri', 'Colibri ready', 'When a model you asked Colibri to load has finished loading, or could not start']];
+const KIND_LABELS = [['tailscale', 'Tailscale sign-in', 'When Tailscale is about to sign this PC out, which would cut your phone off'], ['disk', 'Low disk space', 'When the PC is running low on disk space, which can make uploads and backups fail'], ['summary', 'Daily summary', 'Each morning: what was posted, what failed, tasks, backup, and anything left paused'], ['approvals', 'Needs your OK', 'When the model wants to use a tool and is waiting for you'], ['replies', 'Reply ready', 'When a long reply you asked for here is finished'], ['tasks', 'Tasks', 'When a scheduled task finishes or fails'], ['posts', 'Posts', 'When a queued video is posted or fails'], ['colibri', 'Colibri ready', 'When a model you asked Colibri to load has finished loading, or could not start']];
 const keyBytes = (k) => { const b = atob(k.replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(b, (c) => c.charCodeAt(0)); };
 async function alertState() {
   if (!canPush) return { ok: false };
@@ -166,7 +166,7 @@ function drawInstall(box) {
       : h('div', { class: 'muted' }, 'In Chrome’s menu (⋮), choose “Add to Home screen” or “Install app”.'));
 }
 // what A. I. Studio has done lately, newest first
-const ACT_ICON = { disk: '💽', summary: '🗞', reply: '💬', task: '⏰', post: '📤', pause: '⏸', stop: '🛑', colibri: '🧠', backup: '💾', phone: '📱' };
+const ACT_ICON = { tailscale: '🔑', disk: '💽', summary: '🗞', reply: '💬', task: '⏰', post: '📤', pause: '⏸', stop: '🛑', colibri: '🧠', backup: '💾', phone: '📱' };
 async function showActivity() {
   const r = await call('activity');
   const rows = []; let day = '';
@@ -241,6 +241,7 @@ function drawStatus(card, s) {
     line('Scheduled tasks', w.tasks ? `${w.tasks} on${w.nextTask ? ' · next ' + whenIn(w.nextTask) : ''}` : 'None on'),
     line('Posts waiting', w.posts ? `${w.posts}${w.nextPost ? ' · next ' + whenIn(w.nextPost) : ''}` : 'None'),
     line('Disk space', s.disk?.drives?.length ? s.disk.drives.map((d) => `${d.drive} ${d.freeGb} GB free${d.low ? ' · low' : ''}`).join(', ') : null),
+    line('Tailscale sign-in', s.tailscale ? (s.tailscale.expires ? (s.tailscale.days <= 0 ? 'Ended' : 'Ends in ' + s.tailscale.days + ' day' + (s.tailscale.days === 1 ? '' : 's')) + (s.tailscale.days <= 7 ? ' · sign in again soon' : '') : 'Does not end') : null),
     line('Last backup', s.backup ? (s.backup.last ? when(s.backup.last) + (s.backup.error ? ' · last try failed' : '') : s.backup.auto ? 'Not yet' : 'Off') : null),
     line('A. I. Studio', 'Version ' + s.version),
     h('button', { class: 'btn', dataset: { summary: '1' }, style: { marginTop: '10px', marginRight: '8px' }, onclick: (e) => { e.stopPropagation(); attempt(showSummary); } }, 'Last 24 hours'),
