@@ -22,6 +22,7 @@ const catalog = require('./catalog');
 const backends = require('./backends');
 const notes = require('./notes');
 const activity = require('./activity');
+const summary = require('./summary');
 const comfy = require('./comfy');
 const starterSkills = require('./skill-catalog');
 const pluginCatalog = require('./plugin-catalog');
@@ -295,6 +296,25 @@ function backupCheck() {
   if (Date.now() - (Number(s.backupLast) || 0) < 20 * 3600000) return;
   try { backupNow(); } catch (e) { store.setSettings({ backupError: String(e.message || e).slice(0, 200) }); log('ERROR', 'backup failed: ' + (e.message || e)); }
 }
+// the morning summary
+function buildSummary() {
+  const s = store.getSettings();
+  return summary.build({ queue: postqueue.list(), activity: activity.list(300), backup: { auto: s.backupAuto !== false, last: Number(s.backupLast) || 0, error: s.backupError || '' }, paused: { queue: !!s.queuePaused, tasks: !!s.tasksPaused } });
+}
+function summaryCheck(now = new Date()) {
+  const s = store.getSettings(), key = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  if (s.summaryLast === key) return false; // already sent today
+  const due = new Date(now); due.setHours(Number.isFinite(Number(s.summaryHour)) ? Number(s.summaryHour) : 8, 0, 0, 0);
+  if (now < due) return false;
+  if (now - due > 12 * 3600000) { store.setSettings({ summaryLast: key }); return false; } // the PC was off in the morning: a morning summary at night is no use
+  if (!remote.wants('summary')) return false; // no phone has asked for it, so today is not used up
+  const r = buildSummary();
+  remote.alert('summary', r.title, r.body, {});
+  store.setSettings({ summaryLast: key });
+  activity.add('summary', 'Daily summary sent: ' + r.body);
+  return true;
+}
+handle('summary:get', () => buildSummary());
 handle('activity:list', ({ limit } = {}) => activity.list(limit));
 handle('activity:add', ({ kind, text, chatId }) => activity.add(kind, text, chatId));
 handle('backup:state', () => { const s = store.getSettings(); return { auto: s.backupAuto !== false, dir: backupDir(), last: Number(s.backupLast) || 0, error: s.backupError || '', count: backupFiles().length, keep: BACKUP_KEEP }; });
@@ -1045,8 +1065,8 @@ app.whenReady().then(() => {
     notify: (title, body) => { log(/failed|missed/.test(title + body) ? 'ERROR' : 'INFO', `post queue: ${title} — ${String(body).slice(0, 200)}`); activity.add('post', title + (body ? ' — ' + body : '')); remote.alert('posts', title, ''); if (Notification.isSupported()) { const n = new Notification({ title, body: String(body).replace(/\s+/g, ' ').slice(0, 160), icon: appIcon() }); n.on('click', () => { showWin(); send('navigate', { view: 'queue' }); }); n.show(); } },
   });
   startPhoneAccess();
-  if (!process.env.LS_TEST) { setTimeout(backupCheck, 60000); setInterval(backupCheck, 3600000); }
-  if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs, backupNow, backupCheck });
+  if (!process.env.LS_TEST) { setTimeout(backupCheck, 60000); setInterval(backupCheck, 3600000); setInterval(summaryCheck, 60000); }
+  if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs, backupNow, backupCheck, summaryCheck });
 });
 app.on('before-quit', () => { quitting = true; activity.flush(); scheduler.stop(); postqueue.stop(); mcp.closeAll(); for (const r of runs.values()) r.ac.abort(); });
 app.on('window-all-closed', () => { if (quitting || (scheduler.activeCount() === 0 && postqueue.pending() === 0 && !remote.on()) || !store.getSettings().trayMode) app.quit(); });

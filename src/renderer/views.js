@@ -942,6 +942,12 @@ async function drawPhone(box, row = phoneRow) {
   if (p.on) box.append(row('Pair a phone', code ? 'Type this on your phone. It works once, for 10 minutes.' : 'Makes a one-time code to type on your phone.', code
     ? h('code', { dataset: { code: '1' }, style: { fontSize: '22px', letterSpacing: '2px' } }, code.code)
     : h('button', { class: 'btn', onclick: async () => { try { phoneCode = { ...(await api('remote:pair')), made: Date.now() - 1000 }; } catch (e) { toast(cleanErr(e), 'err'); } drawPhone(box); } }, 'Pair a phone')));
+  if (p.on) {
+    const hr = Number((await api('settings:get')).summaryHour ?? 8);
+    const sel = h('select', { dataset: { summaryHour: '1' }, onchange: async () => { try { await api('settings:set', { patch: { summaryHour: Number(sel.value) } }); toast('Saved.'); } catch (e) { toast(cleanErr(e), 'err'); } } },
+      [...Array(24).keys()].map((i) => h('option', { value: i, selected: i === hr }, new Date(2000, 0, 1, i).toLocaleTimeString([], { hour: 'numeric' }))));
+    box.append(row('Daily summary time', 'A phone with “Daily summary” switched on under its Alerts gets a short note about the last day at this time: posts, failures, tasks, backup and anything left paused. If the PC is off then, it is skipped that day.', sel));
+  }
   for (const d of p.devices) box.append(row(d.name, `Paired ${ago(d.created)} · last used ${ago(d.seen)}${d.alerts ? ' · alerts on' : ''}`, h('button', { class: 'btn', onclick: async () => { if (await confirmBox(`Unpair ${d.name}?`, 'It will need a new code to use Local Studio again.', 'Unpair')) { await api('remote:revoke', { id: d.id }); drawPhone(box); } } }, 'Unpair')));
   box.append(
     row('Let the phone run Shell commands', 'Off: replies started from the phone have no Shell connector, and Shell requests can only be approved here. Other connectors work as they do on this PC.', toggle(p.shell, (v) => change({ shell: v }))),

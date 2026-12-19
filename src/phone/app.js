@@ -124,7 +124,7 @@ let installEvent = null;
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvent = e; });
 window.addEventListener('appinstalled', () => { installEvent = null; });
 const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
-const KIND_LABELS = [['approvals', 'Needs your OK', 'When the model wants to use a tool and is waiting for you'], ['replies', 'Reply ready', 'When a long reply you asked for here is finished'], ['tasks', 'Tasks', 'When a scheduled task finishes or fails'], ['posts', 'Posts', 'When a queued video is posted or fails'], ['colibri', 'Colibri ready', 'When a model you asked Colibri to load has finished loading, or could not start']];
+const KIND_LABELS = [['summary', 'Daily summary', 'Each morning: what was posted, what failed, tasks, backup, and anything left paused'], ['approvals', 'Needs your OK', 'When the model wants to use a tool and is waiting for you'], ['replies', 'Reply ready', 'When a long reply you asked for here is finished'], ['tasks', 'Tasks', 'When a scheduled task finishes or fails'], ['posts', 'Posts', 'When a queued video is posted or fails'], ['colibri', 'Colibri ready', 'When a model you asked Colibri to load has finished loading, or could not start']];
 const keyBytes = (k) => { const b = atob(k.replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(b, (c) => c.charCodeAt(0)); };
 async function alertState() {
   if (!canPush) return { ok: false };
@@ -166,7 +166,7 @@ function drawInstall(box) {
       : h('div', { class: 'muted' }, 'In Chrome’s menu (⋮), choose “Add to Home screen” or “Install app”.'));
 }
 // what Local Studio has done lately, newest first
-const ACT_ICON = { reply: '💬', task: '⏰', post: '📤', pause: '⏸', stop: '🛑', colibri: '🧠', backup: '💾', phone: '📱' };
+const ACT_ICON = { summary: '🗞', reply: '💬', task: '⏰', post: '📤', pause: '⏸', stop: '🛑', colibri: '🧠', backup: '💾', phone: '📱' };
 async function showActivity() {
   const r = await call('activity');
   const rows = []; let day = '';
@@ -177,6 +177,12 @@ async function showActivity() {
   }
   const m = modal({ title: 'Recent activity', body: h('div', { class: 'stack', style: { maxHeight: '60vh', overflowY: 'auto' } }, rows.length ? rows : h('div', { class: 'muted' }, 'Nothing yet.')), buttons: [{ label: 'Close', onclick: () => {} }] });
   return m;
+}
+// the last day in a few lines, the same text the morning alert carries
+const TONE = { ok: '✓', warn: '⚠', bad: '✗' };
+async function showSummary() {
+  const r = await call('summary');
+  return modal({ title: 'Last 24 hours', body: h('div', { class: 'stack' }, r.lines.map((l) => h('div', { class: 'row', dataset: { tone: l.tone } }, h('span', { class: l.tone === 'ok' ? '' : l.tone === 'bad' ? 'err' : 'warn' }, TONE[l.tone] || '•'), h('div', { class: 'grow' }, l.text)))), buttons: [{ label: 'Close', onclick: () => {} }] });
 }
 // a one-time nudge on the chats screen
 async function alertNudge() {
@@ -192,6 +198,7 @@ async function alertNudge() {
 function goTo(g) {
   if (!P.token) return;
   if (g.chatId && g.kind === 'replies') { P.tab = 'chats'; drawTabs(); openChat(g.chatId); }
+  else if (g.kind === 'summary') { go('chats'); setTimeout(() => attempt(showSummary), 900); }
   else go({ approvals: 'chats', tasks: 'tasks', posts: 'queue' }[g.kind] || 'chats');
 }
 
@@ -235,6 +242,7 @@ function drawStatus(card, s) {
     line('Posts waiting', w.posts ? `${w.posts}${w.nextPost ? ' · next ' + whenIn(w.nextPost) : ''}` : 'None'),
     line('Last backup', s.backup ? (s.backup.last ? when(s.backup.last) + (s.backup.error ? ' · last try failed' : '') : s.backup.auto ? 'Not yet' : 'Off') : null),
     line('Local Studio', 'Version ' + s.version),
+    h('button', { class: 'btn', dataset: { summary: '1' }, style: { marginTop: '10px', marginRight: '8px' }, onclick: (e) => { e.stopPropagation(); attempt(showSummary); } }, 'Last 24 hours'),
     h('button', { class: 'btn', dataset: { activity: '1' }, style: { marginTop: '10px', marginRight: '8px' }, onclick: (e) => { e.stopPropagation(); attempt(showActivity); } }, 'Recent activity'),
     h('button', { class: 'btn danger', dataset: { stopall: '1' }, style: { marginTop: '10px' }, onclick: (e) => { e.stopPropagation(); attempt(async () => {
       if (!(await confirmBox('Stop everything?', 'This stops any reply being written, holds every waiting post and pauses scheduled tasks, until you press Resume. Nothing is deleted. An upload that has already started will finish.', 'Stop everything', true))) return;

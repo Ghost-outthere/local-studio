@@ -19,7 +19,8 @@ const live = new Map(); // chatId -> what a reply in progress has said so far
 const phoneRuns = new Map(); // chatId -> when a reply asked for from the phone began, so it can say when it is ready
 const sentAt = new Map(); // device id -> recent alert times, to keep a runaway from flooding a phone
 const activity_note = (text) => deps && deps.call('activity:add', { kind: 'stop', text }).catch(() => {});
-const KINDS = ['approvals', 'replies', 'tasks', 'posts', 'colibri'];
+const KINDS = ['approvals', 'replies', 'tasks', 'posts', 'colibri', 'summary'];
+const wantsKind = (p, k) => (k === 'summary' ? p?.[k] === true : p?.[k] !== false); // the morning summary is opt-in, the rest are on until switched off
 
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 const file = (n) => path.join(deps.userData, n);
@@ -92,7 +93,7 @@ function uploaded(id) {
 }
 const pictures = (a) => (Array.isArray(a) ? a : []).filter((b) => typeof b === 'string' && /^(iVBORw0KGgo|\/9j\/)[A-Za-z0-9+/=]*$/.test(b)).slice(0, 4);
 
-const prefsOf = (p) => Object.fromEntries(KINDS.map((k) => [k, p?.[k] !== false]));
+const prefsOf = (p) => Object.fromEntries(KINDS.map((k) => [k, wantsKind(p, k)]));
 
 // the graphics card, when Colibri is not there to report it
 let smi = { at: 0, v: null };
@@ -188,6 +189,7 @@ const routes = {
   },
   queueRemove: async ({ id }) => { await deps.call('queue:remove', { id: need(id, 'The post') }); return true; },
   queueRun: async ({ id }) => { await deps.call('queue:run', { id: need(id, 'The post') }); return true; },
+  summary: async () => deps.call('summary:get'),
   queueCheck: async ({ id }) => { await deps.call('queue:check', { id: need(id, 'The post') }); return true; },
   // ---- connectors, skills, plugins: switch on/off and look; adding, editing, deleting and signing in stay on the PC ----
   tools: async () => {
@@ -296,9 +298,12 @@ async function deliver(d, msg, urgency = 'normal', pressed = false) { // pressed
   return r;
 }
 // Only short titles travel, never what you or the model wrote.
+const wants = (kind) => devices().filter((d) => d.push && wantsKind(d.push.prefs, kind)).length;
 function alert(kind, title, body, data = {}, urgency = 'normal') {
-  if (!server || !deps) return;
-  for (const d of devices()) if (d.push && d.push.prefs?.[kind] !== false) deliver(d, { title: clip(title, 80), body: clip(body, 120), tag: kind + (data.chatId || ''), data: { kind, ...data } }, urgency).catch(() => {});
+  if (!server || !deps) return 0;
+  let sent = 0;
+  for (const d of devices()) if (d.push && wantsKind(d.push.prefs, kind)) { sent++; deliver(d, { title: clip(title, 80), body: clip(body, 120), tag: kind + (data.chatId || ''), data: { kind, ...data } }, urgency).catch(() => {}); }
+  return sent;
 }
 
 // ---------------- events ----------------
@@ -469,5 +474,5 @@ async function unserve(port) { if ((await tailscale(port)).url) await run(['serv
 
 module.exports = {
   init, start, stop, on, event, newCode, revoke, tailscale, serve, unserve,
-  alert, devices: () => devices().map(({ hash, push: p, ...d }) => ({ ...d, alerts: !!p })), error: () => lastError,
+  alert, wants, devices: () => devices().map(({ hash, push: p, ...d }) => ({ ...d, alerts: !!p })), error: () => lastError,
 };
