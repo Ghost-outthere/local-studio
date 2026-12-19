@@ -21,6 +21,7 @@ const postqueue = require('./postqueue');
 const catalog = require('./catalog');
 const backends = require('./backends');
 const notes = require('./notes');
+const activity = require('./activity');
 const comfy = require('./comfy');
 const starterSkills = require('./skill-catalog');
 const pluginCatalog = require('./plugin-catalog');
@@ -51,7 +52,18 @@ function log(level, msg) {
 }
 process.on('uncaughtException', (e) => log('ERROR', 'uncaught: ' + (e?.stack || e)));
 process.on('unhandledRejection', (e) => log('ERROR', 'unhandled rejection: ' + (e?.stack || e)));
-const send = (ch, payload) => { if (win && !win.isDestroyed()) win.webContents.send(ch, payload); remote.event(ch, payload); };
+const replyOn = new Map(); // chatId -> how its reply ended, for the activity diary
+function diary(ch, p) {
+  if (ch !== 'chat:event' || !p || !p.chatId) return;
+  if (p.type === 'start') replyOn.set(p.chatId, 'going');
+  else if (p.type === 'error' || p.type === 'stopped') { if (replyOn.has(p.chatId)) replyOn.set(p.chatId, p.type); }
+  else if (p.type === 'done' && replyOn.has(p.chatId)) {
+    const how = replyOn.get(p.chatId); replyOn.delete(p.chatId);
+    const t = (() => { try { return store.getChat(p.chatId)?.title; } catch { return ''; } })() || 'a chat';
+    activity.add('reply', how === 'error' ? `Reply failed in “${t}”` : how === 'stopped' ? `Reply stopped in “${t}”` : `Reply finished in “${t}”`, p.chatId);
+  }
+}
+const send = (ch, payload) => { if (win && !win.isDestroyed()) win.webContents.send(ch, payload); remote.event(ch, payload); try { diary(ch, payload); } catch {} };
 const appIcon = () => nativeImage.createFromBuffer(icon.png(256));
 
 function createWindow() {
@@ -151,6 +163,7 @@ async function runScheduled(s) {
     store.setSettings({ digest: [{ id: store.uid(), name: s.name, chatId: chat.id, ts: Date.now(), error: error || '', snippet: (last?.content || '').replace(/\s+/g, ' ').slice(0, 300), seen: false }, ...(st.digest || [])].slice(0, 60) });
     if (error) log('ERROR', `schedule "${s.name}": ${error}`);
     send('schedules:changed');
+    activity.add('task', error ? `Task “${s.name}” failed` : `Task “${s.name}” finished`, chat.id);
     remote.alert('tasks', error ? `${s.name} failed` : s.name, error ? 'It did not finish. Open the task to see why.' : 'Finished.');
     if (Notification.isSupported()) {
       const n = new Notification({ title: error ? `${s.name} failed` : s.name, body: error || (last?.content || 'Finished').replace(/\s+/g, ' ').slice(0, 160), icon: appIcon() });
@@ -272,6 +285,7 @@ function backupNow() {
   const all = backupFiles();
   for (const f of all.slice(0, Math.max(0, all.length - BACKUP_KEEP))) { try { fs.unlinkSync(path.join(dir, f)); } catch {} }
   store.setSettings({ backupLast: Date.now(), backupError: '' });
+  activity.add('backup', `Backup saved (${bundle.chats.length} chats)`);
   log('INFO', `backup: saved ${bundle.chats.length} chats to ${file}`);
   return { file, chats: bundle.chats.length, kept: backupFiles().length };
 }
@@ -281,6 +295,8 @@ function backupCheck() {
   if (Date.now() - (Number(s.backupLast) || 0) < 20 * 3600000) return;
   try { backupNow(); } catch (e) { store.setSettings({ backupError: String(e.message || e).slice(0, 200) }); log('ERROR', 'backup failed: ' + (e.message || e)); }
 }
+handle('activity:list', ({ limit } = {}) => activity.list(limit));
+handle('activity:add', ({ kind, text, chatId }) => activity.add(kind, text, chatId));
 handle('backup:state', () => { const s = store.getSettings(); return { auto: s.backupAuto !== false, dir: backupDir(), last: Number(s.backupLast) || 0, error: s.backupError || '', count: backupFiles().length, keep: BACKUP_KEEP }; });
 handle('backup:now', async () => backupNow());
 handle('backup:folder', async () => {
@@ -750,10 +766,12 @@ handle('connectors:save', ({ connector }) => {
 const pausedNow = () => { const s = store.getSettings(); return { queue: !!s.queuePaused, tasks: !!s.tasksPaused }; };
 handle('pause:get', pausedNow);
 handle('pause:set', ({ queue, tasks }) => {
-  const patch = {};
+  const patch = {}, was = pausedNow();
   if (queue !== undefined) patch.queuePaused = !!queue;
   if (tasks !== undefined) patch.tasksPaused = !!tasks;
   store.setSettings(patch);
+  if (patch.queuePaused !== undefined && patch.queuePaused !== was.queue) activity.add('pause', patch.queuePaused ? 'Posting paused' : 'Posting resumed');
+  if (patch.tasksPaused !== undefined && patch.tasksPaused !== was.tasks) activity.add('pause', patch.tasksPaused ? 'Scheduled tasks paused' : 'Scheduled tasks resumed');
   const p = pausedNow();
   log('INFO', `paused: posts ${p.queue ? 'held' : 'running'}, scheduled tasks ${p.tasks ? 'held' : 'running'}`);
   send('queue:changed'); send('schedules:changed');
@@ -999,6 +1017,11 @@ function startPhoneAccess() {
 app.on('second-instance', showWin);
 app.whenReady().then(() => {
   store.init(app.getPath('userData'));
+  activity.init(app.getPath('userData'));
+  backends.setOnLoad((id, err, secs) => {
+    activity.add('colibri', err ? `Colibri did not start (${String(err.message || err).slice(0, 100)})` : `Colibri is ready (${id}, ${secs}s)`);
+    if (err || secs >= 20) remote.alert('colibri', err ? 'Colibri did not start' : 'Colibri is ready', err ? 'Open Local Studio to see why.' : 'Your model has finished loading.');
+  });
   const s = store.getSettings();
   ollama.setHost(s.host);
   nativeTheme.themeSource = s.theme === 'light' ? 'light' : 'dark';
@@ -1018,11 +1041,11 @@ app.whenReady().then(() => {
   postqueue.start(app.getPath('userData'), {
     onChange: () => send('queue:changed'),
     paused: () => !!store.getSettings().queuePaused,
-    notify: (title, body) => { log(/failed|missed/.test(title + body) ? 'ERROR' : 'INFO', `post queue: ${title} — ${String(body).slice(0, 200)}`); remote.alert('posts', title, ''); if (Notification.isSupported()) { const n = new Notification({ title, body: String(body).replace(/\s+/g, ' ').slice(0, 160), icon: appIcon() }); n.on('click', () => { showWin(); send('navigate', { view: 'queue' }); }); n.show(); } },
+    notify: (title, body) => { log(/failed|missed/.test(title + body) ? 'ERROR' : 'INFO', `post queue: ${title} — ${String(body).slice(0, 200)}`); activity.add('post', title + (body ? ' — ' + body : '')); remote.alert('posts', title, ''); if (Notification.isSupported()) { const n = new Notification({ title, body: String(body).replace(/\s+/g, ' ').slice(0, 160), icon: appIcon() }); n.on('click', () => { showWin(); send('navigate', { view: 'queue' }); }); n.show(); } },
   });
   startPhoneAccess();
   if (!process.env.LS_TEST) { setTimeout(backupCheck, 60000); setInterval(backupCheck, 3600000); }
   if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs, backupNow, backupCheck });
 });
-app.on('before-quit', () => { quitting = true; scheduler.stop(); postqueue.stop(); mcp.closeAll(); for (const r of runs.values()) r.ac.abort(); });
+app.on('before-quit', () => { quitting = true; activity.flush(); scheduler.stop(); postqueue.stop(); mcp.closeAll(); for (const r of runs.values()) r.ac.abort(); });
 app.on('window-all-closed', () => { if (quitting || (scheduler.activeCount() === 0 && postqueue.pending() === 0 && !remote.on()) || !store.getSettings().trayMode) app.quit(); });

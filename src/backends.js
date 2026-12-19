@@ -319,8 +319,12 @@ function installInfo() {
 // Only one load at a time: a second one started on top of it would fight for the same port and memory.
 let loading = null; // { id, promise }
 const folderId = (dir) => (dir ? path.basename(dir) : '');
+let onLoad = null; // (id, error, seconds) when a load ends; lets the app tell you "it's ready"
+const setOnLoad = (fn) => { onLoad = fn; };
 function track(id, work) {
-  const promise = work().finally(() => { loading = null; });
+  const began = Date.now();
+  const told = (e) => { try { onLoad && onLoad(id, e, Math.round((Date.now() - began) / 1000)); } catch {} };
+  const promise = work().then((r) => { told(null); return r; }, (e) => { told(e || new Error('failed')); throw e; }).finally(() => { loading = null; });
   loading = { id, promise };
   return promise;
 }
@@ -428,4 +432,4 @@ async function halt() {
   return { code: r.code, output: r.out.slice(-300) };
 }
 
-module.exports = { ensureRunning, PREFIX, owns, bare, listModels, info, markNoTools, markNoThinking, chat, status, start, stop, use, modelsOnDisk, installInfo, toOpenAI, watch, describe };
+module.exports = { ensureRunning, PREFIX, owns, bare, listModels, info, markNoTools, markNoThinking, chat, status, start, stop, use, setOnLoad, _track: track, modelsOnDisk, installInfo, toOpenAI, watch, describe };

@@ -111,7 +111,7 @@ let installEvent = null;
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvent = e; });
 window.addEventListener('appinstalled', () => { installEvent = null; });
 const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
-const KIND_LABELS = [['approvals', 'Needs your OK', 'When the model wants to use a tool and is waiting for you'], ['replies', 'Reply ready', 'When a long reply you asked for here is finished'], ['tasks', 'Tasks', 'When a scheduled task finishes or fails'], ['posts', 'Posts', 'When a queued video is posted or fails']];
+const KIND_LABELS = [['approvals', 'Needs your OK', 'When the model wants to use a tool and is waiting for you'], ['replies', 'Reply ready', 'When a long reply you asked for here is finished'], ['tasks', 'Tasks', 'When a scheduled task finishes or fails'], ['posts', 'Posts', 'When a queued video is posted or fails'], ['colibri', 'Colibri ready', 'When a model you asked Colibri to load has finished loading, or could not start']];
 const keyBytes = (k) => { const b = atob(k.replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(b, (c) => c.charCodeAt(0)); };
 async function alertState() {
   if (!canPush) return { ok: false };
@@ -151,6 +151,19 @@ function drawInstall(box) {
     h('div', { class: 'muted' }, 'Opens full screen like an app, without the browser bars.'),
     installEvent ? h('button', { class: 'btn sm primary', onclick: async () => { installEvent.prompt(); await installEvent.userChoice.catch(() => {}); installEvent = null; drawInstall(box); } }, 'Add to Home screen')
       : h('div', { class: 'muted' }, 'In Chrome’s menu (⋮), choose “Add to Home screen” or “Install app”.'));
+}
+// what Local Studio has done lately, newest first
+const ACT_ICON = { reply: '💬', task: '⏰', post: '📤', pause: '⏸', stop: '🛑', colibri: '🧠', backup: '💾', phone: '📱' };
+async function showActivity() {
+  const r = await call('activity');
+  const rows = []; let day = '';
+  for (const it of r.items) {
+    const d = new Date(it.t).toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' });
+    if (d !== day) { day = d; rows.push(h('div', { class: 'muted', style: { marginTop: '10px' } }, d)); }
+    rows.push(h('div', { class: 'row', dataset: { act: it.kind } }, h('span', {}, ACT_ICON[it.kind] || '•'), h('div', { class: 'grow' }, it.text), h('span', { class: 'muted' }, new Date(it.t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))));
+  }
+  const m = modal({ title: 'Recent activity', body: h('div', { class: 'stack', style: { maxHeight: '60vh', overflowY: 'auto' } }, rows.length ? rows : h('div', { class: 'muted' }, 'Nothing yet.')), buttons: [{ label: 'Close', onclick: () => {} }] });
+  return m;
 }
 // a one-time nudge on the chats screen
 async function alertNudge() {
@@ -209,6 +222,7 @@ function drawStatus(card, s) {
     line('Posts waiting', w.posts ? `${w.posts}${w.nextPost ? ' · next ' + whenIn(w.nextPost) : ''}` : 'None'),
     line('Last backup', s.backup ? (s.backup.last ? when(s.backup.last) + (s.backup.error ? ' · last try failed' : '') : s.backup.auto ? 'Not yet' : 'Off') : null),
     line('Local Studio', 'Version ' + s.version),
+    h('button', { class: 'btn', dataset: { activity: '1' }, style: { marginTop: '10px', marginRight: '8px' }, onclick: (e) => { e.stopPropagation(); attempt(showActivity); } }, 'Recent activity'),
     h('button', { class: 'btn danger', dataset: { stopall: '1' }, style: { marginTop: '10px' }, onclick: (e) => { e.stopPropagation(); attempt(async () => {
       if (!(await confirmBox('Stop everything?', 'This stops any reply being written, holds every waiting post and pauses scheduled tasks, until you press Resume. Nothing is deleted. An upload that has already started will finish.', 'Stop everything', true))) return;
       const r = await call('stopAll');

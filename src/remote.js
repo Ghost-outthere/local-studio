@@ -18,7 +18,8 @@ const streams = new Set(); // { res, device }
 const live = new Map(); // chatId -> what a reply in progress has said so far
 const phoneRuns = new Map(); // chatId -> when a reply asked for from the phone began, so it can say when it is ready
 const sentAt = new Map(); // device id -> recent alert times, to keep a runaway from flooding a phone
-const KINDS = ['approvals', 'replies', 'tasks', 'posts'];
+const activity_note = (text) => deps && deps.call('activity:add', { kind: 'stop', text }).catch(() => {});
+const KINDS = ['approvals', 'replies', 'tasks', 'posts', 'colibri'];
 
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 const file = (n) => path.join(deps.userData, n);
@@ -46,6 +47,7 @@ function pair({ code, name }) {
   const d = { id: crypto.randomBytes(6).toString('hex'), name: String(name || 'Phone').slice(0, 60), hash: sha(token), created: Date.now(), seen: Date.now() };
   saveDevices([...devices(), d]);
   deps.log('INFO', `phone access: paired “${d.name}”`);
+  deps.call('activity:add', { kind: 'phone', text: `Phone “${d.name}” paired` }).catch(() => {});
   deps.changed();
   return { token };
 }
@@ -259,10 +261,12 @@ const routes = {
     for (const id of ids) await deps.call('chat:stop', { chatId: id }).catch(() => {});
     const p = await deps.call('pause:set', { queue: true, tasks: true });
     const uploading = (await deps.call('queue:list')).filter((it) => it.targets.some((t) => t.status === 'posting')).length;
+    deps.call('activity:add', { kind: 'stop', text: `Stop everything from a phone: ${ids.length} repl${ids.length === 1 ? 'y' : 'ies'} stopped, ${asked} request${asked === 1 ? '' : 's'} denied` }).catch(() => {});
     deps.log('INFO', `phone access: stop everything (${ids.length} repl${ids.length === 1 ? 'y' : 'ies'} stopped, ${asked} request(s) denied, ${uploading} upload(s) already running)`);
     return { replies: ids.length, asked, uploading, ...p };
   },
-  resumeAll: async () => deps.call('pause:set', { queue: false, tasks: false }),
+  resumeAll: async () => { activity_note('Resumed everything from a phone'); return deps.call('pause:set', { queue: false, tasks: false }); },
+  activity: async () => ({ items: await deps.call('activity:list', { limit: 80 }) }),
   queueDraft: async ({ model, about, targets }) => deps.call('queue:draft', { model: need(model, 'The model'), about: String(about || ''), targets: (Array.isArray(targets) ? targets : []).slice(0, 12).map((t) => ({ platform: String(t.platform), label: String(t.label) })) }),
 };
 
