@@ -81,9 +81,30 @@ function qForm(accounts) {
     h('b', {}, 'Accounts'), ...accounts.map(qAccountBox),
     about, h('div', { class: 'row', style: { flexWrap: 'wrap' } }, qSelect(models.map((m) => [m.name, m.name]), QForm.model, (v) => (QForm.model = v)), draft),
     h('div', { class: 'row', style: { flexWrap: 'wrap' } }, h('span', { class: 'faint', style: { whiteSpace: 'nowrap' } }, 'Post at'), when,
+      accounts.some((a) => a.platform === 'youtube') ? h('button', { class: 'btn', dataset: { besttimes: '1' }, title: 'Suggest a day and time from how your recent YouTube videos did', onclick: () => qBestTimes(accounts, chosen, when) }, 'Best times') : null,
       h('button', { class: 'btn primary', onclick: () => submit(false) }, 'Approve and queue'),
       h('button', { class: 'btn', onclick: () => submit(true) }, 'Post now'),
       h('button', { class: 'btn ghost', onclick: () => { QForm.open = false; viewQueue(); } }, 'Cancel')));
+}
+
+// best times to post, from how the account's recent videos did (YouTube accounts)
+async function qBestTimes(accounts, chosen, whenInput) {
+  const yts = (chosen().filter((a) => a.platform === 'youtube').length ? chosen() : accounts).filter((a) => a.platform === 'youtube');
+  if (!yts.length) return toast('Connect a YouTube account to get suggestions.', 'err');
+  const body = h('div', { style: { display: 'grid', gap: '12px' }, dataset: { bestBody: '1' } }, h('div', { class: 'muted' }, 'Looking at your recent videos…'));
+  const m = modal({ title: 'Best times to post', wide: true, body, buttons: [{ label: 'Close' }] });
+  clear(body);
+  for (const a of yts) {
+    const box = h('div', { style: { display: 'grid', gap: '6px' } }, h('b', {}, `YouTube · ${a.label}`), h('div', { class: 'muted' }, 'Reading…'));
+    body.append(box);
+    let r; try { r = await api('social:bestTimes', { accountId: a.id }); } catch (e) { r = { ok: false, reason: cleanErr(e) }; }
+    clear(box).append(h('b', {}, `YouTube · ${a.label}`));
+    if (!r.ok) { box.append(h('div', { class: 'muted' }, r.reason)); continue; }
+    if (!r.slots.length) box.append(h('div', { class: 'muted' }, r.note));
+    for (const s of r.slots) box.append(h('button', { class: 'btn', dataset: { slot: String(s.at) }, style: { justifyContent: 'flex-start', textAlign: 'left' }, onclick: () => { QForm.when = qLocal(s.at); whenInput.value = QForm.when; m.close(); } },
+      `${s.dayName} ${s.part}, about ${new Date(2000, 0, 1, s.hour).toLocaleTimeString([], { hour: 'numeric' })} · about ${s.score}× the views of the videos around it (${s.n} videos) · next: ${qWhen(s.at)}`));
+    box.append(h('div', { class: 'faint', style: { fontSize: '12.5px' } }, `Based on your last ${r.used} videos. It is a hint, not a promise.`));
+  }
 }
 
 function qCard(it) {
@@ -114,9 +135,9 @@ async function viewQueue() {
   const accounts = social.accounts;
   const holdBtn = h('button', { class: 'btn' + (held.queue ? ' primary' : ''), title: held.queue ? 'Let waiting posts go out again' : 'Hold every waiting post without removing any', onclick: async () => { await api('pause:set', { queue: !held.queue }); } }, held.queue ? 'Resume posting' : 'Pause posting');
   const el = page('Post queue', 'Choose a video, approve what will be posted and when, and A. I. Studio uploads it.',
-    h('div', { class: 'row' }, accounts.length ? holdBtn : null, !QForm.open && accounts.length ? h('button', { class: 'btn primary', onclick: () => { QForm.open = true; if (!QForm.when) QForm.when = qLocal(Date.now() + 3600000); viewQueue(); } }, icon('plus', 14), 'Add a post') : null));
+    h('div', { class: 'row' }, accounts.length ? holdBtn : null, accounts.length && !held.queue ? h('button', { class: 'btn', dataset: { pausehour: '1' }, title: 'Hold posting and scheduled tasks for an hour, then carry on by themselves', onclick: async () => { await api('pause:set', { minutes: 60 }); } }, 'Pause for an hour') : null, !QForm.open && accounts.length ? h('button', { class: 'btn primary', onclick: () => { QForm.open = true; if (!QForm.when) QForm.when = qLocal(Date.now() + 3600000); viewQueue(); } }, icon('plus', 14), 'Add a post') : null));
   const body = $('.page-in', el);
-  if (held.queue) body.append(h('div', { class: 'notice', dataset: { held: '1' }, style: { margin: '0 0 12px' } }, 'Posting is paused. Nothing goes out until you resume. A post that comes due meanwhile goes out when you resume, unless it is then more than hour late. Then it is held for you to choose. An upload that had already started will finish.'));
+  if (held.queue) body.append(h('div', { class: 'notice', dataset: { held: '1' }, style: { margin: '0 0 12px' } }, 'Posting is paused' + (held.until ? ` until ${new Date(held.until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}, then it resumes by itself` : '') + '. Nothing goes out until ' + (held.until ? 'then or until ' : '') + 'you resume. A post that comes due meanwhile goes out when you resume, unless it is then more than hour late. Then it is held for you to choose. An upload that had already started will finish.'));
   body.append(h('div', { class: 'hint', style: { margin: '0 0 12px' } }, S.settings.trayMode
     ? 'Posts go out only while this PC is on and A. I. Studio is running. Closing the window keeps it running in the tray while posts are waiting. A post more than hour late is held for you instead.'
     : 'Posts go out only while A. I. Studio is open: “Keep running in the tray” is off in Settings. A post more than hour late is held for you instead.'));

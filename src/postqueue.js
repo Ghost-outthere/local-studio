@@ -100,7 +100,7 @@ async function tick(now = Date.now(), onlyId = '') {
   try {
     let missed = 0;
     if (!onlyId) for (const it of items) if (now - it.when > LATE_MS) for (const t of it.targets) if (t.status === 'waiting' && !t.retryAt) { t.status = 'missed'; t.result = 'A. I. Studio was not running at the set time. Press “Post now” if you still want it.'; missed++; }
-    if (missed) { save(); notify('Post queue', `${missed} post(s) missed their time and were not posted.`); }
+    if (missed) { save(); notify('Post queue', `${missed} post(s) missed their time and were not posted.`, ''); }
     for (;;) {
       const it = list().find((x) => (!onlyId || x.id === onlyId) && x.when <= Date.now() && x.targets.some((t) => ready(t)));
       if (!it) break;
@@ -125,7 +125,7 @@ async function tick(now = Date.now(), onlyId = '') {
       }
       t.at = Date.now();
       save();
-      notify(t.status === 'posted' ? `Posted to ${t.label}` : t.status === 'unknown' ? `Check ${t.label}` : `Post to ${t.label} failed`, t.status === 'posted' ? path.basename(it.path) : t.result);
+      notify(t.status === 'posted' ? `Posted to ${t.label}` : t.status === 'unknown' ? `Check ${t.label}` : `Post to ${t.label} failed`, t.status === 'posted' ? path.basename(it.path) : t.result, it.id);
     }
   } finally { busy = false; }
 }
@@ -147,12 +147,12 @@ async function verifyDue(now = Date.now()) {
       c.at = at; c.note = String(r.note || '').slice(0, 300); c.tries = (c.tries || 0) + 1; n++;
       if (r.state === 'ok') c.state = 'ok';
       else if (r.state === 'processing') {
-        if (c.tries >= 6) { c.state = 'slow'; notify(`Check ${t.label}`, `${name} is still being processed after a long time. Look at the account.`); }
+        if (c.tries >= 6) { c.state = 'slow'; notify(`Check ${t.label}`, `${name} is still being processed after a long time. Look at the account.`, it.id); }
         else { c.state = 'processing'; c.due = at + CHECK_AGAIN; }
       } else if (r.state === 'missing') {
         if (c.tries < 2) { c.state = 'recheck'; c.due = at + CHECK_MISSING; } // a brand-new post is sometimes not listed yet
-        else { c.state = 'missing'; notify(`Check ${t.label}`, `${name} was uploaded but could not be found on the account.`); }
-      } else if (r.state === 'problem') { c.state = 'problem'; notify(`Problem on ${t.label}`, `${name}: ${c.note}`.slice(0, 200)); }
+        else { c.state = 'missing'; notify(`Check ${t.label}`, `${name} was uploaded but could not be found on the account.`, it.id); }
+      } else if (r.state === 'problem') { c.state = 'problem'; notify(`Problem on ${t.label}`, `${name}: ${c.note}`.slice(0, 200), it.id); }
       else if (c.tries < 3) { c.state = 'recheck'; c.due = at + CHECK_UNSURE; } // could not tell (offline, signed out): try again later, say nothing yet
       else c.state = 'unknown';
       save();

@@ -61,3 +61,9 @@ input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); }
 
 mark { background: #f5d76e; color: #1a1a1a; border-radius: 3px; padding: 0 2px; }
 #chatq { width: 100%; box-sizing: border-box; margin: 0 0 4px; }
+
+.flash { animation: flash 2.4s ease-out 1; }
+@keyframes flash { 0%, 40% { box-shadow: 0 0 0 3px #e07f5a; } 100% { box-shadow: 0 0 0 0 transparent; } }
+button.listening { background: #7a2b2b; border-color: #c0504d; }
+[data-chatbar] { margin: 0 0 8px; gap: 8px; }
+#foot .row > .btn:not(.primary):not(.danger) { padding-left: 10px; padding-right: 10px; min-width: 0; }

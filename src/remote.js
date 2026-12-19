@@ -136,7 +136,7 @@ const routes = {
       work: { replies: deps.runningIds().length, approvals: deps.approvals().length, tasks: sched.filter((s) => s.enabled).length, nextTask: Number.isFinite(soon) ? soon : 0, posts: waiting.length, nextPost: Number.isFinite(next) ? next : 0 },
     };
   },
-  chats: async () => (await deps.call('chats:list')).slice(0, 100).map((c) => ({ id: c.id, title: c.title, model: c.model, updated: c.updated, preview: c.preview })),
+  chats: async () => [...(await deps.call('chats:list'))].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0)).slice(0, 100).map((c) => ({ id: c.id, title: c.title, model: c.model, updated: c.updated, preview: c.preview, pinned: !!c.pinned })),
   chat: async ({ id, find }) => {
     const c = chatOf(id), n = c.messages.length, q = String(find || '').trim().toLowerCase();
     let start = Math.max(0, n - 60);
@@ -145,7 +145,24 @@ const routes = {
       if (i >= 0) start = Math.max(0, Math.min(i - 3, n - 60));
     }
     const end = Math.min(n, start + 60);
-    return { id: c.id, title: c.title, model: c.model, messages: c.messages.slice(start, end).map(message), earlier: start, later: n - end };
+    return { id: c.id, title: c.title, model: c.model, pinned: !!c.pinned, messages: c.messages.slice(start, end).map(message), earlier: start, later: n - end };
+  },
+  // rename, pin and the model, from the phone; deleting stays on the PC
+  chatRename: async ({ id, title }) => {
+    chatOf(id);
+    const t = String(title || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    if (!t) throw new Refused(400, 'Type a name first.');
+    await deps.call('chats:update', { id, patch: { title: t } });
+    return { title: t };
+  },
+  chatPin: async ({ id, pinned }) => { chatOf(id); await deps.call('chats:update', { id, patch: { pinned: !!pinned } }); return { pinned: !!pinned }; },
+  chatModel: async ({ id, model }) => {
+    chatOf(id);
+    if (deps.runningIds().includes(id)) throw new Refused(409, 'Wait for the reply to finish first.');
+    const name = String(model || ''), l = await deps.call('models:list');
+    if (!l.models.some((m) => m.name === name && !m.embedding && m.chat !== false)) throw new Refused(400, 'That model is not available.');
+    await deps.call('chats:update', { id, patch: { model: name } });
+    return { model: name };
   },
   searchChats: async ({ q }) => {
     const t = String(q || '').trim().slice(0, 100);
@@ -185,7 +202,7 @@ const routes = {
   runTask: async ({ id }) => { await deps.call('schedules:run', { id: need(id, 'The task') }); return true; },
   toggleTask: async ({ id, enabled }) => { await deps.call('schedules:toggle', { id: need(id, 'The task'), enabled: !!enabled }); return true; },
   queue: async () => ({
-    paused: (await deps.call('pause:get')).queue,
+    paused: (await deps.call('pause:get')).queue, until: (await deps.call('pause:get')).until,
     items: (await deps.call('queue:list')).map((it) => ({ id: it.id, name: path.basename(it.path), when: it.when, targets: it.targets.map((t) => ({ label: t.label, platform: t.platform, status: t.status, result: t.result, title: t.fields?.title || t.fields?.caption || '', check: t.check ? { state: t.check.state, note: t.check.note || '' } : null })) })),
     accounts: (await deps.call('social:status')).accounts.map((a) => ({ id: a.id, platform: a.platform, label: a.label })),
   }),
@@ -300,6 +317,16 @@ const routes = {
     return true;
   },
   // ---- holding things: nothing is removed, it just does not run until resumed ----
+  pauseFor: async ({ minutes }) => {
+    const m = Math.round(Number(minutes));
+    if (!(m >= 5 && m <= 480)) throw new Refused(400, 'Choose a pause between 5 minutes and 8 hours.');
+    return deps.call('pause:set', { queue: true, tasks: true, minutes: m });
+  },
+  bestTimes: async ({ accountId }) => {
+    const a = (await deps.call('social:status')).accounts.find((x) => x.id === need(accountId, 'The account'));
+    if (!a) throw new Refused(404, 'That account is not connected.');
+    return deps.call('social:bestTimes', { accountId: a.id });
+  },
   setPause: async ({ queue, tasks }) => deps.call('pause:set', { queue: queue === undefined ? undefined : !!queue, tasks: tasks === undefined ? undefined : !!tasks }),
   stopAll: async () => {
     const ids = deps.runningIds(), asked = approvals().length;

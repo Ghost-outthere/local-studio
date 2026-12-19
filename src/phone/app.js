@@ -239,7 +239,8 @@ function goTo(g) {
   if (g.chatId && g.kind === 'replies') { P.tab = 'chats'; drawTabs(); openChat(g.chatId); }
   else if (g.kind === 'summary') { go('chats'); setTimeout(() => attempt(showSummary), 900); }
   else if (g.kind === 'updates') { go('chats'); setTimeout(() => attempt(showUpdate), 900); }
-  else go({ approvals: 'chats', tasks: 'tasks', posts: 'queue' }[g.kind] || 'chats');
+  else if (g.kind === 'posts') { P.focusPost = g.postId || ''; go('queue'); }
+  else go({ approvals: 'chats', tasks: 'tasks' }[g.kind] || 'chats');
 }
 
 // ---------------- approvals ----------------
@@ -258,6 +259,8 @@ function askCard(a, showChat) {
 
 // ---------------- what the PC is doing ----------------
 const whenIn = (t) => { const d = new Date(t), mins = Math.round((t - Date.now()) / 60000); return mins <= 0 ? 'now' : mins < 60 ? `in ${mins} min` : d.toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }); };
+const clockOf = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const dtLocal = (t) => new Date(t - new Date(t).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 const COLIBRI = { idle: ['Idle', 'ok'], busy: ['Busy', 'warn'], loading: ['Starting', 'warn'], stopped: ['Not running', ''] };
 function drawStatus(card, s) {
   clear(card);
@@ -267,7 +270,7 @@ function drawStatus(card, s) {
   put(card, h('div', { class: 'row' }, h('b', { class: 'grow' }, 'Your PC'), hold ? h('span', { class: 'pill warn' }, 'Paused') : null, c ? h('span', { class: 'pill ' + COLIBRI[c.state][1] }, COLIBRI[c.state][0]) : null, h('span', { class: 'muted' }, P.statusOpen ? '▴' : '▾')),
     h('div', { class: 'muted' }, bits.join(' · ') || 'A. I. Studio is running.'));
   if (c?.line) put(card, h('div', {}, c.line));
-  if (hold) put(card, h('div', {}, [s.paused.queue ? 'Posting is held.' : '', s.paused.tasks ? 'Scheduled tasks are held.' : ''].filter(Boolean).join(' ')),
+  if (hold) put(card, h('div', {}, [s.paused.queue ? 'Posting is held.' : '', s.paused.tasks ? 'Scheduled tasks are held.' : '', s.paused.until ? `Resumes by itself at ${clockOf(s.paused.until)}.` : ''].filter(Boolean).join(' ')),
     h('button', { class: 'btn sm primary', dataset: { resume: '1' }, onclick: (e) => { e.stopPropagation(); attempt(async () => { await call('resumeAll'); toast('Posting and tasks are running again.'); card._s = await call('status'); drawStatus(card, card._s); }); } }, 'Resume everything'));
   if (!P.statusOpen) return;
   const line = (k, v) => v ? h('div', { class: 'row' }, h('span', { class: 'muted grow' }, k), h('span', {}, v)) : null;
@@ -284,6 +287,10 @@ function drawStatus(card, s) {
     line('Tailscale sign-in', s.tailscale ? (s.tailscale.expires ? (s.tailscale.days <= 0 ? 'Ended' : 'Ends in ' + s.tailscale.days + ' day' + (s.tailscale.days === 1 ? '' : 's')) + (s.tailscale.days <= 7 ? ' · sign in again soon' : '') : 'Does not end') : null),
     line('Last backup', s.backup ? (s.backup.last ? when(s.backup.last) + (s.backup.error ? ' · last try failed' : '') : s.backup.auto ? 'Not yet' : 'Off') : null),
     line('A. I. Studio', 'Version ' + s.version),
+    hold ? null : h('button', { class: 'btn', dataset: { pausehour: '1' }, style: { marginTop: '10px', marginRight: '8px' }, onclick: (e) => { e.stopPropagation(); attempt(async () => {
+      const r = await call('pauseFor', { minutes: 60 }); toast(`Posting and tasks are paused until ${clockOf(r.until)}.`);
+      card._s = await call('status'); drawStatus(card, card._s); await refresh();
+    }); } }, 'Pause for an hour'),
     h('button', { class: 'btn', dataset: { backup: '1' }, style: { marginTop: '10px', marginRight: '8px' }, onclick: (e) => { e.stopPropagation(); const b = e.currentTarget; attempt(async () => {
       b.disabled = true; b.textContent = 'Backing up…';
       try { const r = await call('backupNow'); toast(`Backed up ${r.chats} chat${r.chats === 1 ? '' : 's'}.`); card._s = await call('status'); drawStatus(card, card._s); }
@@ -330,7 +337,7 @@ async function viewChats() {
     clear(found); clear(rows);
     if (!list.length) rows.append(h('div', { class: 'muted' }, 'No chats yet.'));
     rows.append(...list.map((c) => h('button', { class: 'card tap', onclick: () => openChat(c.id) },
-      h('div', { class: 'row' }, h('b', { class: 'grow one' }, c.title), P.state.running.includes(c.id) ? h('span', { class: 'pill warn' }, 'Replying') : h('span', { class: 'muted' }, ago(c.updated))),
+      h('div', { class: 'row' }, h('b', { class: 'grow one' }, (c.pinned ? '📌 ' : '') + c.title), P.state.running.includes(c.id) ? h('span', { class: 'pill warn' }, 'Replying') : h('span', { class: 'muted' }, ago(c.updated))),
       h('div', { class: 'muted one' }, c.preview || 'No reply yet'))));
   };
   const runSearch = async () => {
@@ -403,8 +410,14 @@ async function openChat(id, keep, find) {
   if (typed !== undefined && $('#say').dataset.chat === id) P.draft[id] = typed;
   const running = P.state.running.includes(id);
   const sel = h('select', { style: { width: '42%' }, disabled: running }, P.models.map((m) => h('option', { value: m.name, selected: m.name === chat.model }, m.display)));
-  sel.addEventListener('change', () => { chat.model = sel.value; });
+  sel.addEventListener('change', () => attempt(async () => {
+    try { await call('chatModel', { id, model: sel.value }); chat.model = sel.value; toast(`This chat now uses ${P.models.find((m) => m.name === sel.value)?.display || sel.value}.`); }
+    catch (e) { sel.value = chat.model; throw e; }
+  }));
   const main = frame(chat.title, { back: () => go('chats'), action: sel });
+  main.append(h('div', { class: 'row', dataset: { chatbar: '1' } },
+    h('button', { class: 'btn sm', dataset: { rename: '1' }, onclick: () => renameChat(chat) }, '✎ Rename'),
+    h('button', { class: 'btn sm', dataset: { pin: '1' }, onclick: () => attempt(async () => { await call('chatPin', { id, pinned: !chat.pinned }); toast(chat.pinned ? 'Unpinned.' : 'Pinned to the top of your chats.'); await openChat(id, true); }) }, chat.pinned ? '📌 Unpin' : '📌 Pin')));
   if (chat.earlier) main.append(h('div', { class: 'muted' }, `${chat.earlier} earlier messages are on your PC.`));
   main.append(...chat.messages.map(bubble));
   if (chat.later) main.append(h('button', { class: 'btn sm', onclick: () => openChat(id, false, '') }, `${chat.later} later messages. Jump to the latest`));
@@ -414,6 +427,12 @@ async function openChat(id, keep, find) {
   drawTabs();
   drawLive(stick);
   if (hit) hit.scrollIntoView({ block: 'center' });
+}
+function renameChat(chat) {
+  const input = h('input', { type: 'text', value: chat.title, maxlength: 120, dataset: { renameInput: '1' }, style: { width: '100%' } });
+  const save = () => attempt(async () => { await call('chatRename', { id: chat.id, title: input.value }); await openChat(chat.id, true); });
+  modal({ title: 'Rename chat', body: input, buttons: [{ label: 'Cancel' }, { label: 'Save', primary: true, onclick: async () => { await save(); } }] });
+  input.select();
 }
 function drawLive(stick = atBottom()) {
   const box = $('#live');
@@ -473,7 +492,24 @@ function composer(running) {
     put(clear(panel), h('div', { class: 'muted' }, list.length ? 'Connectors this chat can use' : 'No connectors are switched on. Use the Tools tab.'),
       ...list.map((c) => { const b = h('button', { class: 'btn sm' + (c.on ? ' primary' : ''), onclick: () => attempt(async () => { c.on = !c.on; await call('setChatTool', { chatId: id, id: c.id, on: c.on }); b.className = 'btn sm' + (c.on ? ' primary' : ''); b.textContent = c.on ? 'On' : 'Off'; }) }, c.on ? 'On' : 'Off'); return h('div', { class: 'row' }, h('span', { class: 'grow one' }, `${c.icon || ''} ${c.name}`), b); }));
   }) }, '🔌');
-  clear($('#foot')).append(panel, photoMenu, thumbs, note, h('div', { class: 'row' }, h('button', { class: 'btn', title: 'Add a photo', onclick: () => { if (photoMenu.children.length) return clear(photoMenu); put(photoMenu, h('button', { class: 'btn sm', onclick: () => { clear(photoMenu); camera.click(); } }, '📷 Take a photo'), h('button', { class: 'btn sm', onclick: () => { clear(photoMenu); pick.click(); } }, '🖼 Choose photos')); } }, '+'), tools, h('div', { class: 'grow' }, say), main), pick, camera);
+  // dictate: the phone's own speech recognition types into the box; nothing is sent until you press Send
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let rec = null;
+  const mic = !SR ? null : h('button', { class: 'btn', dataset: { mic: '1' }, title: 'Dictate', onclick: () => {
+    if (rec) { rec.stop(); return; }
+    let base = say.value ? say.value.replace(/\s*$/, ' ') : '';
+    rec = new SR(); rec.lang = navigator.language || 'en-US'; rec.interimResults = true; rec.continuous = false;
+    rec.onresult = (e) => {
+      let said = ''; for (const r of e.results) said += r[0].transcript;
+      say.value = base + said; P.draft[id] = say.value;
+      if (e.results[e.results.length - 1].isFinal) base = say.value.replace(/\s*$/, ' ');
+    };
+    rec.onerror = (e) => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') toast('The microphone is blocked for this page. In Chrome’s menu choose Settings → Site settings → Microphone to allow it.', 'err'); else if (e.error !== 'no-speech' && e.error !== 'aborted') toast('Dictation stopped: ' + e.error, 'err'); };
+    rec.onend = () => { rec = null; mic.classList.remove('listening'); mic.textContent = '🎤'; };
+    mic.classList.add('listening'); mic.textContent = '⏹';
+    try { rec.start(); } catch { rec = null; mic.classList.remove('listening'); mic.textContent = '🎤'; }
+  } }, '🎤');
+  clear($('#foot')).append(panel, photoMenu, thumbs, note, h('div', { class: 'row' }, h('button', { class: 'btn', title: 'Add a photo', onclick: () => { if (photoMenu.children.length) return clear(photoMenu); put(photoMenu, h('button', { class: 'btn sm', onclick: () => { clear(photoMenu); camera.click(); } }, '📷 Take a photo'), h('button', { class: 'btn sm', onclick: () => { clear(photoMenu); pick.click(); } }, '🖼 Choose photos')); } }, '+'), tools, mic, h('div', { class: 'grow' }, say), main), pick, camera);
   showThumbs();
 }
 
@@ -487,21 +523,26 @@ async function viewQueue() {
   P.editing = false;
   const main = frame('Post queue', { action: q.accounts.length ? h('button', { class: 'btn primary sm', onclick: () => newPost(q.accounts) }, 'New post') : null });
   put(main, q.accounts.length || q.items.length ? h('div', { class: 'card' + (q.paused ? ' ask' : '') }, h('div', { class: 'row' }, h('b', { class: 'grow' }, q.paused ? 'Posting is paused' : 'Posting is on'),
-      h('button', { class: 'btn sm' + (q.paused ? ' primary' : ''), onclick: () => attempt(async () => { await call('setPause', { queue: !q.paused }); await viewQueue(); }) }, q.paused ? 'Resume posting' : 'Pause posting')),
-    h('div', { class: 'muted' }, q.paused ? 'Nothing goes out until you resume. A post that came due meanwhile goes out when you resume, unless then more than hour late. Then it is held for you. “Post now” on one video still works.' : 'Waiting posts go out at their time. Pause holds them all without removing any.')) : null);
+      h('button', { class: 'btn sm' + (q.paused ? ' primary' : ''), onclick: () => attempt(async () => { await call('setPause', { queue: !q.paused }); await viewQueue(); }) }, q.paused ? 'Resume posting' : 'Pause posting'),
+      q.paused ? null : h('button', { class: 'btn sm', dataset: { pausefor: '1' }, onclick: () => attempt(async () => { const r = await call('pauseFor', { minutes: 60 }); toast(`Posting and tasks are paused until ${clockOf(r.until)}.`); await viewQueue(); }) }, 'Pause for an hour')),
+    h('div', { class: 'muted' }, q.paused ? (q.until ? `Resumes by itself at ${clockOf(q.until)}. ` : '') + 'Nothing goes out until you resume. A post that came due meanwhile goes out when you resume, unless then more than hour late. Then it is held for you. “Post now” on one video still works.' : 'Waiting posts go out at their time. Pause holds them all without removing any.')) : null);
   if (!q.accounts.length) main.append(h('div', { class: 'muted' }, 'Connect social accounts on your PC first.'));
   if (!q.items.length) main.append(h('div', { class: 'muted' }, 'Nothing in the queue.'));
   for (const it of q.items) {
     const act = (name, ask) => attempt(async () => { if (ask && !(await confirmBox(ask[0], ask[1], ask[2], false))) return; await call(name, { id: it.id }); await viewQueue(); });
     const again = it.targets.some((t) => t.status !== 'posted');
     const busy = it.targets.some((t) => t.status === 'posting');
-    main.append(h('div', { class: 'card' },
+    main.append(h('div', { class: 'card', dataset: { post: it.id } },
       h('b', {}, it.name), h('div', { class: 'muted' }, when(it.when)),
       ...it.targets.map((t) => h('div', {}, h('div', { class: 'row' }, h('span', { class: 'grow one' }, `${NAMES[t.platform]} · ${t.label}`), h('span', { class: 'pill ' + STATUS[t.status][1] }, STATUS[t.status][0])), t.result && t.status !== 'posted' ? h('div', { class: 'muted' }, t.result) : null, t.status === 'posted' && t.check && CHECKS[t.check.state] ? h('div', { class: 'row', dataset: { check: t.check.state } }, h('span', { class: 'pill ' + CHECKS[t.check.state][1] }, CHECKS[t.check.state][0]), t.check.note ? h('span', { class: 'muted' }, t.check.note) : null) : null)),
       busy ? null : h('div', { class: 'row', style: { marginTop: '8px' } },
         again ? h('button', { class: 'btn sm', onclick: () => act('queueRun', ['Post now?', `Upload “${it.name}” to every account on it that has not had it yet.`, 'Post now']) }, 'Post now') : null,
         it.targets.some((t) => t.status === 'posted' && t.check) ? h('button', { class: 'btn sm', onclick: () => act('queueCheck') }, 'Check again') : null,
         h('button', { class: 'btn sm danger', onclick: () => act('queueRemove', ['Remove from the queue?', 'Anything already posted stays posted.', 'Remove']) }, 'Remove'))));
+  }
+  if (P.focusPost) { // coming from an alert: show that post
+    const el = main.querySelector(`[data-post="${String(P.focusPost).replace(/[^\w-]/g, '')}"]`); P.focusPost = '';
+    if (el) { el.classList.add('flash'); el.scrollIntoView({ block: 'center' }); } else toast('That post is no longer in the queue.');
   }
 }
 
@@ -568,6 +609,22 @@ async function newPost(accounts) {
     } finally { draft.disabled = false; draft.textContent = 'Draft captions'; }
   }) }, 'Draft captions');
   const time = h('input', { type: 'datetime-local' });
+  const bestBtn = !accounts.some((a) => a.platform === 'youtube') ? null : h('button', { class: 'btn sm', dataset: { besttimes: '1' }, onclick: () => attempt(async () => {
+    const ticked = rows.filter((r) => r.on.checked && r.a.platform === 'youtube'), yts = (ticked.length ? ticked : rows.filter((r) => r.a.platform === 'youtube')).map((r) => r.a);
+    const body = h('div', { class: 'stack', dataset: { bestBody: '1' } }, h('div', { class: 'muted' }, 'Looking at your recent videos…'));
+    const m = modal({ title: 'Best times to post', body, buttons: [{ label: 'Close' }] });
+    clear(body);
+    for (const a of yts) {
+      const box = h('div', { class: 'stack' }, h('b', {}, `YouTube · ${a.label}`), h('div', { class: 'muted' }, 'Reading…')); body.append(box);
+      let r; try { r = await call('bestTimes', { accountId: a.id }); } catch (e) { r = { ok: false, reason: e.message }; }
+      clear(box).append(h('b', {}, `YouTube · ${a.label}`));
+      if (!r.ok) { box.append(h('div', { class: 'muted' }, r.reason)); continue; }
+      if (!r.slots.length) box.append(h('div', { class: 'muted' }, r.note));
+      for (const s of r.slots) box.append(h('button', { class: 'btn', dataset: { slot: String(s.at) }, onclick: () => { time.value = dtLocal(s.at); m.close(); } },
+        `${s.dayName} ${s.part}, about ${new Date(2000, 0, 1, s.hour).toLocaleTimeString([], { hour: 'numeric' })} · about ${s.score}× the usual views (${s.n} videos) · next: ${when(s.at)}`));
+      box.append(h('div', { class: 'muted' }, `Based on your last ${r.used} videos. A hint, not a promise.`));
+    }
+  }) }, 'Suggest a time');
   const send = h('button', { class: 'btn primary wide', onclick: () => attempt(async () => {
     if (!uploadId) throw new Error('Choose a video first.');
     const chosen = rows.filter((r) => r.on.checked);
@@ -578,7 +635,7 @@ async function newPost(accounts) {
     await call('queueAdd', { uploadId, when: at, targets: chosen.map((r) => ({ accountId: r.a.id, fields: r.read() })) });
     viewQueue();
   }) }, 'Review and post');
-  main.append(h('div', { class: 'stack' }, pick, note, ...rows.map((r) => r.el), about, model, draft, h('div', { class: 'muted' }, 'When (leave empty to post now)'), time, send));
+  main.append(h('div', { class: 'stack' }, pick, note, ...rows.map((r) => r.el), about, model, draft, h('div', { class: 'muted' }, 'When (leave empty to post now)'), time, bestBtn, send));
 }
 
 // ---------------- tasks and models ----------------
@@ -675,5 +732,5 @@ document.addEventListener('click', (e) => { const a = e.target.closest('a[data-e
 if (P.token) {
   go('chats'); listen();
   const q = new URLSearchParams(location.hash.slice(1));
-  if (q.get('kind')) { goTo({ kind: q.get('kind'), chatId: q.get('chat') }); history.replaceState(null, '', location.pathname); }
+  if (q.get('kind')) { goTo({ kind: q.get('kind'), chatId: q.get('chat'), postId: q.get('post') }); history.replaceState(null, '', location.pathname); }
 } else showPair();

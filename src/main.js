@@ -23,6 +23,7 @@ const backends = require('./backends');
 const notes = require('./notes');
 const activity = require('./activity');
 const summary = require('./summary');
+const besttime = require('./besttime');
 const disk = require('./disk');
 const comfy = require('./comfy');
 const starterSkills = require('./skill-catalog');
@@ -567,6 +568,7 @@ handle('colibri:stop', () => backends.stop());
 handle('colibri:use', ({ id }) => backends.use(id));
 // social accounts (YouTube, TikTok): secrets stay in the main process; the page only ever sees names and yes/no flags
 handle('social:status', () => require('./social').status());
+handle('social:bestTimes', async ({ accountId }) => { try { return await besttime.forAccount(String(accountId || ''), require('./social')); } catch (e) { throw new Error(String(e.message || e).split('\n')[0].slice(0, 200)); } });
 handle('social:save', ({ platform, clientId, clientSecret }) => require('./social').saveKeys(platform, { clientId, clientSecret }));
 handle('social:signin', async ({ platform }) => {
   try { const r = await require('./social').signIn(platform); log('INFO', `social sign-in ${platform}: connected ${r.added.map((a) => a.name).join(', ')}`); return r; }
@@ -905,21 +907,39 @@ handle('connectors:save', ({ connector }) => {
 });
 // on/off only (used by phone access): changes nothing else about the connector
 // Holding things by hand: nothing is removed, it just does not run until resumed.
-const pausedNow = () => { const s = store.getSettings(); return { queue: !!s.queuePaused, tasks: !!s.tasksPaused }; };
+const pausedNow = () => { const s = store.getSettings(); return { queue: !!s.queuePaused, tasks: !!s.tasksPaused, until: s.queuePaused || s.tasksPaused ? Number(s.pauseUntil) || 0 : 0 }; };
 handle('pause:get', pausedNow);
-handle('pause:set', ({ queue, tasks }) => {
-  const patch = {}, was = pausedNow();
+handle('pause:set', ({ queue, tasks, minutes }) => {
+  const patch = {}, was = pausedNow(), mins = Math.min(480, Math.max(0, Math.round(Number(minutes) || 0)));
+  if (mins) { queue = queue === undefined ? true : queue; tasks = tasks === undefined ? true : tasks; }
   if (queue !== undefined) patch.queuePaused = !!queue;
   if (tasks !== undefined) patch.tasksPaused = !!tasks;
+  // a pause with a length ends by itself; pausing by hand has no end; resuming everything clears it
+  const after = { q: patch.queuePaused ?? was.queue, t: patch.tasksPaused ?? was.tasks };
+  if (mins) patch.pauseUntil = Date.now() + mins * 60000;
+  else if (queue === true || tasks === true) patch.pauseUntil = 0;
+  if (!after.q && !after.t) patch.pauseUntil = 0;
   store.setSettings(patch);
-  if (patch.queuePaused !== undefined && patch.queuePaused !== was.queue) activity.add('pause', patch.queuePaused ? 'Posting paused' : 'Posting resumed');
-  if (patch.tasksPaused !== undefined && patch.tasksPaused !== was.tasks) activity.add('pause', patch.tasksPaused ? 'Scheduled tasks paused' : 'Scheduled tasks resumed');
+  if (mins) activity.add('pause', `Posting and scheduled tasks paused for ${mins >= 60 && mins % 60 === 0 ? mins / 60 + ' hour' + (mins === 60 ? '' : 's') : mins + ' minutes'}`);
+  if (!mins && patch.queuePaused !== undefined && patch.queuePaused !== was.queue) activity.add('pause', patch.queuePaused ? 'Posting paused' : 'Posting resumed');
+  if (!mins && patch.tasksPaused !== undefined && patch.tasksPaused !== was.tasks) activity.add('pause', patch.tasksPaused ? 'Scheduled tasks paused' : 'Scheduled tasks resumed');
   const p = pausedNow();
   log('INFO', `paused: posts ${p.queue ? 'held' : 'running'}, scheduled tasks ${p.tasks ? 'held' : 'running'}`);
   send('queue:changed'); send('schedules:changed');
   if (queue === false) postqueue.tick().catch(() => {});
   return p;
 });
+// a pause with a length: put everything back when it is up (also after the app was closed meanwhile)
+function pauseCheck(now = Date.now()) {
+  const until = Number(store.getSettings().pauseUntil) || 0;
+  if (!until || now < until) return false;
+  store.setSettings({ queuePaused: false, tasksPaused: false, pauseUntil: 0 });
+  activity.add('pause', 'The pause ended: posting and scheduled tasks are running again');
+  log('INFO', 'paused: the timed pause ended, everything is running');
+  send('queue:changed'); send('schedules:changed');
+  postqueue.tick().catch(() => {});
+  return true;
+}
 handle('connectors:toggle', ({ id, enabled }) => {
   const on = !!enabled;
   if (tools.BUILTIN[id]) store.setSettings({ builtin: { [id]: { enabled: on } } });
@@ -1184,11 +1204,11 @@ app.whenReady().then(() => {
   postqueue.start(app.getPath('userData'), {
     onChange: () => send('queue:changed'),
     paused: () => !!store.getSettings().queuePaused,
-    notify: (title, body) => { log(/failed|missed/.test(title + body) ? 'ERROR' : 'INFO', `post queue: ${title} — ${String(body).slice(0, 200)}`); activity.add('post', title + (body ? ' — ' + body : '')); remote.alert('posts', title, ''); if (Notification.isSupported()) { const n = new Notification({ title, body: String(body).replace(/\s+/g, ' ').slice(0, 160), icon: appIcon() }); n.on('click', () => { showWin(); send('navigate', { view: 'queue' }); }); n.show(); } },
+    notify: (title, body, postId) => { log(/failed|missed/.test(title + body) ? 'ERROR' : 'INFO', `post queue: ${title} — ${String(body).slice(0, 200)}`); activity.add('post', title + (body ? ' — ' + body : '')); remote.alert('posts', title, '', postId ? { postId: String(postId) } : {}); if (Notification.isSupported()) { const n = new Notification({ title, body: String(body).replace(/\s+/g, ' ').slice(0, 160), icon: appIcon() }); n.on('click', () => { showWin(); send('navigate', { view: 'queue' }); }); n.show(); } },
   });
   startPhoneAccess();
-  if (!process.env.LS_TEST) { setTimeout(backupCheck, 60000); setInterval(backupCheck, 3600000); setInterval(summaryCheck, 60000); setTimeout(diskCheck, 30000); setInterval(diskCheck, 10 * 60000); setTimeout(tsCheck, 45000); setInterval(tsCheck, 30 * 60000); }
-  if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs, backupNow, backupCheck, summaryCheck, diskCheck, diskState, tsCheck });
+  if (!process.env.LS_TEST) { setTimeout(backupCheck, 60000); setInterval(backupCheck, 3600000); setInterval(summaryCheck, 60000); setTimeout(diskCheck, 30000); setInterval(diskCheck, 10 * 60000); setTimeout(tsCheck, 45000); setInterval(tsCheck, 30 * 60000); setTimeout(pauseCheck, 5000); setInterval(pauseCheck, 30000); }
+  if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs, backupNow, backupCheck, summaryCheck, diskCheck, diskState, tsCheck, pauseCheck });
 });
 app.on('before-quit', () => { quitting = true; activity.flush(); scheduler.stop(); postqueue.stop(); mcp.closeAll(); for (const r of runs.values()) r.ac.abort(); });
 app.on('window-all-closed', () => { if (quitting || (scheduler.activeCount() === 0 && postqueue.pending() === 0 && !remote.on()) || !store.getSettings().trayMode) app.quit(); });

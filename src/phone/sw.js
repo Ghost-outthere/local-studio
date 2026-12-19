@@ -24,7 +24,7 @@ self.addEventListener('notificationclick', (e) => {
   e.waitUntil((async () => {
     const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     if (wins.length) { const w = wins[0]; await w.focus(); w.postMessage({ go }); return; }
-    const hash = new URLSearchParams({ kind: String(go.kind || ''), chat: String(go.chatId || '') }).toString();
+    const hash = new URLSearchParams({ kind: String(go.kind || ''), chat: String(go.chatId || ''), post: String(go.postId || '') }).toString();
     await self.clients.openWindow('/#' + hash);
   })());
 });

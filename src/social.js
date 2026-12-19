@@ -599,4 +599,19 @@ const tools = [
     run: on('instagram', (a, args, ctx) => instagramReel(a, args, ctx)) },
 ];
 
-module.exports = { verifyPost, status, saveKeys, signIn, cancelSignIn, signOut, renameAccount, tools, TIKTOK_REDIRECT, META_REDIRECT, videoFile };
+// the account's recent uploads with their views, for the best-times hint (YouTube only; read-only)
+async function recentVideos(accountId) {
+  const acc = readVault().accounts.find((a) => a.id === accountId);
+  if (!acc) throw new Error('That account is no longer connected.');
+  if (acc.platform !== 'youtube') return { unsupported: true };
+  const ch = await yt(acc, '/channels?part=contentDetails&mine=true');
+  const up = ch.items?.[0]?.contentDetails?.relatedPlaylists?.uploads;
+  if (!up) return { videos: [] };
+  const pl = await yt(acc, `/playlistItems?part=contentDetails&maxResults=50&playlistId=${encodeURIComponent(up)}`);
+  const ids = (pl.items || []).map((i) => i.contentDetails?.videoId).filter(Boolean);
+  if (!ids.length) return { videos: [] };
+  const v = await yt(acc, `/videos?part=snippet,statistics&id=${ids.map(encodeURIComponent).join(',')}`);
+  return { videos: (v.items || []).map((x) => ({ t: Date.parse(x.snippet?.publishedAt), views: Number(x.statistics?.viewCount) || 0 })).filter((x) => Number.isFinite(x.t)) };
+}
+
+module.exports = { recentVideos, verifyPost, status, saveKeys, signIn, cancelSignIn, signOut, renameAccount, tools, TIKTOK_REDIRECT, META_REDIRECT, videoFile };
