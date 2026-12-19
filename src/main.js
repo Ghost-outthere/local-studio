@@ -170,7 +170,7 @@ async function runScheduled(s) {
     if (error) log('ERROR', `schedule "${s.name}": ${error}`);
     send('schedules:changed');
     activity.add('task', error ? `Task “${s.name}” failed` : `Task “${s.name}” finished`, chat.id);
-    remote.alert('tasks', error ? `${s.name} failed` : s.name, error ? 'It did not finish. Open the task to see why.' : 'Finished.');
+    remote.alert('tasks', error ? `${s.name} failed` : s.name, error ? 'It did not finish. Open the task to see why.' : 'Finished.', { chatId: chat.id, failed: !!error });
     if (Notification.isSupported()) {
       const n = new Notification({ title: error ? `${s.name} failed` : s.name, body: error || (last?.content || 'Finished').replace(/\s+/g, ' ').slice(0, 160), icon: appIcon() });
       n.on('click', () => { showWin(); send('navigate', { chat: chat.id }); });
@@ -295,6 +295,27 @@ function backupNow() {
   log('INFO', `backup: saved ${bundle.chats.length} chats to ${file}`);
   return { file, chats: bundle.chats.length, kept: backupFiles().length };
 }
+// is the automatic backup keeping up? 'ok', 'old' (nothing new for over 3 days), 'failed', or 'off'
+function backupHealth(now = Date.now()) {
+  const s = store.getSettings(), last = Number(s.backupLast) || 0;
+  if (s.backupAuto === false) return { state: 'off', last };
+  if (s.backupError) return { state: 'failed', last };
+  if (!last || now - last > 3 * 86400000) return { state: 'old', last, days: last ? Math.floor((now - last) / 86400000) : null };
+  return { state: 'ok', last };
+}
+handle('backup:health', () => backupHealth());
+// tell the phone once a day while it is not
+function backupWatch(now = Date.now()) {
+  const h = backupHealth(now);
+  if (h.state !== 'failed' && h.state !== 'old') return false;
+  const day = new Date(now).toDateString() + h.state;
+  if (store.getSettings().backupWarned === day) return false;
+  store.setSettings({ backupWarned: day });
+  const text = h.state === 'failed' ? 'The last automatic backup failed' : 'No automatic backup for ' + (h.days == null ? 'a while' : h.days + ' days');
+  activity.add('backup', text);
+  remote.alert('backup', 'Backup problem', text + '. Open A. I. Studio on your PC and look at Settings → Backup.');
+  return true;
+}
 function backupCheck() {
   const s = store.getSettings();
   if (s.backupAuto === false) return;
@@ -398,7 +419,7 @@ function summaryCheck(now = new Date()) {
   return true;
 }
 handle('summary:get', () => buildSummary());
-handle('activity:list', ({ limit } = {}) => activity.list(limit));
+handle('activity:list', ({ limit, q } = {}) => activity.list(limit, q));
 handle('activity:add', ({ kind, text, chatId }) => activity.add(kind, text, chatId));
 handle('backup:state', () => { const s = store.getSettings(); return { auto: s.backupAuto !== false, dir: backupDir(), last: Number(s.backupLast) || 0, error: s.backupError || '', count: backupFiles().length, keep: BACKUP_KEEP }; });
 handle('backup:now', async () => { try { return backupNow(); } catch (e) { store.setSettings({ backupError: String(e.message || e).slice(0, 200) }); log('ERROR', 'backup failed: ' + (e.message || e)); throw e; } });
@@ -568,6 +589,7 @@ handle('colibri:stop', () => backends.stop());
 handle('colibri:use', ({ id }) => backends.use(id));
 // social accounts (YouTube, TikTok): secrets stay in the main process; the page only ever sees names and yes/no flags
 handle('social:status', () => require('./social').status());
+handle('social:videoStats', async ({ accountId, result }) => { try { return await require('./social').videoStats(String(accountId || ''), String(result || '')); } catch (e) { throw new Error(String(e.message || e).split('\n')[0].slice(0, 200)); } });
 handle('social:bestTimes', async ({ accountId }) => { try { return await besttime.forAccount(String(accountId || ''), require('./social')); } catch (e) { throw new Error(String(e.message || e).split('\n')[0].slice(0, 200)); } });
 handle('social:save', ({ platform, clientId, clientSecret }) => require('./social').saveKeys(platform, { clientId, clientSecret }));
 handle('social:signin', async ({ platform }) => {
@@ -1207,8 +1229,8 @@ app.whenReady().then(() => {
     notify: (title, body, postId) => { log(/failed|missed/.test(title + body) ? 'ERROR' : 'INFO', `post queue: ${title} — ${String(body).slice(0, 200)}`); activity.add('post', title + (body ? ' — ' + body : '')); remote.alert('posts', title, '', postId ? { postId: String(postId) } : {}); if (Notification.isSupported()) { const n = new Notification({ title, body: String(body).replace(/\s+/g, ' ').slice(0, 160), icon: appIcon() }); n.on('click', () => { showWin(); send('navigate', { view: 'queue' }); }); n.show(); } },
   });
   startPhoneAccess();
-  if (!process.env.LS_TEST) { setTimeout(backupCheck, 60000); setInterval(backupCheck, 3600000); setInterval(summaryCheck, 60000); setTimeout(diskCheck, 30000); setInterval(diskCheck, 10 * 60000); setTimeout(tsCheck, 45000); setInterval(tsCheck, 30 * 60000); setTimeout(pauseCheck, 5000); setInterval(pauseCheck, 30000); }
-  if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs, backupNow, backupCheck, summaryCheck, diskCheck, diskState, tsCheck, pauseCheck });
+  if (!process.env.LS_TEST) { setTimeout(backupCheck, 60000); setInterval(backupCheck, 3600000); setTimeout(backupWatch, 120000); setInterval(backupWatch, 3600000); setInterval(summaryCheck, 60000); setTimeout(diskCheck, 30000); setInterval(diskCheck, 10 * 60000); setTimeout(tsCheck, 45000); setInterval(tsCheck, 30 * 60000); setTimeout(pauseCheck, 5000); setInterval(pauseCheck, 30000); }
+  if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs, backupNow, backupCheck, summaryCheck, diskCheck, diskState, tsCheck, pauseCheck, backupWatch, backupHealth });
 });
 app.on('before-quit', () => { quitting = true; activity.flush(); scheduler.stop(); postqueue.stop(); mcp.closeAll(); for (const r of runs.values()) r.ac.abort(); });
 app.on('window-all-closed', () => { if (quitting || (scheduler.activeCount() === 0 && postqueue.pending() === 0 && !remote.on()) || !store.getSettings().trayMode) app.quit(); });

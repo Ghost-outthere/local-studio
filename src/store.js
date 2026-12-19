@@ -18,7 +18,7 @@ const DEFAULTS = {
   systemPrompt: '',
   trayMode: true,
   launchAtLogin: false,
-  diskMinGb: 5, summaryHour: 8, summaryLast: '', updateAlerted: '', pauseUntil: 0, backupAuto: true, backupDir: '', backupLast: 0, backupError: '',
+  diskMinGb: 5, summaryHour: 8, summaryLast: '', updateAlerted: '', pauseUntil: 0, quietHours: { on: false, from: '23:00', to: '07:00' }, backupWarned: '', backupAuto: true, backupDir: '', backupLast: 0, backupError: '',
   queuePaused: false, tasksPaused: false, // held by hand: nothing is removed, it just does not run
   recentModels: [],
   embedModel: '', ragTopK: 5,

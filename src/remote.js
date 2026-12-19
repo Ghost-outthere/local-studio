@@ -19,7 +19,7 @@ const live = new Map(); // chatId -> what a reply in progress has said so far
 const phoneRuns = new Map(); // chatId -> when a reply asked for from the phone began, so it can say when it is ready
 const sentAt = new Map(); // device id -> recent alert times, to keep a runaway from flooding a phone
 const activity_note = (text) => deps && deps.call('activity:add', { kind: 'stop', text }).catch(() => {});
-const KINDS = ['approvals', 'replies', 'tasks', 'posts', 'colibri', 'disk', 'tailscale', 'updates', 'summary'];
+const KINDS = ['approvals', 'replies', 'tasks', 'posts', 'colibri', 'disk', 'tailscale', 'updates', 'backup', 'summary'];
 const wantsKind = (p, k) => (k === 'summary' ? p?.[k] === true : p?.[k] !== false); // the morning summary is opt-in, the rest are on until switched off
 
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
@@ -86,6 +86,33 @@ function approvals() {
 }
 const need = (v, what) => { if (typeof v !== 'string' || !v) throw new Refused(400, what + ' is missing.'); return v; };
 const chatOf = (id) => { const c = deps.chat(need(id, 'The chat')); if (!c) throw new Refused(404, 'That chat no longer exists.'); return c; };
+// documents sent from the phone for one message: read once, then removed
+const DOCS = /\.(txt|md|csv|json|log|pdf|docx|html?|xml|ya?ml|py|js|ts|rtf)$/i, MAX_DOC = 25 * 1024 * 1024;
+const docs = () => file('phone-files');
+function sentFile(id) {
+  const f = path.join(docs(), path.basename(need(id, 'The file')));
+  if (!fs.existsSync(f)) throw new Refused(404, 'That file is no longer on the PC. Send it again.');
+  return f;
+}
+async function receiveDoc(req, url) {
+  const name = String(url.searchParams.get('name') || '');
+  const ext = (DOCS.exec(name) || [])[0];
+  if (!ext) throw new Refused(400, 'Send a text, Markdown, CSV, JSON, log, PDF, Word, HTML, XML or code file.');
+  if (Number(req.headers['content-length']) > MAX_DOC) throw new Refused(413, 'Files from the phone can be at most 25 MB.');
+  const room = await deps.call('disk:room').catch(() => Infinity);
+  if (Number(req.headers['content-length']) + 256 * 1024 * 1024 > room) throw new Refused(507, 'The PC is too low on disk space for this file. Free some space first.');
+  const base = name.slice(0, -ext.length).replace(/[^\w \-()]+/g, '_').trim().slice(0, 60) || 'file';
+  const id = `${base} ${crypto.randomBytes(3).toString('hex')}${ext.toLowerCase()}`;
+  fs.mkdirSync(docs(), { recursive: true });
+  const dest = path.join(docs(), id), part = dest + '.part';
+  try {
+    let n = 0;
+    await require('stream/promises').pipeline(req, async function* (src) { for await (const d of src) { n += d.length; if (n > MAX_DOC) throw new Refused(413, 'Files from the phone can be at most 25 MB.'); yield d; } }, fs.createWriteStream(part));
+    if (!n) throw new Refused(400, 'The file arrived empty.');
+    fs.renameSync(part, dest);
+  } finally { fs.rmSync(part, { force: true }); }
+  return { fileId: id, name: id.replace(/ [0-9a-f]{6}(\.\w+)$/, '$1') };
+}
 function uploaded(id) {
   const f = path.join(uploads(), path.basename(need(id, 'The video')));
   if (!VIDEO.test(f) || !fs.existsSync(f)) throw new Refused(400, 'That video is not on the PC any more. Choose it again.');
@@ -130,7 +157,7 @@ const routes = {
     const waiting = queue.filter((it) => it.targets.some((t) => t.status === 'waiting')), next = Math.min(...waiting.map((it) => Number(it.when) || Infinity));
     const soon = Math.min(...sched.filter((s) => s.enabled && s.nextRun).map((s) => s.nextRun));
     return {
-      version: deps.version, colibri, disk: await deps.call('disk:state').catch(() => null), tailscale: await deps.call('ts:state').catch(() => null), paused: await deps.call('pause:get'), backup: await deps.call('backup:state').then((b) => ({ auto: b.auto, last: b.last, error: !!b.error })).catch(() => null),
+      version: deps.version, colibri, disk: await deps.call('disk:state').catch(() => null), tailscale: await deps.call('ts:state').catch(() => null), paused: await deps.call('pause:get'), backupHealth: await deps.call('backup:health').catch(() => null), backup: await deps.call('backup:state').then((b) => ({ auto: b.auto, last: b.last, error: !!b.error })).catch(() => null),
       gpu: g ? { name: clip(g.name, 40), util: g.util == null ? null : Math.round(g.util), used: round1(g.used), total: round1(g.total), temp: g.temp == null ? null : Math.round(g.temp), power: g.power == null ? null : Math.round(g.power) } : null,
       loaded: ps.map((m) => clip(m.name, 60)).slice(0, 6),
       work: { replies: deps.runningIds().length, approvals: deps.approvals().length, tasks: sched.filter((s) => s.enabled).length, nextTask: Number.isFinite(soon) ? soon : 0, posts: waiting.length, nextPost: Number.isFinite(next) ? next : 0 },
@@ -145,7 +172,7 @@ const routes = {
       if (i >= 0) start = Math.max(0, Math.min(i - 3, n - 60));
     }
     const end = Math.min(n, start + 60);
-    return { id: c.id, title: c.title, model: c.model, pinned: !!c.pinned, messages: c.messages.slice(start, end).map(message), earlier: start, later: n - end };
+    return { id: c.id, title: c.title, model: c.model, pinned: !!c.pinned, taskId: c.scheduleId || '', messages: c.messages.slice(start, end).map(message), earlier: start, later: n - end };
   },
   // rename, pin and the model, from the phone; deleting stays on the PC
   chatRename: async ({ id, title }) => {
@@ -171,11 +198,14 @@ const routes = {
   },
   // the PC's own choice of model first, as a new chat there would have
   newChat: async ({ model }) => { const s = deps.settings(); return { id: (await deps.call('chats:create', { model: s.defaultModel || s.recentModels?.[0] || String(model || '') })).id }; },
-  send: async ({ chatId, text, images, model }) => {
+  send: async ({ chatId, text, images, model, fileIds }) => {
     chatOf(chatId);
     const t = String(text || ''), pics = pictures(images);
-    if (!t.trim() && !pics.length) throw new Refused(400, 'Write something first.');
-    await deps.call('chat:send', { chatId, text: t, images: pics, model: model ? String(model) : undefined, without: without() });
+    const ids = (Array.isArray(fileIds) ? fileIds : []).slice(0, 4).map((x) => sentFile(x));
+    if (!t.trim() && !pics.length && !ids.length) throw new Refused(400, 'Write something first.');
+    const read = ids.length ? await deps.call('files:read', { paths: ids }) : { files: [] };
+    await deps.call('chat:send', { chatId, text: t, images: pics, files: read.files, model: model ? String(model) : undefined, without: without() });
+    for (const f of ids) fs.rmSync(f, { force: true });
     phoneRuns.set(chatId, Date.now());
     deps.external(chatId);
     return true;
@@ -199,11 +229,24 @@ const routes = {
   colibri: async () => { const s = await deps.call('colibri:status'); return { enabled: s.enabled, installed: s.installed, running: s.running, loading: s.loading || '', models: s.models || [] }; },
   colibriStart: async () => { deps.call('colibri:start').catch((e) => deps.log('ERROR', 'phone access: Colibri did not start: ' + e.message)); return true; },
   tasks: async () => ({ paused: (await deps.call('pause:get')).tasks, schedules: (await deps.call('schedules:list')).map((s) => ({ id: s.id, name: s.name, describe: s.describe, enabled: s.enabled, nextRun: s.nextRun })), digest: (deps.settings().digest || []).slice(0, 15).map((d) => ({ name: d.name, chatId: d.chatId, ts: d.ts, error: d.error, snippet: d.snippet })) }),
+  postStats: async ({ id, index }) => {
+    const it = (await deps.call('queue:list')).find((x) => x.id === need(id, 'The post')), t = it?.targets[Number(index) | 0];
+    if (!t) throw new Refused(404, 'That post is no longer in the queue.');
+    if (t.status !== 'posted') throw new Refused(409, 'It has not been posted yet.');
+    return deps.call('social:videoStats', { accountId: t.accountId, result: t.result });
+  },
+  quietGet: async () => { const q = deps.settings().quietHours || {}; return { on: !!q.on, from: q.from || '23:00', to: q.to || '07:00', now: isQuiet() }; },
+  quietSet: async ({ on, from, to }) => {
+    if (hm(from) < 0 || hm(to) < 0) throw new Refused(400, 'Times look like 23:00 and 07:00.');
+    if (hm(from) === hm(to)) throw new Refused(400, 'The two times must be different.');
+    await deps.call('settings:set', { patch: { quietHours: { on: !!on, from: String(from), to: String(to) } } });
+    return { on: !!on, from: String(from), to: String(to), now: isQuiet() };
+  },
   runTask: async ({ id }) => { await deps.call('schedules:run', { id: need(id, 'The task') }); return true; },
   toggleTask: async ({ id, enabled }) => { await deps.call('schedules:toggle', { id: need(id, 'The task'), enabled: !!enabled }); return true; },
   queue: async () => ({
     paused: (await deps.call('pause:get')).queue, until: (await deps.call('pause:get')).until,
-    items: (await deps.call('queue:list')).map((it) => ({ id: it.id, name: path.basename(it.path), when: it.when, targets: it.targets.map((t) => ({ label: t.label, platform: t.platform, status: t.status, result: t.result, title: t.fields?.title || t.fields?.caption || '', check: t.check ? { state: t.check.state, note: t.check.note || '' } : null })) })),
+    items: (await deps.call('queue:list')).map((it) => ({ id: it.id, name: path.basename(it.path), when: it.when, targets: it.targets.map((t) => ({ label: t.label, platform: t.platform, status: t.status, result: t.result, title: t.fields?.title || t.fields?.caption || '', check: t.check ? { state: t.check.state, note: t.check.note || '' } : null, stats: t.platform === 'youtube' && t.status === 'posted' && /Video id/i.test(t.result || '') })) })),
     accounts: (await deps.call('social:status')).accounts.map((a) => ({ id: a.id, platform: a.platform, label: a.label })),
   }),
   queueAdd: async ({ uploadId, when, targets }) => {
@@ -339,7 +382,7 @@ const routes = {
     return { replies: ids.length, asked, uploading, ...p };
   },
   resumeAll: async () => { activity_note('Resumed everything from a phone'); return deps.call('pause:set', { queue: false, tasks: false }); },
-  activity: async () => ({ items: await deps.call('activity:list', { limit: 80 }) }),
+  activity: async ({ q }) => ({ items: await deps.call('activity:list', { limit: 80, q: String(q || '').slice(0, 80) }) }),
   queueDraft: async ({ model, about, targets }) => deps.call('queue:draft', { model: need(model, 'The model'), about: String(about || ''), targets: (Array.isArray(targets) ? targets : []).slice(0, 12).map((t) => ({ platform: String(t.platform), label: String(t.label) })) }),
 };
 
@@ -354,9 +397,18 @@ async function deliver(d, msg, urgency = 'normal', pressed = false) { // pressed
   return r;
 }
 // Only short titles travel, never what you or the model wrote.
+// quiet hours: no buzzing between two times of day on this PC (the diary still records everything)
+const hm = (v) => { const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(v || '')); return m ? +m[1] * 60 + +m[2] : -1; };
+function isQuiet(now = new Date()) {
+  const q = deps?.settings().quietHours;
+  if (!q || !q.on) return false;
+  const a = hm(q.from), b = hm(q.to), t = now.getHours() * 60 + now.getMinutes();
+  if (a < 0 || b < 0 || a === b) return false;
+  return a < b ? t >= a && t < b : t >= a || t < b;
+}
 const wants = (kind) => devices().filter((d) => d.push && wantsKind(d.push.prefs, kind)).length;
 function alert(kind, title, body, data = {}, urgency = 'normal') {
-  if (!server || !deps) return 0;
+  if (!server || !deps || isQuiet()) return 0;
   let sent = 0;
   for (const d of devices()) if (d.push && wantsKind(d.push.prefs, kind)) { sent++; deliver(d, { title: clip(title, 80), body: clip(body, 120), tag: kind + (data.chatId || ''), data: { kind, ...data } }, urgency).catch(() => {}); }
   return sent;
@@ -442,6 +494,8 @@ async function receiveVideo(req, url) {
 }
 // videos sent from the phone that no queued post uses any more
 function tidy(queued) {
+  let old = []; try { old = fs.readdirSync(docs()); } catch {}
+  for (const n of old) { const f = path.join(docs(), n); try { if (Date.now() - fs.statSync(f).mtimeMs > 86400000) fs.unlinkSync(f); } catch {} }
   const used = new Set(queued.map((it) => path.resolve(it.path)));
   let names = []; try { names = fs.readdirSync(uploads()); } catch {}
   for (const n of names) { const f = path.join(uploads(), n); try { if (!used.has(path.resolve(f)) && Date.now() - fs.statSync(f).mtimeMs > 86400000) fs.unlinkSync(f); } catch {} }
@@ -469,6 +523,7 @@ async function handle(req, res) {
       if (url.pathname === '/api/pair') return json(res, 200, pair(await readJson(req)));
       const dev = who(req);
       if (url.pathname === '/api/upload') return json(res, 200, await receiveVideo(req, url));
+      if (url.pathname === '/api/sendFile') return json(res, 200, await receiveDoc(req, url));
       const name = url.pathname.replace('/api/', '');
       if (url.pathname.startsWith('/api/') && Object.hasOwn(routes, name)) return json(res, 200, await routes[name](await readJson(req), dev));
     }
@@ -534,5 +589,5 @@ async function unserve(port) { if ((await tailscale(port)).url) await run(['serv
 
 module.exports = {
   init, start, stop, on, event, newCode, revoke, tailscale, serve, unserve,
-  alert, wants, devices: () => devices().map(({ hash, push: p, ...d }) => ({ ...d, alerts: !!p })), error: () => lastError,
+  alert, wants, isQuiet, devices: () => devices().map(({ hash, push: p, ...d }) => ({ ...d, alerts: !!p })), error: () => lastError,
 };

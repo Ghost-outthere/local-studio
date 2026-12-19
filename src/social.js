@@ -614,4 +614,23 @@ async function recentVideos(accountId) {
   return { videos: (v.items || []).map((x) => ({ t: Date.parse(x.snippet?.publishedAt), views: Number(x.statistics?.viewCount) || 0 })).filter((x) => Number.isFinite(x.t)) };
 }
 
-module.exports = { recentVideos, verifyPost, status, saveKeys, signIn, cancelSignIn, signOut, renameAccount, tools, TIKTOK_REDIRECT, META_REDIRECT, videoFile };
+// how one posted video is doing (YouTube only), next to your usual: views, likes and comments from the account's own stats
+async function videoStats(accountId, result) {
+  const acc = readVault().accounts.find((a) => a.id === accountId);
+  if (!acc) throw new Error('That account is no longer connected.');
+  if (acc.platform !== 'youtube') return { ok: false, reason: 'Numbers for this video are only available for YouTube. Look at the account on its own app.' };
+  const id = idFrom(result, 'Video id');
+  if (!id) return { ok: false, reason: 'No video id was kept for this post.' };
+  const j = await yt(acc, `/videos?part=snippet,statistics&id=${encodeURIComponent(id)}`);
+  const v = j.items?.[0];
+  if (!v) return { ok: false, reason: 'YouTube has no video with this id. It may have been removed.' };
+  const t = Date.parse(v.snippet?.publishedAt), st = v.statistics || {};
+  const out = { ok: true, title: String(v.snippet?.title || '').slice(0, 120), t: Number.isFinite(t) ? t : 0, views: Number(st.viewCount) || 0, likes: st.likeCount == null ? null : Number(st.likeCount), comments: st.commentCount == null ? null : Number(st.commentCount) };
+  try { // the middle view count of your other recent videos, for comparison
+    const r = await recentVideos(accountId), others = (r.videos || []).filter((x) => x.t !== out.t && Date.now() - x.t > 3 * 86400000).map((x) => x.views).sort((a, b) => a - b);
+    if (others.length >= 5) out.usual = others[others.length >> 1];
+  } catch {}
+  return out;
+}
+
+module.exports = { videoStats, recentVideos, verifyPost, status, saveKeys, signIn, cancelSignIn, signOut, renameAccount, tools, TIKTOK_REDIRECT, META_REDIRECT, videoFile };

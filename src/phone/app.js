@@ -3,7 +3,7 @@
 
 const KEY = 'ls-token';
 const P_SYNC_MS = 12000;
-const P = { token: localStorage.getItem(KEY) || '', tab: 'chats', sub: 'connectors', chatId: null, chat: null, state: { running: [], approvals: [], live: {} }, models: [], attach: [], draft: {}, stream: null, post: { targets: {}, about: '', uploadId: '', name: '', when: '' } };
+const P = { token: localStorage.getItem(KEY) || '', tab: 'chats', sub: 'connectors', chatId: null, chat: null, state: { running: [], approvals: [], live: {} }, models: [], attach: [], docs: [], draft: {}, stream: null, post: { targets: {}, about: '', uploadId: '', name: '', when: '' } };
 
 async function call(name, body) {
   let r;
@@ -124,7 +124,7 @@ let installEvent = null;
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvent = e; });
 window.addEventListener('appinstalled', () => { installEvent = null; });
 const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
-const KIND_LABELS = [['updates', 'Updates', 'When a new version has been downloaded and is ready to install'], ['tailscale', 'Tailscale sign-in', 'When Tailscale is about to sign this PC out, which would cut your phone off'], ['disk', 'Low disk space', 'When the PC is running low on disk space, which can make uploads and backups fail'], ['summary', 'Daily summary', 'Each morning: what was posted, what failed, tasks, backup, and anything left paused'], ['approvals', 'Needs your OK', 'When the model wants to use a tool and is waiting for you'], ['replies', 'Reply ready', 'When a long reply you asked for here is finished'], ['tasks', 'Tasks', 'When a scheduled task finishes or fails'], ['posts', 'Posts', 'When a queued video is posted or fails'], ['colibri', 'Colibri ready', 'When a model you asked Colibri to load has finished loading, or could not start']];
+const KIND_LABELS = [['backup', 'Backup problems', 'When the automatic backup failed or has not run for 3 days'], ['updates', 'Updates', 'When a new version has been downloaded and is ready to install'], ['tailscale', 'Tailscale sign-in', 'When Tailscale is about to sign this PC out, which would cut your phone off'], ['disk', 'Low disk space', 'When the PC is running low on disk space, which can make uploads and backups fail'], ['summary', 'Daily summary', 'Each morning: what was posted, what failed, tasks, backup, and anything left paused'], ['approvals', 'Needs your OK', 'When the model wants to use a tool and is waiting for you'], ['replies', 'Reply ready', 'When a long reply you asked for here is finished'], ['tasks', 'Tasks', 'When a scheduled task finishes or fails'], ['posts', 'Posts', 'When a queued video is posted or fails'], ['colibri', 'Colibri ready', 'When a model you asked Colibri to load has finished loading, or could not start']];
 const keyBytes = (k) => { const b = atob(k.replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(b, (c) => c.charCodeAt(0)); };
 async function alertState() {
   if (!canPush) return { ok: false };
@@ -151,6 +151,16 @@ async function drawAlerts(box) {
     h('div', { class: 'muted' }, 'Your phone buzzes when something needs you, even with this page closed. Only short titles are sent, never your messages or the replies.'),
     h('div', { class: 'row' }, h('button', { class: 'btn sm ' + (st.on ? '' : 'primary'), onclick: () => attempt(async () => { st.on ? await turnAlertsOff(st) : await turnAlertsOn(st.reg); await redraw(); }) }, st.on ? 'Switch off' : 'Switch on'),
       st.on ? h('button', { class: 'btn sm', onclick: () => attempt(async () => { await call('pushTest'); toast('A test alert is on its way.'); }) }, 'Send a test') : null));
+  if (st.on) {
+    const q = await attempt(() => call('quietGet'));
+    if (q) {
+      const t1 = h('input', { type: 'time', value: q.from, dataset: { quietFrom: '1' } }), t2 = h('input', { type: 'time', value: q.to, dataset: { quietTo: '1' } });
+      const save = (on) => attempt(async () => { await call('quietSet', { on, from: t1.value, to: t2.value }); toast(on ? `Quiet from ${t1.value} to ${t2.value} (PC time).` : 'Quiet hours are off.'); await redraw(); });
+      put(box, h('div', { class: 'row', dataset: { quiet: '1' } }, h('div', { class: 'grow' }, h('div', {}, 'Quiet hours'), h('div', { class: 'muted' }, 'No buzzing between these times (PC clock). Everything still shows in Recent activity.' + (q.now ? ' Quiet right now.' : ''))),
+        h('button', { class: 'btn sm' + (q.on ? ' primary' : ''), dataset: { quietToggle: '1' }, onclick: () => save(!q.on) }, q.on ? 'On' : 'Off')),
+        h('div', { class: 'row' }, t1, h('span', { class: 'muted' }, 'to'), t2, h('button', { class: 'btn sm', dataset: { quietSave: '1' }, onclick: () => save(q.on) }, 'Save times')));
+    }
+  }
   if (st.on) for (const [id, label, about] of KIND_LABELS) {
     const on = st.prefs[id] !== false;
     put(box, h('div', { class: 'row' }, h('div', { class: 'grow' }, h('div', {}, label), h('div', { class: 'muted' }, about)),
@@ -167,16 +177,27 @@ function drawInstall(box) {
 }
 // what A. I. Studio has done lately, newest first
 const ACT_ICON = { updates: '⬆️', tailscale: '🔑', disk: '💽', summary: '🗞', reply: '💬', task: '⏰', post: '📤', pause: '⏸', stop: '🛑', colibri: '🧠', backup: '💾', phone: '📱' };
-async function showActivity() {
-  const r = await call('activity');
+function activityRows(items) {
   const rows = []; let day = '';
-  for (const it of r.items) {
+  for (const it of items) {
     const d = new Date(it.t).toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' });
     if (d !== day) { day = d; rows.push(h('div', { class: 'muted', style: { marginTop: '10px' } }, d)); }
     rows.push(h('div', { class: 'row', dataset: { act: it.kind } }, h('span', {}, ACT_ICON[it.kind] || '•'), h('div', { class: 'grow' }, it.text), h('span', { class: 'muted' }, new Date(it.t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))));
   }
-  const m = modal({ title: 'Recent activity', body: h('div', { class: 'stack', style: { maxHeight: '60vh', overflowY: 'auto' } }, rows.length ? rows : h('div', { class: 'muted' }, 'Nothing yet.')), buttons: [{ label: 'Close', onclick: () => {} }] });
-  return m;
+  return rows;
+}
+async function showActivity() {
+  const r = await call('activity');
+  const list = h('div', { class: 'stack', dataset: { actList: '1' } }, ...(activityRows(r.items).length ? activityRows(r.items) : [h('div', { class: 'muted' }, 'Nothing yet.')]));
+  const q = h('input', { type: 'text', placeholder: 'Search the activity', dataset: { actSearch: '1' }, autocomplete: 'off', style: { width: '100%' } });
+  let timer = 0, seq = 0;
+  q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => attempt(async () => {
+    const mine = ++seq, got = await call('activity', { q: q.value.trim() });
+    if (mine !== seq) return;
+    const rows = activityRows(got.items);
+    clear(list).append(...(rows.length ? rows : [h('div', { class: 'muted' }, q.value.trim() ? `Nothing matches “${q.value.trim()}”.` : 'Nothing yet.')]));
+  }), 250); });
+  return modal({ title: 'Recent activity', body: h('div', { class: 'stack' }, q, h('div', { style: { maxHeight: '55vh', overflowY: 'auto' } }, list)), buttons: [{ label: 'Close', onclick: () => {} }] });
 }
 // the last day in a few lines, the same text the morning alert carries
 const TONE = { ok: '✓', warn: '⚠', bad: '✗' };
@@ -240,6 +261,7 @@ function goTo(g) {
   else if (g.kind === 'summary') { go('chats'); setTimeout(() => attempt(showSummary), 900); }
   else if (g.kind === 'updates') { go('chats'); setTimeout(() => attempt(showUpdate), 900); }
   else if (g.kind === 'posts') { P.focusPost = g.postId || ''; go('queue'); }
+  else if (g.kind === 'tasks' && g.chatId) openChat(g.chatId);
   else go({ approvals: 'chats', tasks: 'tasks' }[g.kind] || 'chats');
 }
 
@@ -285,6 +307,7 @@ function drawStatus(card, s) {
     line('Posts waiting', w.posts ? `${w.posts}${w.nextPost ? ' · next ' + whenIn(w.nextPost) : ''}` : 'None'),
     line('Disk space', s.disk?.drives?.length ? s.disk.drives.map((d) => `${d.drive} ${d.freeGb} GB free${d.low ? ' · low' : ''}`).join(', ') : null),
     line('Tailscale sign-in', s.tailscale ? (s.tailscale.expires ? (s.tailscale.days <= 0 ? 'Ended' : 'Ends in ' + s.tailscale.days + ' day' + (s.tailscale.days === 1 ? '' : 's')) + (s.tailscale.days <= 7 ? ' · sign in again soon' : '') : 'Does not end') : null),
+    s.backupHealth && ['failed', 'old'].includes(s.backupHealth.state) ? h('div', { class: 'row', dataset: { backupWarn: '1' } }, h('span', { class: 'pill warn' }, 'Backup problem'), h('span', { class: 'muted grow' }, s.backupHealth.state === 'failed' ? 'The last automatic backup failed.' : `No automatic backup for ${s.backupHealth.days == null ? 'a while' : s.backupHealth.days + ' days'}.`)) : null,
     line('Last backup', s.backup ? (s.backup.last ? when(s.backup.last) + (s.backup.error ? ' · last try failed' : '') : s.backup.auto ? 'Not yet' : 'Off') : null),
     line('A. I. Studio', 'Version ' + s.version),
     hold ? null : h('button', { class: 'btn', dataset: { pausehour: '1' }, style: { marginTop: '10px', marginRight: '8px' }, onclick: (e) => { e.stopPropagation(); attempt(async () => {
@@ -399,7 +422,7 @@ async function openChat(id, keep, find) {
   const fresh = P.chatId !== id || !P.chat;
   if (find !== undefined || fresh) P.find = find || '';
   P.chatId = id; P.tab = 'chats';
-  if (fresh) { P.attach = []; frame('Loading…', { back: () => go('chats') }); }
+  if (fresh) { P.attach = []; P.docs = []; frame('Loading…', { back: () => go('chats') }); }
   if (!P.models.length) await loadModels();
   let chat;
   try { chat = await call('chat', { id, find: P.find || undefined }); } catch (e) { toast(e.message, 'err'); return go('chats'); }
@@ -417,6 +440,7 @@ async function openChat(id, keep, find) {
   const main = frame(chat.title, { back: () => go('chats'), action: sel });
   main.append(h('div', { class: 'row', dataset: { chatbar: '1' } },
     h('button', { class: 'btn sm', dataset: { rename: '1' }, onclick: () => renameChat(chat) }, '✎ Rename'),
+    chat.taskId ? h('button', { class: 'btn sm', dataset: { rerun: '1' }, disabled: running, onclick: () => attempt(async () => { if (!(await confirmBox('Run this task again?', 'It starts now on your PC, as if its time had come.', 'Run again', false))) return; await call('runTask', { id: chat.taskId }); toast('The task has started. Its result will show in Tasks.'); }) }, '▶ Run again') : null,
     h('button', { class: 'btn sm', dataset: { pin: '1' }, onclick: () => attempt(async () => { await call('chatPin', { id, pinned: !chat.pinned }); toast(chat.pinned ? 'Unpinned.' : 'Pinned to the top of your chats.'); await openChat(id, true); }) }, chat.pinned ? '📌 Unpin' : '📌 Pin')));
   if (chat.earlier) main.append(h('div', { class: 'muted' }, `${chat.earlier} earlier messages are on your PC.`));
   main.append(...chat.messages.map(bubble));
@@ -476,13 +500,23 @@ function composer(running) {
   });
   const camera = h('input', { type: 'file', accept: 'image/*', capture: 'environment', hidden: true, onchange: () => take(camera) });
   const pick = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true, onchange: () => take(pick) });
+  const docsRow = h('div', { class: 'row', style: { flexWrap: 'wrap' } });
+  const showDocs = () => clear(docsRow).append(...P.docs.map((d, i) => h('button', { class: 'btn sm', dataset: { doc: d.fileId }, title: 'Tap to remove', onclick: () => { P.docs.splice(i, 1); showDocs(); } }, '📄 ' + d.name + ' ✕')));
+  const docPick = h('input', { type: 'file', accept: '.txt,.md,.csv,.json,.log,.pdf,.docx,.html,.htm,.xml,.yml,.yaml,.py,.js,.ts,.rtf', hidden: true, onchange: () => attempt(async () => {
+    const f = docPick.files[0]; docPick.value = '';
+    if (!f) return;
+    if (P.docs.length >= 4) throw new Error('Up to 4 files in one message.');
+    toast('Sending ' + f.name + '…');
+    const r = await upload(f, () => {}, 'sendFile', 'file');
+    P.docs.push({ fileId: r.fileId, name: r.name }); showDocs(); toast(f.name + ' is on your PC and will go with your message.');
+  }) });
   const photoMenu = h('div', { class: 'row' });
   const main = running
     ? h('button', { class: 'btn danger', onclick: () => attempt(() => call('stop', { chatId: id })) }, 'Stop')
     : h('button', { class: 'btn primary', onclick: () => attempt(async () => {
-      if (!say.value.trim() && !P.attach.length) return;
+      if (!say.value.trim() && !P.attach.length && !P.docs.length) return;
       main.disabled = true;
-      try { await call('send', { chatId: id, text: say.value, images: P.attach.map((u) => u.split(',')[1]), model: P.chat.model }); P.draft[id] = ''; say.value = ''; P.attach = []; P.state = await call('state'); await openChat(id, false, ''); }
+      try { await call('send', { chatId: id, text: say.value, images: P.attach.map((u) => u.split(',')[1]), fileIds: P.docs.map((d) => d.fileId), model: P.chat.model }); P.draft[id] = ''; say.value = ''; P.attach = []; P.docs = []; P.state = await call('state'); await openChat(id, false, ''); }
       finally { main.disabled = false; }
     }) }, 'Send');
   const panel = h('div', { class: 'stack' });
@@ -509,14 +543,26 @@ function composer(running) {
     mic.classList.add('listening'); mic.textContent = '⏹';
     try { rec.start(); } catch { rec = null; mic.classList.remove('listening'); mic.textContent = '🎤'; }
   } }, '🎤');
-  clear($('#foot')).append(panel, photoMenu, thumbs, note, h('div', { class: 'row' }, h('button', { class: 'btn', title: 'Add a photo', onclick: () => { if (photoMenu.children.length) return clear(photoMenu); put(photoMenu, h('button', { class: 'btn sm', onclick: () => { clear(photoMenu); camera.click(); } }, '📷 Take a photo'), h('button', { class: 'btn sm', onclick: () => { clear(photoMenu); pick.click(); } }, '🖼 Choose photos')); } }, '+'), tools, mic, h('div', { class: 'grow' }, say), main), pick, camera);
-  showThumbs();
+  clear($('#foot')).append(panel, photoMenu, docsRow, thumbs, note, h('div', { class: 'row' }, h('button', { class: 'btn', title: 'Add a photo', onclick: () => { if (photoMenu.children.length) return clear(photoMenu); put(photoMenu, h('button', { class: 'btn sm', onclick: () => { clear(photoMenu); camera.click(); } }, '📷 Take a photo'), h('button', { class: 'btn sm', onclick: () => { clear(photoMenu); pick.click(); } }, '🖼 Choose photos'), h('button', { class: 'btn sm', dataset: { sendfile: '1' }, onclick: () => { clear(photoMenu); docPick.click(); } }, '📄 Send a file')); } }, '+'), tools, mic, h('div', { class: 'grow' }, say), main), pick, camera, docPick);
+  showThumbs(); showDocs();
 }
 
 // ---------------- post queue ----------------
 const NAMES = { youtube: 'YouTube', tiktok: 'TikTok', facebook: 'Facebook', instagram: 'Instagram' };
 const CHECKS = { pending: ['Will be checked shortly', ''], recheck: ['Will be checked again shortly', ''], processing: ['Still processing there', ''], ok: ['Confirmed on the account', 'ok'], missing: ['Not found on the account', 'err'], problem: ['Rejected', 'err'], slow: ['Still processing after a long time', 'warn'], unknown: ['Could not confirm', 'warn'] };
 const STATUS = { waiting: ['Waiting', ''], posting: ['Uploading', 'warn'], posted: ['Posted', 'ok'], failed: ['Failed', 'err'], missed: ['Missed', 'warn'], unknown: ['Check account', 'warn'] };
+async function showStats(it, i, t) {
+  const body = h('div', { class: 'stack', dataset: { statsBody: '1' } }, h('div', { class: 'muted' }, 'Asking YouTube…'));
+  modal({ title: `${NAMES[t.platform]} · ${t.label}`, body, buttons: [{ label: 'Close', onclick: () => {} }] });
+  let r; try { r = await call('postStats', { id: it.id, index: i }); } catch (e) { r = { ok: false, reason: e.message }; }
+  clear(body);
+  if (!r.ok) return body.append(h('div', { class: 'muted' }, r.reason));
+  const days = r.t ? Math.max(0, Math.floor((Date.now() - r.t) / 86400000)) : null;
+  const line = (k, v) => v == null ? null : h('div', { class: 'row' }, h('span', { class: 'muted grow' }, k), h('b', {}, Number(v).toLocaleString()));
+  put(body, h('div', {}, r.title || it.name), h('div', { class: 'muted' }, days == null ? '' : days === 0 ? 'Posted today' : `Posted ${days} day${days === 1 ? '' : 's'} ago`),
+    line('Views', r.views), line('Likes', r.likes), line('Comments', r.comments),
+    r.usual != null ? h('div', { class: 'muted' }, r.views >= r.usual * 1.2 ? `Above your usual (about ${r.usual.toLocaleString()} views).` : r.views <= r.usual * 0.8 ? `Below your usual (about ${r.usual.toLocaleString()} views). It may still be picking up.` : `About your usual (${r.usual.toLocaleString()} views).`) : h('div', { class: 'muted' }, 'Not enough older videos to compare with.'));
+}
 async function viewQueue() {
   const q = await attempt(() => call('queue'));
   if (!q || P.tab !== 'queue') return;
@@ -537,6 +583,7 @@ async function viewQueue() {
       ...it.targets.map((t) => h('div', {}, h('div', { class: 'row' }, h('span', { class: 'grow one' }, `${NAMES[t.platform]} · ${t.label}`), h('span', { class: 'pill ' + STATUS[t.status][1] }, STATUS[t.status][0])), t.result && t.status !== 'posted' ? h('div', { class: 'muted' }, t.result) : null, t.status === 'posted' && t.check && CHECKS[t.check.state] ? h('div', { class: 'row', dataset: { check: t.check.state } }, h('span', { class: 'pill ' + CHECKS[t.check.state][1] }, CHECKS[t.check.state][0]), t.check.note ? h('span', { class: 'muted' }, t.check.note) : null) : null)),
       busy ? null : h('div', { class: 'row', style: { marginTop: '8px' } },
         again ? h('button', { class: 'btn sm', onclick: () => act('queueRun', ['Post now?', `Upload “${it.name}” to every account on it that has not had it yet.`, 'Post now']) }, 'Post now') : null,
+        ...it.targets.map((t, i) => t.stats ? h('button', { class: 'btn sm', dataset: { stats: String(i) }, onclick: () => showStats(it, i, t) }, `How did ${NAMES[t.platform]} · ${t.label} do?`) : null),
         it.targets.some((t) => t.status === 'posted' && t.check) ? h('button', { class: 'btn sm', onclick: () => act('queueCheck') }, 'Check again') : null,
         h('button', { class: 'btn sm danger', onclick: () => act('queueRemove', ['Remove from the queue?', 'Anything already posted stays posted.', 'Remove']) }, 'Remove'))));
   }
@@ -546,15 +593,15 @@ async function viewQueue() {
   }
 }
 
-function upload(f, onProgress) {
+function upload(f, onProgress, route = 'upload', what = 'video') {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest(); // fetch cannot report how much has been sent
-    x.open('POST', '/api/upload?name=' + encodeURIComponent(f.name));
+    x.open('POST', '/api/' + route + '?name=' + encodeURIComponent(f.name));
     x.setRequestHeader('authorization', 'Bearer ' + P.token);
     x.setRequestHeader('content-type', 'application/octet-stream');
     x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100)); };
-    x.onload = () => { let j = {}; try { j = JSON.parse(x.responseText); } catch {} x.status === 200 ? resolve(j) : reject(new Error(j.error || 'The video did not arrive.')); };
-    x.onerror = () => reject(new Error('The connection dropped while sending the video.'));
+    x.onload = () => { let j = {}; try { j = JSON.parse(x.responseText); } catch {} x.status === 200 ? resolve(j) : reject(new Error(j.error || `The ${what} did not arrive.`)); };
+    x.onerror = () => reject(new Error(`The connection dropped while sending the ${what}.`));
     x.send(f);
   });
 }

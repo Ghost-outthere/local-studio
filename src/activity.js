@@ -21,8 +21,10 @@ function add(kind, text, chatId) {
   return e;
 }
 // a finished scheduled task already says so, so its "Reply finished" line (older entries too) is left out
-function list(n = 100) {
+function list(n = 100, q = '') {
   const tasks = new Set(items.filter((e) => e.kind === 'task' && e.chatId).map((e) => e.chatId));
-  return items.filter((e) => !(e.kind === 'reply' && e.chatId && tasks.has(e.chatId))).slice(-Math.max(1, Math.min(MAX, n | 0 || 100))).reverse();
+  const words = String(q || '').toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5);
+  const all = items.filter((e) => !(e.kind === 'reply' && e.chatId && tasks.has(e.chatId)) && words.every((w) => (e.text + ' ' + e.kind).toLowerCase().includes(w)));
+  return all.slice(-Math.max(1, Math.min(MAX, n | 0 || 100))).reverse();
 }
 module.exports = { init, add, list, flush };
