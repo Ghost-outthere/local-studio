@@ -302,6 +302,7 @@ async function toolsPopover(anchor) {
     })));
   }
   if (on.some((c) => c.id === 'shell') && !off.has('shell')) body.append(shellLimitsSection(S.chat));
+  if (S.chat.project) body.append(presetSection(S.chat));
   body.append(h('div', { class: 'row', style: { marginTop: '10px' } },
     h('button', { class: 'btn sm', onclick: () => { closePopover(); go('connectors'); } }, 'Manage connectors'),
     h('button', { class: 'btn sm', onclick: () => { closePopover(); go('skills'); } }, 'Skills')));
@@ -495,7 +496,7 @@ async function dropFiles(files) {
   if (!paths.length) return;
   try {
     const r = await api('files:read', { paths });
-    if (r.dirs?.length && S.chat) { const c = await api('chats:setProject', { id: S.chat.id, dir: r.dirs[0] }); S.chat.project = c.project; syncControls(); toast('Working in ' + c.project + '. The model can now read, search and (with your OK) edit files there.'); }
+    if (r.dirs?.length && S.chat) { const c = await api('chats:setProject', { id: S.chat.id, dir: r.dirs[0] }); S.chat.project = c.project; adoptPreset(c); syncControls(); toast('Working in ' + c.project + '. The model can now read, search and (with your OK) edit files there.'); }
     if (r.files.length) takeFiles(r, false);
   }
   catch (err) { toast(String(err.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 'err'); }
@@ -675,7 +676,7 @@ code{font-family:Consolas,monospace}img{max-width:100%;border-radius:10px}table{
 
 // ---------- project folder & per-chat settings ----------
 async function pickProject() {
-  try { const c = await api('chats:pickProject', { id: S.chat.id }); if (c) { S.chat.project = c.project; syncControls(); toast('Working in ' + c.project + '. The model can now read, search and (with your OK) edit files there.'); } }
+  try { const c = await api('chats:pickProject', { id: S.chat.id }); if (c) { S.chat.project = c.project; adoptPreset(c); syncControls(); toast('Working in ' + c.project + '. The model can now read, search and (with your OK) edit files there.'); } }
   catch (e) { toast(cleanErr(e), 'err'); }
 }
 function tunePopover(anchor) {
@@ -765,9 +766,10 @@ function toolCard(tc, res, live, active) {
     h('summary', {}, icon('tool', 14), h('span', { class: 'nm' }, prettyTool(tc.name)), h('span', { class: 'ar' }, argPreview(tc.args)), h('span', { class: 'pill ' + pill[0] }, pill[1])),
     h('div', { class: 'lbl' }, 'Arguments'), h('pre', {}, JSON.stringify(tc.args || {}, null, 2)));
   if (res) d.append(h('div', { class: 'lbl' }, 'Result'), h('pre', {}, res.content || '(empty)'));
-  const undoRow = res?.undo ? (() => {
-    const same = (S.chat?.messages || []).filter((m) => m.role === 'tool' && m.undo && m.turn && m.turn === res.turn);
-    return h('div', { class: 'row', style: { gap: '8px', margin: '2px 0 6px 4px' } }, undoButton(res.undo), same.length > 1 && same[same.length - 1].id === res.id ? undoTurnButton(res.turn, same.length) : null);
+  const undoRow = res?.undo || res?.undoGroup ? (() => {
+    const same = (S.chat?.messages || []).filter((m) => m.role === 'tool' && (m.undo || m.undoGroup) && m.turn && m.turn === res.turn);
+    const total = same.reduce((n, m) => n + (m.undoCount || 1), 0);
+    return h('div', { class: 'row', style: { gap: '8px', margin: '2px 0 6px 4px', flexWrap: 'wrap' } }, res.undo ? undoButton(res.undo) : undoGroupButton(res.undoGroup, res.undoCount), total > 1 && same[same.length - 1].id === res.id && same.length > 1 ? undoTurnButton(res.turn, total) : null);
   })() : null;
   if (res?.gen?.length) return h('div', {}, d, genImages(res.gen, null), undoRow);
   return undoRow ? h('div', {}, d, undoRow) : d;

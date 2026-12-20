@@ -31,6 +31,7 @@ const undo = require('./undo');
 const jobs = require('./jobs');
 const gpu = require('./gpu');
 const shellpolicy = require('./shellpolicy');
+const presets = require('./presets');
 const starterSkills = require('./skill-catalog');
 const pluginCatalog = require('./plugin-catalog');
 const mcpImport = require('./mcp-import');
@@ -409,7 +410,8 @@ function updateReady(s) {
 // the morning summary
 function buildSummary() {
   const s = store.getSettings();
-  return summary.build({ queue: postqueue.list(), activity: activity.list(300), backup: { auto: s.backupAuto !== false, last: Number(s.backupLast) || 0, error: s.backupError || '' }, paused: { queue: !!s.queuePaused, tasks: !!s.tasksPaused }, disk: diskState(), tailscale: tsTrouble() });
+  const au = audit.stats(), jl = jobs.list().filter((j) => (j.ended || 0) > Date.now() - 86400000);
+  return summary.build({ ai: { total: au.total, flagged: au.flagged, jobsDone: jl.filter((j) => j.status === 'done').length, jobsFailed: jl.filter((j) => j.status === 'failed').length }, queue: postqueue.list(), activity: activity.list(300), backup: { auto: s.backupAuto !== false, last: Number(s.backupLast) || 0, error: s.backupError || '' }, paused: { queue: !!s.queuePaused, tasks: !!s.tasksPaused }, disk: diskState(), tailscale: tsTrouble() });
 }
 function summaryCheck(now = new Date()) {
   const s = store.getSettings(), key = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
@@ -554,15 +556,27 @@ handle('image:generate', ({ chatId, prompt, negative, width, height, seed, kind,
   })();
   return true;
 });
+// a new chat that gets a project folder with a saved preset picks the preset up; one with messages is left alone
+function applyPresetIfNew(c) {
+  if ((c.messages || []).length) return undefined;
+  const did = presets.apply(c);
+  return did.length ? did : undefined;
+}
+handle('presets:list', () => presets.list());
+handle('presets:get', ({ project }) => presets.get(project));
+handle('presets:save', ({ chatId }) => { const c = store.getChat(chatId); if (!c) throw new Error('Chat not found'); const p = presets.save(c.project, c); send('chats:changed'); return p; });
+handle('presets:forget', ({ project }) => { presets.remove(project); send('chats:changed'); return true; });
+handle('presets:apply', ({ chatId }) => { const c = store.getChat(chatId); if (!c) throw new Error('Chat not found'); const did = presets.apply(c); store.saveChat(c); send('chats:changed'); return { did, chat: c }; });
 handle('chats:setProject', ({ id, dir }) => {
   const c = store.getChat(id);
   if (!c) throw new Error('Chat not found');
   let st; try { st = fs.statSync(String(dir)); } catch { st = null; }
   if (!st || !st.isDirectory()) throw new Error('That is not a folder.');
   c.project = path.resolve(String(dir));
+  const did = applyPresetIfNew(c);
   store.saveChat(c);
   send('chats:changed');
-  return c;
+  return did ? { ...c, presetApplied: did } : c;
 });
 handle('chats:pickProject', async ({ id }) => {
   const c = store.getChat(id);
@@ -570,9 +584,10 @@ handle('chats:pickProject', async ({ id }) => {
   const r = await dialog.showOpenDialog(win, { title: 'Choose the project folder this chat should work in', properties: ['openDirectory'] });
   if (r.canceled || !r.filePaths.length) return null;
   c.project = r.filePaths[0];
+  const did = applyPresetIfNew(c);
   store.saveChat(c);
   send('chats:changed');
-  return c;
+  return did ? { ...c, presetApplied: did } : c;
 });
 // ---- run a code block (Python / JavaScript / PowerShell) in a throwaway folder ----
 handle('code:run', async ({ lang, code }) => {
@@ -1155,6 +1170,8 @@ handle('undo:restore', ({ id, force }) => { const r = undo.restore(id, { force: 
 handle('undo:restoreTurn', ({ turn, force }) => { const r = undo.restoreTurn(turn, { force: !!force }); send('chats:changed'); return r; });
 handle('undo:forChat', ({ id }) => undo.forChat(id));
 handle('gpu:status', async () => ({ ...(await gpu.status()), jobs: jobs.list().slice(0, 12), runningJobs: jobs.active() }));
+handle('gpu:test', () => gpu.selfTest({ chatRunning: () => runs.size > 0, notice: (t) => log('INFO', 'GPU test: ' + t) }).finally(() => send('gpu:changed')));
+handle('undo:restoreGroup', ({ group, force }) => undo.restoreGroup(String(group), { force: !!force }));
 handle('gpu:free', ({ force } = {}) => gpu.freeNow({ force: !!force }));
 handle('gpu:set', ({ handoff, idleMin }) => { const p = {}; if (typeof handoff === 'boolean') p.gpuHandoff = handoff; if (idleMin !== undefined) p.colibriIdleMin = Math.max(0, Math.min(1440, Math.round(+idleMin || 0))); return store.setSettings(p) && true; });
 handle('jobs:list', () => jobs.list());

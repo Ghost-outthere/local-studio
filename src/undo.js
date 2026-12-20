@@ -56,6 +56,75 @@ function drop(id) {
   if (i >= 0) { const [r] = rows.splice(i, 1); if (r.backup) try { fs.unlinkSync(r.backup); } catch {} save(rows); }
 }
 
+// ---- shell commands: copies of the files a command names, and a list of the files it creates ----
+const SKIP_DIRS = new Set(['node_modules', '.git', '__pycache__', '.venv', 'venv', '.cache', '$recycle.bin', 'system volume information']);
+const inside = (root, f) => { const r = path.relative(root, f); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
+function walk(root, { maxFiles = 8000, maxDepth = 8 } = {}) {
+  const out = new Map(); let over = false;
+  (function rec(d, depth) {
+    if (over || depth > maxDepth) return;
+    let ents; try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of ents) {
+      if (over) return;
+      const f = path.join(d, e.name);
+      if (e.isDirectory()) { if (!SKIP_DIRS.has(e.name.toLowerCase())) rec(f, depth + 1); }
+      else if (e.isFile()) { if (out.size >= maxFiles) { over = true; return; } out.set(f, 1); }
+    }
+  })(root, 0);
+  return over ? null : out;
+}
+// the files and folders a command names (quoted or not) that exist inside the project
+function named(command, cwd, root) {
+  const found = new Set();
+  for (let tok of String(command || '').split(/[\s,;|&()<>]+/)) {
+    tok = tok.replace(/^[-/][A-Za-z-]+[:=]?/, '').replace(/^['"`]+|['"`]+$/g, '');
+    if (!tok || /[*?]/.test(tok) || tok.length > 300) continue;
+    let abs; try { abs = path.resolve(cwd || root, tok); } catch { continue; }
+    if (inside(root, abs) && abs !== root) { try { fs.statSync(abs); found.add(abs); } catch {} }
+  }
+  return [...found];
+}
+// Call before a shell command runs in a project. The returned finish() records what the command changed.
+function shellBefore({ chat, turn, command, cwd } = {}) {
+  const root = chat?.project && path.resolve(chat.project), group = store.uid();
+  if (!root || !fs.existsSync(root) || (cwd && !inside(root, path.resolve(cwd)))) return null;
+  const rows = []; let files = 0, bytes = 0; // this command's own entries; the journal is re-read when it ends
+  const copy = (f) => {
+    let st; try { st = fs.statSync(f); } catch { return; }
+    if (!st.isFile() || st.size > 5 * 1024 * 1024 || files >= 300 || bytes + st.size > 60 * 1024 * 1024) return;
+    const backup = path.join(DIR(), `${Date.now()}-${crypto.randomBytes(4).toString('hex')}.bak`);
+    try { fs.copyFileSync(f, backup); } catch { return; }
+    files++; bytes += st.size;
+    rows.push({ id: store.uid(), t: Date.now(), chatId: chat.id, turn: turn || '', group, file: f, existed: true, backup, after: '', undone: false });
+  };
+  for (const n of named(command, cwd, root)) {
+    let st; try { st = fs.statSync(n); } catch { continue; }
+    if (st.isFile()) copy(n); else for (const f of (walk(n, { maxFiles: 400, maxDepth: 5 }) || new Map()).keys()) copy(f);
+  }
+  const before = walk(root);
+  return {
+    finish() {
+      const now = walk(root), made = [];
+      if (before && now) for (const f of now.keys()) if (!before.has(f)) made.push(f);
+      for (const f of made.slice(0, 200)) rows.push({ id: store.uid(), t: Date.now(), chatId: chat.id, turn: turn || '', group, file: f, existed: false, backup: '', after: hashOf(f), undone: false });
+      // a file the command left alone needs no undo
+      const same = (r) => { try { return hashOf(r.file) === sha(fs.readFileSync(r.backup)); } catch { return false; } };
+      const keep = rows.filter((r) => !r.existed || !same(r));
+      for (const r of rows) if (r.existed && !keep.includes(r)) { try { fs.unlinkSync(r.backup); } catch {} }
+      for (const r of keep) if (r.existed) r.after = hashOf(r.file);
+      if (keep.length) save(prune([...load(), ...keep]));
+      return keep.length ? { group, count: keep.length, created: made.length } : null;
+    },
+  };
+}
+function restoreGroup(group, { force = false } = {}) {
+  const rows = load(), mine = rows.filter((r) => r.group === group && !r.undone).sort((a, b) => b.t - a.t);
+  const out = { restored: 0, skipped: [] };
+  for (const r of mine) { const res = restoreOne(rows, r, force); if (res.ok) out.restored++; else out.skipped.push({ file: r.file, error: res.error, changed: !!res.changed }); }
+  save(rows);
+  return out;
+}
+
 function info(id) { return load().find((r) => r.id === id) || null; }
 function forChat(chatId) { return load().filter((r) => r.chatId === chatId).map((r) => ({ id: r.id, t: r.t, turn: r.turn, file: r.file, existed: r.existed, undone: r.undone })); }
 
@@ -91,4 +160,4 @@ function restoreTurn(turn, { force = false } = {}) {
   return out;
 }
 
-module.exports = { snap, done, drop, info, forChat, restore, restoreTurn };
+module.exports = { snap, done, drop, info, forChat, restore, restoreTurn, shellBefore, restoreGroup, walk, named };

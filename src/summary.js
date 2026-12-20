@@ -3,7 +3,7 @@
 const DAY = 24 * 3600 * 1000;
 const n = (k, one, many = one + 's') => `${k} ${k === 1 ? one : many}`;
 
-function build({ now = Date.now(), queue = [], activity = [], backup = {}, paused = {}, disk = null, tailscale = null } = {}) {
+function build({ now = Date.now(), queue = [], activity = [], backup = {}, paused = {}, disk = null, tailscale = null, ai = null } = {}) {
   const since = now - DAY, rows = []; // rows: { tone: ok | warn | bad, text, short }
   const add = (tone, text, short) => rows.push({ tone, text, short: short || text });
 
@@ -30,6 +30,11 @@ function build({ now = Date.now(), queue = [], activity = [], backup = {}, pause
   if (failed) add('bad', `${n(failed, 'scheduled task')} failed.`, `${failed} failed`);
   if (colibriDown) add('bad', `Colibri did not start ${n(colibriDown, 'time')}.`, 'Colibri problem');
 
+  // what the models did with tools, and background GPU jobs
+  if (ai?.total) add(ai.flagged ? 'warn' : 'ok', `Models made ${n(ai.total, 'tool call')}${ai.flagged ? `, ${ai.flagged} flagged. Look at them in Audit on the PC, or Tools → Activity on the phone` : ''}.`, `${n(ai.total, 'tool call')}${ai.flagged ? `, ${ai.flagged} flagged` : ''}`);
+  if (ai?.jobsDone) add('ok', `${n(ai.jobsDone, 'GPU job')} finished.`, `${n(ai.jobsDone, 'GPU job')} done`);
+  if (ai?.jobsFailed) add('bad', `${n(ai.jobsFailed, 'GPU job')} did not finish. See the GPU panel.`, `${ai.jobsFailed} GPU ${ai.jobsFailed === 1 ? 'job' : 'jobs'} failed`);
+
   // backup
   if (backup.error) add('bad', 'The last backup failed. See Settings → Backup.', 'backup failed');
   else if (backup.auto !== false) {
@@ -46,7 +51,7 @@ function build({ now = Date.now(), queue = [], activity = [], backup = {}, pause
   if (paused.tasks) add('warn', 'Scheduled tasks are paused.', 'tasks paused');
 
   const issues = rows.some((r) => r.tone !== 'ok');
-  const quiet = !out && !trouble && !ran && !failed;
+  const quiet = !out && !trouble && !ran && !failed && !ai?.total && !ai?.jobsDone && !ai?.jobsFailed;
   const body = quiet && !issues ? 'A quiet day: nothing posted, nothing failed.' : rows.map((r) => r.short).join(' · ');
   return { title: issues ? 'Daily summary: needs a look' : 'Daily summary', body, lines: rows.length ? rows.map(({ tone, text }) => ({ tone, text })) : [{ tone: 'ok', text: 'A quiet day: nothing posted, nothing failed.' }], issues, at: now };
 }

@@ -825,7 +825,7 @@ async function viewModels() {
     const live = (gpu.jobs || []).filter((j) => ['waiting', 'queued', 'running'].includes(j.status)), done = (gpu.jobs || []).filter((j) => !live.includes(j)).slice(0, 4);
     main.append(h('div', { class: 'card stack', dataset: { gpuCard: '1' } }, h('b', {}, 'Graphics card'),
       h('div', { class: 'muted' }, `${gpu.vram ? `${(gpu.vram.usedMB / 1024).toFixed(1)} of ${(gpu.vram.totalMB / 1024).toFixed(0)} GB in use. ` : ''}${gpu.busy ? gpu.holder + ' is using it.' : gpu.colibri.running ? 'Colibri has it.' : gpu.comfy.running ? 'ComfyUI has it.' : 'Nothing is using it.'}`),
-      ...live.map((j) => h('div', { class: 'row' }, h('span', { class: 'grow one' }, `${j.title} · ${j.status}`), h('button', { class: 'btn sm danger', onclick: () => attempt(async () => { await call('jobStop', { id: j.id }); await viewModels(); }) }, 'Stop'))),
+      ...live.map((j) => h('div', { class: 'row' }, h('span', { class: 'grow one' }, `${j.title} · ${j.status === 'running' && j.progress != null ? j.progress + '%' + (j.eta ? ', ' + (j.eta >= 90 ? Math.round(j.eta / 60) + ' min' : j.eta + ' s') + ' left' : '') : j.status}`), h('button', { class: 'btn sm danger', onclick: () => attempt(async () => { await call('jobStop', { id: j.id }); await viewModels(); }) }, 'Stop'))),
       ...done.map((j) => h('div', { class: 'muted one' }, `${j.title} · ${j.status}`)),
       h('button', { class: 'btn sm', onclick: () => attempt(async () => { const r = await call('gpuFree'); toast(r.ok ? (r.did.length ? r.did.join(', ') : 'Nothing was loaded') : r.error); await viewModels(); }) }, 'Free the GPU now')));
   }

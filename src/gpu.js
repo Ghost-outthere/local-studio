@@ -82,13 +82,13 @@ function summary(did) {
 function killTree(pid) { try { execFile('taskkill', ['/PID', String(pid), '/T', '/F'], () => {}); } catch {} }
 
 // Run a PowerShell command that may take a long time (a whole batch of pictures or clips).
-function runCommand({ command, cwd, minutes = 60, signal }) {
+function runCommand({ command, cwd, minutes = 60, signal, onOutput }) {
   return new Promise((resolve) => {
     const mins = Math.max(1, Math.min(240, Math.round(+minutes || 60)));
     if (signal?.aborted) return resolve({ out: 'Stopped before the job started.', code: -1, timedOut: false, mins });
     const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { cwd: cwd || process.env.USERPROFILE, windowsHide: true });
     let out = '', over = false;
-    const add = (d) => { out += d.toString(); if (out.length > 60000) out = out.slice(-60000); };
+    const add = (d) => { out += d.toString(); if (out.length > 60000) out = out.slice(-60000); try { onOutput?.(out); } catch {} };
     ps.stdout.on('data', add); ps.stderr.on('data', add);
     const kill = () => killTree(ps.pid);
     const t = setTimeout(() => { over = true; kill(); }, mins * 60000);
@@ -162,4 +162,49 @@ async function freeNow({ force = false } = {}) {
   return { ok: true, did };
 }
 
-module.exports = { idleCheck, enabled, makeRoom, withGpu, summary, runCommand, runJob, acquire, waitIdle, busy, holderLabel, status, freeNow };
+// ---- "Test the handoff": run the whole cycle once, with timings, so a problem shows up before a real job hits it ----
+let testing = false;
+async function selfTest({ chatRunning = () => false, notice } = {}) {
+  if (testing) return { ok: false, error: 'A test is already running.', steps: [] };
+  if (busy()) return { ok: false, error: `${holderLabel()} is using the graphics card. Try again when it finishes.`, steps: [] };
+  if (chatRunning()) return { ok: false, error: 'A chat is answering right now. Try again when it finishes.', steps: [] };
+  const before = await backends.status({ quick: true }).catch(() => ({ running: false }));
+  if (before.health?.active || before.health?.queued) return { ok: false, error: 'Colibri is answering a request right now. Try again when it finishes.', steps: [] };
+  testing = true;
+  const steps = [];
+  const step = async (name, fn) => {
+    const t0 = Date.now(); let r;
+    try { r = await fn(); } catch (e) { r = { ok: false, detail: String(e.message || e).slice(0, 200) }; }
+    steps.push({ name, ok: r.skip ? null : r.ok !== false, ms: Date.now() - t0, detail: r.detail || '' });
+    return r;
+  };
+  const release = await acquire('the handoff test');
+  let startedComfy = false;
+  try {
+    const comfyWas = (await comfy.status().catch(() => ({ running: false }))).running;
+    await step('Settings', async () => !enabled() ? { ok: false, detail: 'The handoff switch is off, so Colibri would not be unloaded for a job.' } : { ok: true, detail: `Colibri is ${before.running ? 'loaded' : 'not loaded'}, ComfyUI is ${comfyWas ? 'running' : 'not running'}.` });
+    await step('Unload Colibri', async () => {
+      if (!before.running) return { skip: true, detail: 'It was not loaded.' };
+      const d = await makeRoom({ notice });
+      return d.colibri ? { ok: true, detail: 'Colibri gave the card back.' } : { ok: false, detail: d.note || 'Colibri did not unload.' };
+    });
+    const vr = await vram();
+    if (vr) steps.push({ name: 'Memory after unloading', ok: vr.usedMB < vr.totalMB * 0.6, ms: 0, detail: `${(vr.usedMB / 1024).toFixed(1)} of ${(vr.totalMB / 1024).toFixed(0)} GB in use${vr.usedMB < vr.totalMB * 0.6 ? '.' : ': something else is holding the card.'}` });
+    const cs = await step('Start ComfyUI', async () => {
+      if (store.getSettings().comfyEnabled === false) return { skip: true, detail: 'ComfyUI is switched off in Settings.' };
+      if (comfyWas) return { skip: true, detail: 'It was already running.' };
+      await comfy.start(notice); startedComfy = true; return { ok: true, detail: 'ComfyUI started.' };
+    });
+    if (cs.ok !== false && !cs.skip || comfyWas) await step('ComfyUI answers', async () => (await comfy.status()).running ? { ok: true, detail: 'It responds.' } : { ok: false, detail: 'It did not respond.' });
+    if (startedComfy) { await step('Close ComfyUI', async () => { await comfy.stop(); await sleep(1500); return (await comfy.status().catch(() => ({ running: false }))).running ? { ok: false, detail: 'It is still running.' } : { ok: true, detail: 'Closed.' }; }); startedComfy = false; }
+  } finally {
+    if (startedComfy) await comfy.stop().catch(() => {});
+    release();
+    testing = false;
+  }
+  if (before.running) await step('Colibri comes back', async () => { await backends.ensureRunning(notice); return (await backends.status({ quick: true }).catch(() => ({ running: false }))).running ? { ok: true, detail: 'Colibri is loaded again.' } : { ok: false, detail: 'Colibri did not start again. Use Models → Start Colibri.' }; });
+  vramAt = 0;
+  return { ok: steps.every((s) => s.ok !== false), steps };
+}
+
+module.exports = { selfTest, idleCheck, enabled, makeRoom, withGpu, summary, runCommand, runJob, acquire, waitIdle, busy, holderLabel, status, freeNow };

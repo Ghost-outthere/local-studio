@@ -7,6 +7,17 @@ const mcp = require('./mcp');
 const skills = require('./skills');
 const plugins = require('./plugins');
 
+const runShell = ({ command, cwd }, { signal } = {}) => new Promise((resolve) => {
+  const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { cwd: cwd || process.env.USERPROFILE, windowsHide: true });
+  let out = '';
+  const add = (d) => { out += d.toString(); if (out.length > 60000) out = out.slice(-60000); };
+  ps.stdout.on('data', add); ps.stderr.on('data', add);
+  const kill = () => { try { ps.kill(); } catch {} };
+  const t = setTimeout(() => { kill(); out += '\n[timed out after 60s]'; }, 60000);
+  signal?.addEventListener('abort', kill, { once: true });
+  ps.on('close', (code) => { clearTimeout(t); resolve(clip(out) + `\n[exit ${code}]`); });
+  ps.on('error', (e) => { clearTimeout(t); resolve('Error: ' + e.message); });
+});
 const clip = (s, n = 20000) => (s.length > n ? s.slice(0, n) + `\n…[truncated ${s.length - n} chars]` : s);
 
 // ---------- built-in connectors ----------
@@ -303,17 +314,12 @@ const BUILTIN = {
     tools: [{
       name: 'run_command', risk: 'act', description: 'Run a PowerShell command and return its output.',
       parameters: { type: 'object', properties: { command: { type: 'string' }, cwd: { type: 'string', description: 'Working directory (optional)' } }, required: ['command'] },
-      run: ({ command, cwd }, { signal }) => new Promise((resolve) => {
-        const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { cwd: cwd || process.env.USERPROFILE, windowsHide: true });
-        let out = '';
-        const add = (d) => { out += d.toString(); if (out.length > 60000) out = out.slice(-60000); };
-        ps.stdout.on('data', add); ps.stderr.on('data', add);
-        const kill = () => { try { ps.kill(); } catch {} };
-        const t = setTimeout(() => { kill(); out += '\n[timed out after 60s]'; }, 60000);
-        signal?.addEventListener('abort', kill, { once: true });
-        ps.on('close', (code) => { clearTimeout(t); resolve(clip(out) + `\n[exit ${code}]`); });
-        ps.on('error', (e) => { clearTimeout(t); resolve('Error: ' + e.message); });
-      }),
+      run: async ({ command, cwd }, ctx) => {
+        const snap = require('./undo').shellBefore({ chat: ctx?.chat, turn: ctx?.turn, command, cwd: cwd || ctx?.chat?.project });
+        const text = await runShell({ command, cwd }, ctx);
+        let saved = null; try { saved = snap?.finish(); } catch {}
+        return saved ? { text, undoGroup: saved.group, undoCount: saved.count } : text;
+      },
     }, {
       name: 'run_gpu_job', risk: 'act',
       description: 'Run a long PowerShell job that needs the graphics card for ComfyUI (making pictures or video clips). The card is shared with the chat model, so A. I. Studio first unloads the chat model (Colibri), starts ComfyUI, runs your command, closes ComfyUI, and the chat model reloads by itself before your next step. Put the whole batch in ONE command (for example every shot of an episode), because each switch costs a minute or two. Use this instead of run_command for anything that uses ComfyUI. Do not start or stop Colibri or ComfyUI yourself.',
@@ -322,10 +328,10 @@ const BUILTIN = {
     }, {
       name: 'start_gpu_job', risk: 'act',
       description: 'Like run_gpu_job, but the job runs in the background and this returns at once. It starts when your current reply is finished: A. I. Studio then unloads the chat model, runs ComfyUI and the command, gives the card back, and tells the user (and adds a note to this chat) when it is done. Use it for long batches (many minutes) so the user is not left waiting. Tell the user what you started and that they can watch it in the GPU panel. Use gpu_job_status to check on it later.',
-      parameters: { type: 'object', properties: { command: { type: 'string', description: 'The PowerShell command for the whole job' }, title: { type: 'string', description: 'A short name for the job' }, cwd: { type: 'string' }, start_comfyui: { type: 'boolean', description: 'Start ComfyUI first (default true)' }, minutes: { type: 'number', description: 'Longest it may run, default 60, at most 240' } }, required: ['command'] },
+      parameters: { type: 'object', properties: { after_previous: { type: 'boolean', description: 'Run only after the most recent unfinished GPU job ends successfully (a chain: render, then voice, then compose)' }, command: { type: 'string', description: 'The PowerShell command for the whole job' }, title: { type: 'string', description: 'A short name for the job' }, cwd: { type: 'string' }, start_comfyui: { type: 'boolean', description: 'Start ComfyUI first (default true)' }, minutes: { type: 'number', description: 'Longest it may run, default 60, at most 240' } }, required: ['command'] },
       run: (args, { chat }) => {
-        const j = require('./jobs').start({ ...args, chatId: chat?.id });
-        return `Job "${j.title}" is ${j.status === 'waiting' ? 'queued and starts when this reply ends' : 'starting'} (id ${j.id}). The chat model will be unloaded while it runs and reloads afterwards. Tell the user it is running and where to watch it (the GPU panel).`;
+        const J = require('./jobs'), j = J.start({ ...args, chatId: chat?.id, after: args.after_previous ? J.lastActiveId() : '' });
+        return `Job "${j.title}" is ${j.status === 'waiting' ? (j.after ? 'queued and starts after the job before it finishes' : 'queued and starts when this reply ends') : 'starting'} (id ${j.id}). The chat model will be unloaded while it runs and reloads afterwards. Tell the user it is running and where to watch it (the GPU panel).`;
       },
     }, {
       name: 'gpu_job_status', risk: 'read', description: 'Check a background GPU job started with start_gpu_job: its state, notes and the end of its output. Without an id, lists recent jobs.',

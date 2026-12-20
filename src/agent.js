@@ -317,7 +317,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
 
       for (const tc of asst.tool_calls) {
         const t = reg.byName[tc.name];
-        let result, status = 'done', gen, undo; let frames;
+        let result, status = 'done', gen, undo, ugroup, ucount; let frames;
         let decision = 'allow', policyNote = '';
         if (!t) { result = `Error: no tool named "${tc.name}" is available.`; status = 'error'; }
         else {
@@ -334,12 +334,12 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
           if (decision === 'deny') { result = policyNote ? 'Denied by this chat\'s shell limits: ' + policyNote : unattended ? 'Denied: this scheduled run is not allowed to take actions.' : 'The user denied this tool call.'; status = 'denied'; }
           else {
             emit({ type: 'toolRunning', callId: tc.id });
-            try { const rr = await t.run(tc.args || {}, { signal, chat, turn, notice: (text) => emit({ type: 'notice', text }) }); if (rr && typeof rr === 'object' && 'text' in rr) { gen = rr.gen; undo = rr.undo; frames = rr.images?.length ? rr.images : undefined; result = tools.clip(String(rr.text), 24000); } else result = tools.clip(String(rr), 24000); }
+            try { const rr = await t.run(tc.args || {}, { signal, chat, turn, notice: (text) => emit({ type: 'notice', text }) }); if (rr && typeof rr === 'object' && 'text' in rr) { gen = rr.gen; undo = rr.undo; ugroup = rr.undoGroup; ucount = rr.undoCount; frames = rr.images?.length ? rr.images : undefined; result = tools.clip(String(rr.text), 24000); } else result = tools.clip(String(rr), 24000); }
             catch (e) { if (signal.aborted) throw e; result = 'Error: ' + (e.message || e); status = 'error'; }
           }
         }
         audit.record({ chatId: chat.id, chatTitle: chat.title, model: chat.model, unattended, connector: t?.connectorName || '', tool: t?.tool || tc.name, risk: t?.risk || '', decision, status, args: tc.args, result, undo, project: chat.project });
-        const tm = { id: store.uid(), role: 'tool', callId: tc.id, name: tc.name, content: result, status, ts: Date.now(), ...(gen ? { gen } : {}), ...(frames ? { images: frames } : {}), ...(undo ? { undo, turn } : {}) };
+        const tm = { id: store.uid(), role: 'tool', callId: tc.id, name: tc.name, content: result, status, ts: Date.now(), ...(gen ? { gen } : {}), ...(frames ? { images: frames } : {}), ...(undo ? { undo, turn } : {}), ...(ugroup ? { undoGroup: ugroup, undoCount: ucount, turn } : {}) };
         chat.messages.push(tm);
         store.saveChat(chat);
         emit({ type: 'tool', message: tm });

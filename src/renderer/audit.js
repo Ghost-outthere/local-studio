@@ -59,6 +59,17 @@ function undoButton(id, label = 'Undo this change') {
   };
   return b;
 }
+function undoGroupButton(group, n) {
+  const b = h('button', { class: 'btn sm', dataset: { undoGroup: group }, title: 'Put back the files this command changed or removed, and remove the files it created' }, icon('refresh', 13), `Undo this command's changes (${n} file${n === 1 ? '' : 's'})`);
+  b.onclick = async () => {
+    let r = await api('undo:restoreGroup', { group });
+    const stuck = r.skipped.filter((s) => s.changed);
+    if (stuck.length && await confirmBox('Files changed since', `${stuck.length} file(s) were changed after the command ran. Undo them anyway and lose those later changes?`, 'Undo anyway', true)) r = await api('undo:restoreGroup', { group, force: true });
+    toast(`${r.restored} file(s) put back` + (r.skipped.length && !stuck.length ? `, ${r.skipped.length} left alone (${r.skipped[0].error})` : ''), r.skipped.length && !stuck.length ? 'err' : '');
+    if (r.restored) { b.disabled = true; b.textContent = 'Undone'; }
+  };
+  return b;
+}
 function undoTurnButton(turn, n) {
   const b = h('button', { class: 'btn sm', dataset: { undoTurn: turn }, title: 'Undo every file change this reply made' }, icon('refresh', 13), `Undo all ${n} changes from this reply`);
   b.onclick = async () => {
@@ -114,7 +125,19 @@ async function gpuPanel(anchor, refresh) {
       try { const r = await api('gpu:free', {}); if (r.ok) toast(r.did.length ? r.did.join(', ') : 'Nothing was loaded'); else toast(r.error, 'err'); } catch (err) { toast(cleanErr(err), 'err'); }
       closePopover(); refreshGpuChip();
     } }, 'Free the GPU now'),
+    h('button', { class: 'btn sm', dataset: { gpuTest: '1' }, title: 'Unloads Colibri, starts and closes ComfyUI, and brings Colibri back, with timings', onclick: async (e) => {
+      const b = e.currentTarget; b.disabled = true; b.textContent = 'Testing… this can take a minute or two';
+      let r; try { r = await api('gpu:test'); } catch (err) { r = { ok: false, error: cleanErr(err), steps: [] }; }
+      GPU.test = r; gpuPanel(anchor, true); refreshGpuChip();
+    } }, 'Test the handoff'),
     h('button', { class: 'btn sm', onclick: () => { closePopover(); go('models'); } }, 'Models')));
+  if (GPU.test) {
+    const t = GPU.test;
+    body.append(h('div', { class: 'card', dataset: { gpuTestResult: '1' }, style: { padding: '8px 10px', marginBottom: '8px' } },
+      h('div', { class: 'row' }, h('b', { style: { flex: 1 } }, t.error ? 'Could not run the test' : t.ok ? 'Handoff works' : 'Handoff has a problem'), h('button', { class: 'btn sm ghost', onclick: () => { GPU.test = null; gpuPanel(anchor, true); } }, 'Hide')),
+      t.error ? h('div', { class: 'errbox', style: { margin: '4px 0' } }, t.error) : null,
+      ...(t.steps || []).map((s) => h('div', { class: 'row', style: { padding: '2px 0', fontSize: '12.5px', alignItems: 'flex-start' } }, h('span', { style: { width: '16px', flex: 'none', color: s.ok === false ? 'var(--danger)' : s.ok ? 'var(--ok, #3fb950)' : 'var(--muted)' } }, s.ok === false ? '✗' : s.ok ? '✓' : '–'), h('span', { style: { flex: 1 } }, h('b', {}, s.name), h('span', { class: 'faint' }, ' ' + s.detail)), h('span', { class: 'faint' }, s.ms ? (s.ms / 1000).toFixed(1) + ' s' : '')))));
+  }
   // background jobs
   body.append(h('div', { class: 'field-l', style: { margin: '10px 0 4px' } }, 'Background GPU jobs'));
   if (!st.jobs.length) body.append(h('div', { class: 'faint', style: { fontSize: '12.5px' } }, 'None yet. When a model starts one, it shows here with a Stop button, and you get a message when it finishes.'));
@@ -124,7 +147,8 @@ async function gpuPanel(anchor, refresh) {
       h('div', { class: 'row' }, h('b', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, j.title),
         h('span', { class: 'pill ' + ({ done: 'ok', failed: 'err', running: 'acc' }[j.status] || 'warn') }, j.status),
         live ? h('button', { class: 'btn sm danger', onclick: async () => { await api('jobs:stop', { id: j.id }); gpuPanel(anchor, true); } }, 'Stop') : null),
-      h('div', { class: 'faint', style: { fontSize: '12px' } }, `${j.note} ${j.ended ? ago(j.ended) : j.begun ? 'running ' + Math.max(1, Math.round((Date.now() - j.begun) / 60000)) + ' min' : ''}`.trim()),
+      j.status === 'running' && j.progress != null ? h('div', { class: 'bar', dataset: { jobBar: j.id }, style: { height: '6px', margin: '6px 0 2px' } }, h('i', { style: { width: j.progress + '%' } })) : null,
+      h('div', { class: 'faint', style: { fontSize: '12px' } }, `${j.status === 'running' && j.progress != null ? j.progress + '%' + (j.eta ? ' · about ' + (j.eta >= 90 ? Math.round(j.eta / 60) + ' min' : j.eta + ' s') + ' left' : '') + ' · ' : ''}${j.note} ${j.ended ? ago(j.ended) : j.begun ? 'running ' + Math.max(1, Math.round((Date.now() - j.begun) / 60000)) + ' min' : ''}`.trim()),
       !live && j.tail ? h('details', {}, h('summary', { class: 'faint', style: { fontSize: '12px', cursor: 'pointer' } }, 'End of its output'), h('pre', { style: { maxHeight: '140px', overflow: 'auto', fontSize: '11.5px' } }, j.tail.slice(-1200))) : null,
       j.chatId ? h('button', { class: 'btn sm ghost', style: { marginTop: '4px' }, onclick: () => { closePopover(); openChat(j.chatId); } }, 'Open the chat') : null));
   }
@@ -136,6 +160,27 @@ async function gpuPanel(anchor, refresh) {
       (() => { const sel = h('select', { dataset: { idleSel: '1' }, onchange: async () => { await api('gpu:set', { idleMin: +sel.value }); toast(+sel.value ? `Colibri will unload after ${sel.value} idle minutes. It starts again when you use it.` : 'Colibri stays loaded'); } }); [[0, 'Never'], [5, '5 minutes'], [10, '10 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, '1 hour']].forEach(([v, l]) => sel.append(h('option', { value: v, selected: v === st.idleMin }, l))); return sel; })()));
   if (refresh && $('[data-gpu-panel]')) { const old = $('[data-gpu-panel]'); old.replaceWith(body); return; }
   popover(anchor, body, { align: 'left', up: true });
+}
+
+// ---------- project presets (shown in the Connectors popover when the chat has a project folder) ----------
+function adoptPreset(c) {
+  if (!c?.presetApplied) return;
+  Object.assign(S.chat, { shell: c.shell, toolsOff: c.toolsOff, system: c.system, temperature: c.temperature, think: c.think });
+  toast('Applied this folder\'s saved setup: ' + c.presetApplied.join(', '));
+}
+function presetSection(chat) {
+  const wrap = h('div', { dataset: { presetBox: '1' }, style: { marginTop: '12px', paddingTop: '10px', borderTop: '1px solid var(--border)' } });
+  const draw = async () => {
+    const cur = await api('presets:get', { project: chat.project });
+    clear(wrap).append(h('div', { class: 'field-l', style: { marginBottom: '4px' } }, 'Project setup'),
+      h('p', { class: 'faint', style: { fontSize: '12px', margin: '0 0 6px' } }, cur ? `Saved for this folder: shell ${cur.shell.mode === 'ask' ? 'asks every time' : cur.shell.mode === 'project' ? 'runs inside the project' : 'runs listed commands'}${(cur.toolsOff || []).length ? ', ' + cur.toolsOff.length + ' connector(s) off' : ''}${cur.system ? ', your instructions' : ''}. New chats in this folder start with it.` : 'Save this chat\'s shell limits, switched-off connectors and instructions so new chats in this folder start the same way.'),
+      h('div', { class: 'row', style: { gap: '6px', flexWrap: 'wrap' } },
+        h('button', { class: 'btn sm', dataset: { presetSave: '1' }, onclick: async () => { await api('presets:save', { chatId: chat.id }); toast('Saved for ' + chat.project); draw(); } }, cur ? 'Update the saved setup' : 'Save this setup for the folder'),
+        cur ? h('button', { class: 'btn sm', dataset: { presetApply: '1' }, onclick: async () => { const r = await api('presets:apply', { chatId: chat.id }); Object.assign(chat, { shell: r.chat.shell, toolsOff: r.chat.toolsOff, system: r.chat.system, temperature: r.chat.temperature, think: r.chat.think }); toast(r.did.length ? 'Applied: ' + r.did.join(', ') : 'The saved setup is all defaults'); closePopover(); } }, 'Apply it to this chat') : null,
+        cur ? h('button', { class: 'btn sm ghost', dataset: { presetForget: '1' }, onclick: async () => { await api('presets:forget', { project: chat.project }); draw(); } }, 'Forget it') : null));
+  };
+  draw();
+  return wrap;
 }
 
 // ---------- shell limits for one chat (shown in the Connectors popover) ----------
