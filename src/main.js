@@ -548,6 +548,16 @@ handle('image:generate', ({ chatId, prompt, negative, width, height, seed, kind,
   })();
   return true;
 });
+handle('chats:setProject', ({ id, dir }) => {
+  const c = store.getChat(id);
+  if (!c) throw new Error('Chat not found');
+  let st; try { st = fs.statSync(String(dir)); } catch { st = null; }
+  if (!st || !st.isDirectory()) throw new Error('That is not a folder.');
+  c.project = path.resolve(String(dir));
+  store.saveChat(c);
+  send('chats:changed');
+  return c;
+});
 handle('chats:pickProject', async ({ id }) => {
   const c = store.getChat(id);
   if (!c) throw new Error('Chat not found');
@@ -843,15 +853,13 @@ handle('files:pick', async ({ kind }) => {
 });
 // files or folders dropped onto the chat box
 handle('files:read', async ({ paths }) => {
-  const all = []; let skipped = 0;
+  const all = [], dirs = []; let skipped = 0;
   for (const p of (paths || []).slice(0, 50)) {
     let st; try { st = fs.statSync(p); } catch { continue; }
-    if (st.isDirectory()) {
-      const r = await readAttachments(walkFolder(p), p);
-      all.push(...r.files.map((f) => ({ ...f, name: path.basename(p) + '/' + f.name }))); skipped += r.skipped;
-    } else { const r = await readAttachments([p], ''); all.push(...r.files); skipped += r.skipped; }
+    if (st.isDirectory()) dirs.push(p); // a folder becomes the chat's project folder, not pasted text
+    else { const r = await readAttachments([p], ''); all.push(...r.files); skipped += r.skipped; }
   }
-  return { files: all, skipped };
+  return { files: all, skipped, dirs };
 });
 
 handle('chat:send', ({ chatId, text, images, files, model, skills: sk, without }) => {

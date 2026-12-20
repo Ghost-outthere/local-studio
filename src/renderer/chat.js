@@ -418,7 +418,7 @@ function openAddMenu() {
   const m = modelByName(S.chat.model);
   const list = h('div', { class: 'picker-list', style: { width: '300px' } },
     item('file', 'Add files', 'Text, code, PDF, Word…', () => pickFiles('files')),
-    item('folder', 'Add folder', 'Reads the text files inside', () => pickFiles('folder')),
+    item('folder', 'Add folder', S.chat.project ? 'Now: ' + S.chat.project.split(/[\\/]/).pop() + ' · click to change' : 'The model can read, search and edit everything in it', () => pickProject()),
     item('image', 'Add photos', m && !m.vision ? `${m.display} can’t see images` : 'Images for vision models', pickImages),
     h('div', { style: { height: '1px', background: 'var(--border)', margin: '4px 0' } }),
     item('speaker', 'Voice conversation', 'Talk to the model and hear it answer, hands-free', () => toggleConvo()),
@@ -492,7 +492,11 @@ async function dropFiles(files) {
     else { const p = window.ls.pathForFile(f); if (p) paths.push(p); }
   }
   if (!paths.length) return;
-  try { takeFiles(await api('files:read', { paths }), false); }
+  try {
+    const r = await api('files:read', { paths });
+    if (r.dirs?.length && S.chat) { const c = await api('chats:setProject', { id: S.chat.id, dir: r.dirs[0] }); S.chat.project = c.project; syncControls(); toast('Working in ' + c.project + '. The model can now read, search and (with your OK) edit files there.'); }
+    if (r.files.length) takeFiles(r, false);
+  }
   catch (err) { toast(String(err.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 'err'); }
 }
 
