@@ -26,6 +26,11 @@ const summary = require('./summary');
 const besttime = require('./besttime');
 const disk = require('./disk');
 const comfy = require('./comfy');
+const audit = require('./audit');
+const undo = require('./undo');
+const jobs = require('./jobs');
+const gpu = require('./gpu');
+const shellpolicy = require('./shellpolicy');
 const starterSkills = require('./skill-catalog');
 const pluginCatalog = require('./plugin-catalog');
 const mcpImport = require('./mcp-import');
@@ -131,6 +136,7 @@ function startRun(chat, without) {
     runs.delete(chat.id);
     for (const [id, p] of pending) if (p.chatId === chat.id) { p.resolve('deny'); pending.delete(id); send('tool:done', { id }); }
     send('chats:changed');
+    try { jobs.turnEnded(chat.id); } catch {}   // background GPU jobs this reply asked for can start now
   });
 }
 
@@ -694,6 +700,7 @@ handle('code:save', async ({ text, lang }) => {
 handle('chats:update', ({ id, patch }) => {
   const c = store.getChat(id);
   if (!c) return null;
+  if ('shell' in patch) c.shell = shellpolicy.clean(patch.shell);
   for (const k of ['title', 'model', 'system', 'pinned', 'toolsOff', 'think', 'library', 'project', 'temperature', 'numCtx']) if (k in patch) { if (patch[k] === null || patch[k] === '') delete c[k]; else c[k] = patch[k]; }
   store.saveChat(c);
   if (patch.model) { const r = store.getSettings().recentModels.filter((m) => m !== patch.model); store.setSettings({ recentModels: [patch.model, ...r].slice(0, 8) }); }
@@ -1139,6 +1146,48 @@ handle('queue:add', ({ post }) => { const it = postqueue.add(post); log('INFO', 
 handle('queue:remove', ({ id }) => postqueue.remove(id));
 handle('queue:run', ({ id }) => postqueue.runNow(id));
 handle('queue:retryFailed', () => postqueue.retryFailed());
+
+// ---------- audit log, undo, GPU panel and background jobs ----------
+handle('audit:list', (o) => audit.list(o || {}));
+handle('audit:stats', () => audit.stats());
+handle('audit:clear', () => { audit.clear(); return true; });
+handle('undo:restore', ({ id, force }) => { const r = undo.restore(id, { force: !!force }); if (r.ok) send('chats:changed'); return r; });
+handle('undo:restoreTurn', ({ turn, force }) => { const r = undo.restoreTurn(turn, { force: !!force }); send('chats:changed'); return r; });
+handle('undo:forChat', ({ id }) => undo.forChat(id));
+handle('gpu:status', async () => ({ ...(await gpu.status()), jobs: jobs.list().slice(0, 12), runningJobs: jobs.active() }));
+handle('gpu:free', ({ force } = {}) => gpu.freeNow({ force: !!force }));
+handle('gpu:set', ({ handoff, idleMin }) => { const p = {}; if (typeof handoff === 'boolean') p.gpuHandoff = handoff; if (idleMin !== undefined) p.colibriIdleMin = Math.max(0, Math.min(1440, Math.round(+idleMin || 0))); return store.setSettings(p) && true; });
+handle('jobs:list', () => jobs.list());
+handle('jobs:stop', ({ id }) => jobs.stop(id));
+handle('jobs:clear', () => { jobs.clearFinished(); return true; });
+
+// a background GPU job ended: tell the user, and leave a note in the chat that started it
+function jobFinished(j, did) {
+  const word = { done: 'finished', failed: 'failed', stopped: 'was stopped', interrupted: 'was interrupted' }[j.status] || j.status;
+  log(j.status === 'failed' ? 'ERROR' : 'INFO', `gpu job "${j.title}" ${word}`);
+  activity.add('task', `GPU job “${j.title}” ${word}`, j.chatId || undefined);
+  remote.alert('tasks', `GPU job ${word}`, j.title, j.chatId ? { chatId: j.chatId, failed: j.status === 'failed' } : {});
+  if (Notification.isSupported() && (!win || !win.isVisible() || !win.isFocused())) { try { const n = new Notification({ title: `GPU job ${word}`, body: j.title, icon: appIcon() }); n.on('click', showWin); n.show(); } catch {} }
+  if (!j.chatId) return;
+  let tries = 0;
+  const note = () => {
+    const chat = store.getChat(j.chatId); if (!chat) return;
+    if (runs.has(chat.id) && tries++ < 12) return setTimeout(note, 15000);
+    const mins = j.begun && j.ended ? Math.max(1, Math.round((j.ended - j.begun) / 60000)) : 0;
+    chat.messages.push({ id: store.uid(), role: 'assistant', model: chat.model, ts: Date.now(), system: true,
+      content: `${j.status === 'done' ? '✅' : '⚠️'} GPU job “${j.title}” ${word}${mins ? ` after about ${mins} min` : ''}${j.exit !== undefined && j.exit !== null ? ` (exit ${j.exit})` : ''}. ${did || ''}${j.tail ? '\n\nEnd of its output:\n```\n' + j.tail.slice(-900).trim() + '\n```' : ''}` });
+    store.saveChat(chat); send('chats:changed');
+  };
+  note();
+}
+
+// give Colibri's memory back after it has sat idle for the time set in Settings
+function idleCheck() {
+  const min = Math.max(0, +store.getSettings().colibriIdleMin || 0);
+  gpu.idleCheck(() => [...runs.keys()].some((id) => backends.owns(store.getChat(id)?.model))).then((stopped) => {
+    if (stopped) { log('INFO', `colibri: unloaded after ${min} idle minute(s)`); activity.add('colibri', `Colibri unloaded after ${min} idle minute(s), to free memory`); }
+  }).catch(() => {});
+}
 handle('queue:check', ({ id }) => postqueue.checkNow(id));
 handle('queue:pickFile', async () => {
   const r = await dialog.showOpenDialog(win, { title: 'Choose a video to post', properties: ['openFile'], filters: [{ name: 'Video', extensions: ['mp4', 'mov', 'webm', 'mkv', 'm4v'] }] });
@@ -1230,6 +1279,8 @@ app.whenReady().then(() => {
   bindQuick();
   app.on('will-quit', () => globalShortcut.unregisterAll());
   if (process.argv.includes('--hidden')) win.once('ready-to-show', () => win.hide());
+  jobs.init({ chatRunning: (id) => runs.has(id), onChange: () => send('gpu:changed'), onFinish: jobFinished });
+  if (!process.env.LS_TEST) setInterval(idleCheck, 30000);
   updater.init((ch, s) => { send(ch, s); if (ch === 'update:state' && s && s.status === 'ready') { try { updateReady(s); } catch {} } });
   scheduler.start({ runJob: runScheduled, onChange: () => send('schedules:changed'), paused: () => !!store.getSettings().tasksPaused });
   postqueue.start(app.getPath('userData'), {

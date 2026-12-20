@@ -244,6 +244,10 @@ const routes = {
     return { on: !!on, from: String(from), to: String(to), through: th, now: isQuiet() };
   },
   queueRetryFailed: async () => deps.call('queue:retryFailed'),
+  auditList: async ({ filter, limit } = {}) => (await deps.call('audit:list', { filter: ['all', 'flagged', 'shell', 'files', 'denied'].includes(filter) ? filter : 'flagged', limit: Math.max(1, Math.min(100, +limit || 40)) })).map((r) => ({ t: r.t, chat: r.chat, chatId: r.chatId, tool: r.tool, connector: r.connector, decision: r.decision, flag: r.flag || '', what: clip(String(r.args?.command || r.args?.path || r.args?._clipped || Object.values(r.args || {}).find((v) => typeof v === 'string') || ''), 220), result: clip(String(r.result || ''), 160) })),
+  gpuStatus: async () => deps.call('gpu:status'),
+  gpuFree: async () => deps.call('gpu:free', {}),
+  jobStop: async ({ id }) => deps.call('jobs:stop', { id: need(id, 'The job') }),
   runTask: async ({ id }) => { await deps.call('schedules:run', { id: need(id, 'The task') }); return true; },
   toggleTask: async ({ id, enabled }) => { await deps.call('schedules:toggle', { id: need(id, 'The task'), enabled: !!enabled }); return true; },
   queue: async () => ({

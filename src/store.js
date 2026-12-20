@@ -28,7 +28,7 @@ const DEFAULTS = {
   memoryEnabled: true,
   remoteEnabled: false, remotePort: 8765, remoteShell: false, remoteAwake: true,
   quickEnabled: true, quickHotkey: 'Control+Shift+Space', digest: [],
-  comfyEnabled: true, comfyUrl: 'http://127.0.0.1:8188', comfyDir: '', comfyCheckpoint: '', comfyImagePreset: '', comfyVideoPreset: '', comfyFree: true, gpuHandoff: true, comfyVideoLast: [], comfySize: 1024,
+  comfyEnabled: true, comfyUrl: 'http://127.0.0.1:8188', comfyDir: '', comfyCheckpoint: '', comfyImagePreset: '', comfyVideoPreset: '', comfyFree: true, gpuHandoff: true, colibriIdleMin: 0, comfyVideoLast: [], comfySize: 1024,
   torEnabled: false, torProxy: '127.0.0.1:9150',
   skillsOff: [],
   pluginsOff: [],

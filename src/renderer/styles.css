@@ -29,6 +29,10 @@ button { cursor: pointer; }
 #main { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--bg); }
 
 /* sidebar */
+.gpuchip { display: flex; align-items: center; gap: 6px; margin: 0 10px 8px; padding: 5px 9px; border-radius: 9px; border: 1px solid var(--border); background: var(--panel2); color: var(--muted); font-size: 12px; cursor: pointer; text-align: left; }
+.gpuchip:hover { color: var(--text); }
+.gpuchip.busy { color: var(--accent, #7c6cf0); border-color: color-mix(in srgb, var(--accent, #7c6cf0) 50%, transparent); }
+.gpuchip.hot { color: var(--warn); }
 .group-label.clickable { cursor: pointer; display: flex; align-items: center; gap: 5px; user-select: none; }
 .group-label.clickable:hover { color: var(--text); }
 .group-label .gcount { margin-left: auto; font-size: 11px; opacity: .7; }

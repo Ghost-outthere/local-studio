@@ -76,6 +76,11 @@ const info = (name) => cache.find((m) => m.name === name) || null;
 const markNoTools = (name) => { const m = info(name); if (m) m.tools = false; };
 const markNoThinking = (name) => { const m = info(name); if (m) m.thinking = false; };
 
+// ---------------- idle tracking (so Colibri can be unloaded after a quiet spell) ----------------
+let lastUsed = Date.now();
+const touch = () => { lastUsed = Date.now(); };
+const idleFor = () => Date.now() - lastUsed;
+
 // ---------------- chat ----------------
 // Colibri refuses a request over 4 MB and closes the connection while it is still being sent, which looks like it is
 // not running. One phone photo or screenshot can pass that, so large pictures are made smaller before they are sent.
@@ -159,6 +164,7 @@ async function readError(r) {
 }
 
 async function* chat(body, signal) {
+  touch();
   const c = cfg();
   if (!info(body.model)) await listModels();
   const req = { model: bare(body.model), messages: toOpenAI(fitImages(body.messages, info(body.model)?.vision !== false)), stream: true, stream_options: { include_usage: true } };
@@ -235,6 +241,7 @@ async function* chat(body, signal) {
     });
     if (tool_calls.length) yield { message: { tool_calls } };
   }
+  touch();
   yield { done: true, prompt_eval_count: usage?.prompt_tokens || 0, eval_count: usage?.completion_tokens || 0, eval_duration: tFirst ? (Date.now() - tFirst) * 1e6 : 0, load_duration: 0 };
 }
 
@@ -432,4 +439,4 @@ async function halt() {
   return { code: r.code, output: r.out.slice(-300) };
 }
 
-module.exports = { ensureRunning, PREFIX, owns, bare, listModels, info, markNoTools, markNoThinking, chat, status, start, stop, use, setOnLoad, _track: track, modelsOnDisk, installInfo, toOpenAI, watch, describe };
+module.exports = { touch, idleFor, ensureRunning, PREFIX, owns, bare, listModels, info, markNoTools, markNoThinking, chat, status, start, stop, use, setOnLoad, _track: track, modelsOnDisk, installInfo, toOpenAI, watch, describe };

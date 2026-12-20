@@ -80,6 +80,8 @@ async function start(onStatus) {
   for (let i = 0; i < 120; i++) { await sleep(2500); if ((await status()).running) return { started: true }; }
   throw new Error('ComfyUI was started but did not answer within 5 minutes.');
 }
+// ask ComfyUI to drop the models it holds in memory
+const freeModels = () => api('/free', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ unload_models: true, free_memory: true }) }, 5000);
 function stop() {
   return new Promise((resolve) => {
     if (!started?.pid) return resolve({ note: 'A. I. Studio did not start this ComfyUI, so it is left running. Close it from its own window.' });
@@ -285,4 +287,4 @@ function dataUrl(file) {
 }
 const filePath = (file) => path.join(imgDir(), path.basename(String(file)));
 
-module.exports = { videoModels, status, start, stop, find, generate, dataUrl, filePath, launcherIn, checkpoints, presets };
+module.exports = { videoModels, freeModels, status, start, stop, find, generate, dataUrl, filePath, launcherIn, checkpoints, presets };

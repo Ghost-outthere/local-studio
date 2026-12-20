@@ -745,12 +745,28 @@ async function viewTasks() {
 }
 // connectors, skills and plugins: switch on and off. Adding, editing and signing in happen on the PC.
 const STATE = { connected: ['Ready', 'ok'], connecting: ['Starting', 'warn'], error: ['Problem', 'err'], idle: ['', ''] };
+// what the models did on the PC, flagged ones first
+async function phoneAudit(main) {
+  P.auditFilter = P.auditFilter || 'flagged';
+  main.append(h('div', { class: 'muted' }, 'Everything the models did through tools on your PC. Risky ones are flagged.'),
+    h('div', { class: 'row seg' }, ...[['flagged', 'Flagged'], ['all', 'Everything'], ['shell', 'Shell'], ['files', 'Files']].map(([id, label]) => h('button', { class: 'btn sm' + (P.auditFilter === id ? ' primary' : ''), onclick: () => { P.auditFilter = id; viewTools(); } }, label))));
+  const rows = await attempt(() => call('auditList', { filter: P.auditFilter, limit: 40 }));
+  if (!rows) return;
+  if (!rows.length) { main.append(h('div', { class: 'card muted' }, P.auditFilter === 'flagged' ? 'Nothing flagged. No model has done anything that looks risky.' : 'Nothing yet.')); return; }
+  for (const r of rows) main.append(h('div', { class: 'card stack' },
+    h('div', { class: 'row' }, h('b', { class: 'grow one' }, r.tool.replace(/_/g, ' ')), r.flag ? h('span', { class: 'pill err' }, 'flagged') : null, r.decision === 'deny' ? h('span', { class: 'pill warn' }, 'denied') : null),
+    r.flag ? h('div', { class: 'muted' }, 'It ' + r.flag + '.') : null,
+    h('div', { style: { fontFamily: 'ui-monospace, monospace', fontSize: '12px', wordBreak: 'break-all' } }, r.what),
+    h('div', { class: 'muted' }, `${r.chat || 'a chat'} · ${new Date(r.t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`)));
+}
+
 async function viewTools() {
   const t = await attempt(() => call('tools'));
   if (!t || P.tab !== 'tools') return;
   const main = frame('Tools', { action: h('button', { class: 'btn sm', onclick: viewTools }, 'Refresh') });
-  main.append(h('div', { class: 'row seg' }, ...[['connectors', 'Connectors'], ['skills', 'Skills'], ['plugins', 'Plugins']].map(([id, label]) => h('button', { class: 'btn sm' + (P.sub === id ? ' primary' : ''), onclick: () => { P.sub = id; viewTools(); } }, label))));
+  main.append(h('div', { class: 'row seg' }, ...[['connectors', 'Connectors'], ['skills', 'Skills'], ['plugins', 'Plugins'], ['audit', 'Activity']].map(([id, label]) => h('button', { class: 'btn sm' + (P.sub === id ? ' primary' : ''), onclick: () => { P.sub = id; viewTools(); } }, label))));
   const flip = (call_, item, extra) => attempt(async () => { await call(call_, { id: item.id, enabled: !item.enabled }); await viewTools(); });
+  if (P.sub === 'audit') { await phoneAudit(main); return; }
   if (P.sub === 'connectors') {
     main.append(h('div', { class: 'muted' }, 'Connectors give the model things it can use on your PC. Adding or signing in to one is done on the PC.'));
     const groups = [['Switched on', t.connectors.filter((c) => c.enabled)], ['Switched off', t.connectors.filter((c) => !c.enabled)]];
@@ -804,6 +820,15 @@ async function viewModels() {
   if (colibri?.enabled && colibri.installed) main.append(h('div', { class: 'card' }, h('b', {}, 'Colibri'),
     h('div', { class: 'muted' }, colibri.loading ? `Loading ${colibri.loading}…` : colibri.running ? `Running ${colibri.models.join(', ')}` : 'Not running'),
     colibri.running || colibri.loading ? null : h('button', { class: 'btn sm primary', onclick: () => attempt(async () => { await call('colibriStart'); toast('Starting Colibri. This takes a minute or two.'); }) }, 'Start')));
+  const gpu = await attempt(() => call('gpuStatus'));
+  if (gpu && P.tab === 'models') {
+    const live = (gpu.jobs || []).filter((j) => ['waiting', 'queued', 'running'].includes(j.status)), done = (gpu.jobs || []).filter((j) => !live.includes(j)).slice(0, 4);
+    main.append(h('div', { class: 'card stack', dataset: { gpuCard: '1' } }, h('b', {}, 'Graphics card'),
+      h('div', { class: 'muted' }, `${gpu.vram ? `${(gpu.vram.usedMB / 1024).toFixed(1)} of ${(gpu.vram.totalMB / 1024).toFixed(0)} GB in use. ` : ''}${gpu.busy ? gpu.holder + ' is using it.' : gpu.colibri.running ? 'Colibri has it.' : gpu.comfy.running ? 'ComfyUI has it.' : 'Nothing is using it.'}`),
+      ...live.map((j) => h('div', { class: 'row' }, h('span', { class: 'grow one' }, `${j.title} · ${j.status}`), h('button', { class: 'btn sm danger', onclick: () => attempt(async () => { await call('jobStop', { id: j.id }); await viewModels(); }) }, 'Stop'))),
+      ...done.map((j) => h('div', { class: 'muted one' }, `${j.title} · ${j.status}`)),
+      h('button', { class: 'btn sm', onclick: () => attempt(async () => { const r = await call('gpuFree'); toast(r.ok ? (r.did.length ? r.did.join(', ') : 'Nothing was loaded') : r.error); await viewModels(); }) }, 'Free the GPU now')));
+  }
   const loaded = models.filter((m) => m.loaded);
   main.append(h('h3', {}, 'In memory now'), ...(loaded.length ? loaded.map((m) => h('div', { class: 'card row' }, h('span', { class: 'grow one' }, m.display),
     h('button', { class: 'btn sm', onclick: () => attempt(async () => { if (!(await confirmBox('Unload this model?', m.provider === 'colibri' ? 'This stops Colibri.' : 'It loads again the next time you use it.', 'Unload', false))) return; await call('unload', { name: m.name }); await viewModels(); }) }, 'Unload'))) : [h('div', { class: 'muted' }, 'Nothing is loaded.')]));

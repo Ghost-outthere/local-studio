@@ -301,6 +301,7 @@ async function toolsPopover(anchor) {
       syncControls();
     })));
   }
+  if (on.some((c) => c.id === 'shell') && !off.has('shell')) body.append(shellLimitsSection(S.chat));
   body.append(h('div', { class: 'row', style: { marginTop: '10px' } },
     h('button', { class: 'btn sm', onclick: () => { closePopover(); go('connectors'); } }, 'Manage connectors'),
     h('button', { class: 'btn sm', onclick: () => { closePopover(); go('skills'); } }, 'Skills')));
@@ -764,8 +765,12 @@ function toolCard(tc, res, live, active) {
     h('summary', {}, icon('tool', 14), h('span', { class: 'nm' }, prettyTool(tc.name)), h('span', { class: 'ar' }, argPreview(tc.args)), h('span', { class: 'pill ' + pill[0] }, pill[1])),
     h('div', { class: 'lbl' }, 'Arguments'), h('pre', {}, JSON.stringify(tc.args || {}, null, 2)));
   if (res) d.append(h('div', { class: 'lbl' }, 'Result'), h('pre', {}, res.content || '(empty)'));
-  if (res?.gen?.length) return h('div', {}, d, genImages(res.gen, null));
-  return d;
+  const undoRow = res?.undo ? (() => {
+    const same = (S.chat?.messages || []).filter((m) => m.role === 'tool' && m.undo && m.turn && m.turn === res.turn);
+    return h('div', { class: 'row', style: { gap: '8px', margin: '2px 0 6px 4px' } }, undoButton(res.undo), same.length > 1 && same[same.length - 1].id === res.id ? undoTurnButton(res.turn, same.length) : null);
+  })() : null;
+  if (res?.gen?.length) return h('div', {}, d, genImages(res.gen, null), undoRow);
+  return undoRow ? h('div', {}, d, undoRow) : d;
 }
 
 // when a message was written, e.g. "Dec 14, 2026, 10:41 PM"
@@ -861,6 +866,7 @@ function approvalCard(a) {
   return h('div', { class: 'approval' },
     h('div', { style: { fontWeight: 600 } }, `Allow “${prettyTool(a.name)}”?`),
     h('div', { class: 'muted', style: { fontSize: '12.5px' } }, `${a.connector} wants to ${a.risk === 'read' ? 'read data' : 'take an action'} on your behalf.`),
+    a.why ? h('div', { class: 'notice', style: { margin: '6px 0' } }, 'This chat\'s shell limits want you to look at this one: ' + a.why) : null,
     h('pre', {}, JSON.stringify(a.args || {}, null, 2)),
     h('div', { class: 'row' }, btn('Allow once', 'once', 'primary'), btn('Allow for this chat', 'always'), btn('Deny', 'deny', 'danger')));
 }

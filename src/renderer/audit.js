@@ -1,0 +1,167 @@
+// Audit screen (what the models did through tools), the GPU chip and panel, undo buttons and per-chat shell limits.
+
+const auditWhen = (t) => new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' });
+const AUDIT = { filter: 'flagged', q: '' };
+
+// one line that says what a call did, in plain words
+function auditSummary(r) {
+  const a = r.args || {};
+  if (a._clipped) return a._clipped.slice(0, 160);
+  if (a.command) return a.command;
+  if (a.path) return (r.tool === 'write_file' ? 'write ' : r.tool === 'edit_file' ? 'edit ' : r.tool === 'read_file' ? 'read ' : '') + a.path;
+  const first = Object.values(a).find((v) => typeof v === 'string' && v);
+  return first ? String(first) : '';
+}
+
+async function viewAudit() {
+  const rows = await api('audit:list', { limit: 400, filter: AUDIT.filter, q: AUDIT.q });
+  const st = await api('audit:stats');
+  const el = page('Audit', 'Everything the models did through tools: shell commands, file changes and connector calls. Risky ones are flagged so you can look at them. Kept on this PC only.', h('button', { class: 'btn', onclick: async () => { if (await confirmBox('Clear the audit log?', 'This only removes the record. It does not undo anything the models did.', 'Clear')) { await api('audit:clear'); viewAudit(); } } }, icon('trash', 14), 'Clear'));
+  const box = $('.page-in', el);
+  const tile = (n, l, bad) => h('div', { class: 'card', style: { flex: 1, textAlign: 'center', padding: '12px' } }, h('div', { style: { fontSize: '24px', fontWeight: 650, color: bad && n ? 'var(--danger)' : '' } }, String(n)), h('div', { class: 'faint', style: { fontSize: '12.5px' } }, l));
+  box.append(h('div', { class: 'row', style: { gap: '10px', margin: '6px 0 12px' } }, tile(st.total, 'calls in the last 24 hours'), tile(st.flagged, 'flagged', true), tile(st.denied, 'you said no')));
+  const chips = [['flagged', 'Flagged'], ['all', 'Everything'], ['shell', 'Shell'], ['files', 'Files'], ['denied', 'Denied']];
+  const search = h('input', { placeholder: 'Search commands, files, chats', value: AUDIT.q, style: { flex: 1, minWidth: '160px' }, dataset: { auditSearch: '1' } });
+  search.addEventListener('input', debounce(() => { AUDIT.q = search.value; viewAudit(); }, 350));
+  if (AUDIT.q) setTimeout(() => { search.focus(); search.setSelectionRange(search.value.length, search.value.length); }, 0); // keep typing after the list redraws
+  box.append(h('div', { class: 'row', style: { gap: '8px', marginBottom: '12px', flexWrap: 'wrap' } },
+    ...chips.map(([k, l]) => h('button', { class: 'btn sm' + (AUDIT.filter === k ? ' primary' : ''), dataset: { auditFilter: k }, onclick: () => { AUDIT.filter = k; viewAudit(); } }, l)), search));
+  if (!rows.length) { box.append(emptyState(AUDIT.filter === 'flagged' && !AUDIT.q ? 'Nothing flagged' : 'Nothing here', AUDIT.filter === 'flagged' && !AUDIT.q ? 'No model has done anything that looks risky. Choose Everything to see every call.' : 'No calls match.')); return; }
+  const list = h('div', { style: { display: 'grid', gap: '6px' }, dataset: { auditList: '1' } });
+  for (const r of rows) {
+    const d = h('details', { class: 'tool', dataset: { audit: r.tool } },
+      h('summary', {}, icon(/^(run_command|run_gpu_job|start_gpu_job)$/.test(r.tool) ? 'tool' : /file|dir|text/.test(r.tool) ? 'file' : 'plug', 14),
+        h('span', { class: 'nm' }, r.tool.replace(/_/g, ' ')), h('span', { class: 'ar' }, auditSummary(r).replace(/\s+/g, ' ').slice(0, 160)),
+        r.flag ? h('span', { class: 'pill err', title: 'Flagged because it ' + r.flag }, 'flagged: ' + r.flag.split(',')[0]) : null,
+        r.decision === 'deny' ? h('span', { class: 'pill warn' }, 'denied') : r.decision === 'auto' ? h('span', { class: 'pill' }, 'allowed by chat limits') : null,
+        h('span', { class: 'faint', style: { fontSize: '11.5px', flex: 'none' } }, auditWhen(r.t))),
+      r.flag ? h('div', { class: 'errbox', style: { margin: '6px 0' } }, 'Flagged because it ' + r.flag + '.') : null,
+      h('div', { class: 'lbl' }, `${r.connector || 'Connector'} · ${r.chat || 'a chat'}${r.model ? ' · ' + r.model.replace(/^colibri::/, 'Colibri ') : ''}${r.unattended ? ' · scheduled run' : ''}`),
+      h('div', { class: 'lbl' }, 'What it asked for'), h('pre', {}, JSON.stringify(r.args || {}, null, 2)),
+      r.result ? h('div', { class: 'lbl' }, 'What came back') : null, r.result ? h('pre', {}, r.result) : null,
+      h('div', { class: 'row', style: { gap: '8px', marginTop: '6px' } },
+        r.chatId ? h('button', { class: 'btn sm', onclick: () => openChat(r.chatId) }, 'Open the chat') : null,
+        r.undo ? undoButton(r.undo) : null));
+    list.append(d);
+  }
+  box.append(list);
+}
+
+// ---------- undo ----------
+function undoButton(id, label = 'Undo this change') {
+  const b = h('button', { class: 'btn sm', dataset: { undo: id }, title: 'Put the file back as it was before the model changed it' }, icon('refresh', 13), label);
+  b.onclick = async (e) => {
+    e.stopPropagation();
+    let r = await api('undo:restore', { id });
+    if (r.changed && await confirmBox('The file changed since', r.error + '\n\nUndo anyway?', 'Undo anyway', true)) r = await api('undo:restore', { id, force: true });
+    if (r.ok) { b.disabled = true; clear(b).append(icon('check', 13), r.removed ? 'Removed' : 'Restored'); toast(r.removed ? 'The new file was removed' : 'The file was put back as it was'); }
+    else if (!r.changed) { toast(r.error || 'Could not undo', 'err'); if (/already/i.test(r.error || '')) { b.disabled = true; b.textContent = 'Already undone'; } }
+  };
+  return b;
+}
+function undoTurnButton(turn, n) {
+  const b = h('button', { class: 'btn sm', dataset: { undoTurn: turn }, title: 'Undo every file change this reply made' }, icon('refresh', 13), `Undo all ${n} changes from this reply`);
+  b.onclick = async () => {
+    if (!(await confirmBox('Undo this whole reply?', `This puts back ${n} file change(s) the model made in this reply.`, 'Undo all', false))) return;
+    const r = await api('undo:restoreTurn', { turn });
+    const stuck = r.skipped.filter((s) => s.changed);
+    toast(`${r.restored} change(s) undone` + (r.skipped.length ? `, ${r.skipped.length} left alone (${r.skipped[0].error})` : ''), r.skipped.length ? 'err' : '');
+    if (stuck.length && await confirmBox('Files changed since', `${stuck.length} file(s) were changed after the model wrote them. Undo them anyway and lose those later changes?`, 'Undo anyway', true)) { await api('undo:restoreTurn', { turn, force: true }); toast('Undone'); }
+    b.disabled = true;
+  };
+  return b;
+}
+
+// ---------- GPU chip and panel ----------
+const GPU = { st: null, timer: 0 };
+const mb = (n) => (n >= 1024 ? (n / 1024).toFixed(1) + ' GB' : n + ' MB');
+function gpuLine(st) {
+  if (!st) return 'GPU';
+  const who = st.busy ? 'job running' : st.colibri.running ? 'Colibri' : st.comfy.running ? 'ComfyUI' : 'free';
+  return `GPU · ${who}${st.vram ? ` · ${(st.vram.usedMB / 1024).toFixed(1)}/${(st.vram.totalMB / 1024).toFixed(0)} GB` : ''}`;
+}
+async function refreshGpuChip() {
+  const chip = $('#gpuChip'); if (!chip) return;
+  try {
+    GPU.st = await api('gpu:status');
+    const st = GPU.st, pct = st.vram ? st.vram.usedMB / st.vram.totalMB : 0;
+    clear(chip).append(icon('cpu', 13), h('span', {}, gpuLine(st).replace(/^GPU · /, '')));
+    chip.classList.toggle('busy', st.busy || st.runningJobs > 0);
+    chip.classList.toggle('hot', pct > 0.9);
+    chip.title = 'Who has the graphics card, and background jobs. Click for details.';
+  } catch { /* the app is closing */ }
+}
+function startGpuChip() {
+  const chip = $('#gpuChip'); if (!chip) return;
+  chip.onclick = () => gpuPanel(chip);
+  refreshGpuChip();
+  clearInterval(GPU.timer); GPU.timer = setInterval(() => { if (!document.hidden) refreshGpuChip(); }, 6000);
+  window.ls.on('gpu:changed', debounce(() => { refreshGpuChip(); if ($('[data-gpu-panel]')) gpuPanel(chip, true); }, 300));
+}
+async function gpuPanel(anchor, refresh) {
+  const st = await api('gpu:status'); GPU.st = st;
+  const body = h('div', { dataset: { gpuPanel: '1' }, style: { padding: '12px 14px', width: '370px', maxHeight: '70vh', overflowY: 'auto' } });
+  const pct = st.vram ? Math.round((st.vram.usedMB / st.vram.totalMB) * 100) : 0;
+  body.append(h('div', { style: { fontWeight: 650, marginBottom: '6px' } }, st.vram ? st.vram.name : 'Graphics card'));
+  if (st.vram) body.append(h('div', { class: 'bar', style: { height: '8px', marginBottom: '4px' } }, h('i', { style: { width: pct + '%', background: pct > 90 ? 'var(--danger)' : '' } })), h('div', { class: 'faint', style: { fontSize: '12px', marginBottom: '8px' } }, `${mb(st.vram.usedMB)} used of ${mb(st.vram.totalMB)} (${pct}%)`));
+  else body.append(h('div', { class: 'faint', style: { fontSize: '12px', marginBottom: '8px' } }, 'Memory use is not available (needs an NVIDIA card).'));
+  const line = (name, on, extra) => h('div', { class: 'row', style: { padding: '3px 0' } }, h('span', { style: { width: '8px', height: '8px', borderRadius: '50%', flex: 'none', background: on ? 'var(--ok, #3fb950)' : 'var(--border)' } }), h('span', { style: { flex: 1 } }, name), h('span', { class: 'faint', style: { fontSize: '12px' } }, extra));
+  body.append(line('Colibri (chat model)', st.colibri.running, st.colibri.running ? (st.colibri.active ? 'answering' : 'idle') : 'not loaded'), line('ComfyUI (pictures and video)', st.comfy.running, st.comfy.running ? 'running' : 'not running'));
+  if (st.busy) body.append(h('div', { class: 'notice', style: { margin: '8px 0' } }, `${st.holder} is using the card. Colibri chats wait until it finishes.`));
+  body.append(h('div', { class: 'row', style: { gap: '8px', margin: '10px 0' } },
+    h('button', { class: 'btn sm', dataset: { gpuFree: '1' }, title: 'Unload Colibri, ComfyUI’s models and any loaded Ollama models', onclick: async (e) => {
+      const b = e.currentTarget; b.disabled = true;
+      try { const r = await api('gpu:free', {}); if (r.ok) toast(r.did.length ? r.did.join(', ') : 'Nothing was loaded'); else toast(r.error, 'err'); } catch (err) { toast(cleanErr(err), 'err'); }
+      closePopover(); refreshGpuChip();
+    } }, 'Free the GPU now'),
+    h('button', { class: 'btn sm', onclick: () => { closePopover(); go('models'); } }, 'Models')));
+  // background jobs
+  body.append(h('div', { class: 'field-l', style: { margin: '10px 0 4px' } }, 'Background GPU jobs'));
+  if (!st.jobs.length) body.append(h('div', { class: 'faint', style: { fontSize: '12.5px' } }, 'None yet. When a model starts one, it shows here with a Stop button, and you get a message when it finishes.'));
+  for (const j of st.jobs) {
+    const live = ['waiting', 'queued', 'running'].includes(j.status);
+    body.append(h('div', { class: 'card', dataset: { job: j.id }, style: { padding: '8px 10px', marginBottom: '6px' } },
+      h('div', { class: 'row' }, h('b', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, j.title),
+        h('span', { class: 'pill ' + ({ done: 'ok', failed: 'err', running: 'acc' }[j.status] || 'warn') }, j.status),
+        live ? h('button', { class: 'btn sm danger', onclick: async () => { await api('jobs:stop', { id: j.id }); gpuPanel(anchor, true); } }, 'Stop') : null),
+      h('div', { class: 'faint', style: { fontSize: '12px' } }, `${j.note} ${j.ended ? ago(j.ended) : j.begun ? 'running ' + Math.max(1, Math.round((Date.now() - j.begun) / 60000)) + ' min' : ''}`.trim()),
+      !live && j.tail ? h('details', {}, h('summary', { class: 'faint', style: { fontSize: '12px', cursor: 'pointer' } }, 'End of its output'), h('pre', { style: { maxHeight: '140px', overflow: 'auto', fontSize: '11.5px' } }, j.tail.slice(-1200))) : null,
+      j.chatId ? h('button', { class: 'btn sm ghost', style: { marginTop: '4px' }, onclick: () => { closePopover(); openChat(j.chatId); } }, 'Open the chat') : null));
+  }
+  if (st.jobs.some((j) => !['waiting', 'queued', 'running'].includes(j.status))) body.append(h('button', { class: 'btn sm ghost', onclick: async () => { await api('jobs:clear'); gpuPanel(anchor, true); } }, 'Clear finished'));
+  // settings that belong here
+  body.append(h('div', { class: 'field-l', style: { margin: '12px 0 4px' } }, 'Sharing'),
+    h('div', { class: 'row', style: { padding: '3px 0' } }, h('span', { style: { flex: 1 } }, 'Switch Colibri and ComfyUI for me'), toggle(st.handoff, async (v) => { await api('gpu:set', { handoff: v }); refreshGpuChip(); })),
+    h('div', { class: 'row', style: { padding: '3px 0' } }, h('span', { style: { flex: 1 } }, 'Unload Colibri when idle for'),
+      (() => { const sel = h('select', { dataset: { idleSel: '1' }, onchange: async () => { await api('gpu:set', { idleMin: +sel.value }); toast(+sel.value ? `Colibri will unload after ${sel.value} idle minutes. It starts again when you use it.` : 'Colibri stays loaded'); } }); [[0, 'Never'], [5, '5 minutes'], [10, '10 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, '1 hour']].forEach(([v, l]) => sel.append(h('option', { value: v, selected: v === st.idleMin }, l))); return sel; })()));
+  if (refresh && $('[data-gpu-panel]')) { const old = $('[data-gpu-panel]'); old.replaceWith(body); return; }
+  popover(anchor, body, { align: 'left', up: true });
+}
+
+// ---------- shell limits for one chat (shown in the Connectors popover) ----------
+function shellLimitsSection(chat) {
+  const cur = chat.shell || { mode: 'ask', allow: [] };
+  const wrap = h('div', { dataset: { shellLimits: '1' }, style: { marginTop: '12px', paddingTop: '10px', borderTop: '1px solid var(--border)' } });
+  const draw = () => {
+    clear(wrap);
+    const sel = h('select', { style: { width: '100%' }, dataset: { shellMode: '1' }, onchange: async () => { cur.mode = sel.value; await save(); draw(); } },
+      h('option', { value: 'ask', selected: cur.mode === 'ask' }, 'Ask me every time'),
+      h('option', { value: 'project', selected: cur.mode === 'project' }, 'Run without asking, only inside the project folder'),
+      h('option', { value: 'allow', selected: cur.mode === 'allow' }, 'Run without asking, only these commands'));
+    wrap.append(h('div', { class: 'field-l', style: { marginBottom: '6px' } }, 'Shell commands in this chat'), sel);
+    if (cur.mode === 'project') wrap.append(h('p', { class: 'faint', style: { fontSize: '12px', margin: '6px 0 0' } }, chat.project ? `Plain commands run in ${chat.project} without asking. Anything that reaches outside it, deletes things, installs software or looks risky still asks. This is a guard rail, not a sandbox.` : 'This chat has no project folder yet, so everything still asks. Add a folder from the + menu first.'));
+    if (cur.mode === 'allow') {
+      const ta = h('textarea', { rows: 4, style: { width: '100%', marginTop: '6px', fontFamily: 'ui-monospace, Consolas, monospace', fontSize: '12px' }, placeholder: 'One command start per line, for example:\npython render_wan.py\nGet-ChildItem', dataset: { shellAllow: '1' } }, (cur.allow || []).join('\n'));
+      ta.addEventListener('change', async () => { cur.allow = ta.value.split(/\r?\n/); await save(); toast('Saved'); });
+      wrap.append(ta, h('p', { class: 'faint', style: { fontSize: '12px', margin: '6px 0 0' } }, 'A command runs without asking only if it starts with one of these lines and does not chain, redirect or look risky.'));
+    }
+  };
+  const save = async () => { const c = await api('chats:update', { id: chat.id, patch: { shell: { mode: cur.mode, allow: cur.allow || [] } } }); chat.shell = c.shell; };
+  draw();
+  return wrap;
+}
+
+// the menu number: calls flagged in the last day
+async function refreshAuditCount() {
+  try { const st = await api('audit:stats'); S.auditFlagged = st.flagged || 0; if (typeof renderNav === 'function') renderNav(); } catch {}
+}

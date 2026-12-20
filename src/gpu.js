@@ -8,6 +8,33 @@ const comfy = require('./comfy');
 
 const enabled = () => store.getSettings().gpuHandoff !== false;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const abortErr = () => Object.assign(new Error('Stopped'), { name: 'AbortError' });
+
+// ---- one job at a time on the graphics card ----
+let holder = null; const waiters = [];
+const busy = () => !!holder || waiters.length > 0;
+const holderLabel = () => holder?.label || waiters[0]?.label || '';
+function acquire(label, { signal, notice } = {}) {
+  return new Promise((resolve, reject) => {
+    const me = { label, since: 0 };
+    const release = () => { if (holder === me) { holder = null; const n = waiters.shift(); if (n) n.grant(); } };
+    me.grant = () => { holder = me; me.since = Date.now(); resolve(release); };
+    if (signal?.aborted) return reject(abortErr());
+    if (!holder) return me.grant();
+    notice?.(`Waiting for the graphics card: ${holder.label} is using it…`);
+    waiters.push(me);
+    signal?.addEventListener('abort', () => { const i = waiters.indexOf(me); if (i >= 0) { waiters.splice(i, 1); reject(abortErr()); } }, { once: true });
+  });
+}
+// a chat that needs Colibri waits here while a job holds the card, so the two never load together
+async function waitIdle({ signal, notice } = {}) {
+  let said = false;
+  while (busy()) {
+    if (signal?.aborted) throw abortErr();
+    if (!said) { said = true; notice?.(`Waiting for the graphics card: ${holderLabel()} is using it. Colibri comes back when it finishes. Press stop to give up waiting.`); }
+    await sleep(1000);
+  }
+}
 
 // Make room for ComfyUI. Returns what was unloaded, for the message that goes back to the model.
 async function makeRoom({ chat, notice } = {}) {
@@ -19,7 +46,9 @@ async function makeRoom({ chat, notice } = {}) {
   const mine = backends.owns(chat?.model);
   if (!mine && (st.health?.active || st.health?.queued)) { did.note = 'Colibri is busy with another request, so it was left running'; return did; }
   notice?.('Unloading Colibri so ComfyUI can use the graphics card…');
-  await backends.stop();
+  try { await backends.stop(); } catch (e) { did.note = `Colibri could not be unloaded (${String(e.message || e).slice(0, 120)}), so the card may be too full`; return did; }
+  // it can return before the server has gone, or Colibri may have been started from a window this app cannot stop
+  if ((await backends.status({ quick: true }).catch(() => ({ running: false }))).running) { did.note = 'Colibri did not unload (it may have been started outside A. I. Studio), so the card may be too full for ComfyUI'; return did; }
   did.colibri = true;
   await sleep(1500); // let the card hand its memory back
   return did;
@@ -27,14 +56,17 @@ async function makeRoom({ chat, notice } = {}) {
 
 // Run fn with the graphics card to ComfyUI. needComfy starts the configured ComfyUI if it is not already up,
 // and closes it again afterwards only if this call started it.
-async function withGpu({ chat, notice, needComfy = true }, fn) {
-  const did = await makeRoom({ chat, notice });
+async function withGpu({ chat, notice, needComfy = true, label = 'a ComfyUI job', signal }, fn) {
+  const release = await acquire(label, { signal, notice });
+  let did;
+  try { did = await makeRoom({ chat, notice }); } catch (e) { release(); throw e; }
   did.startedComfy = false;
   try {
     if (needComfy && !(await comfy.status()).running) { await comfy.start(notice); did.startedComfy = true; }
     return await fn(did);
   } finally {
     if (did.startedComfy) { notice?.('Closing ComfyUI so the chat model can come back…'); await comfy.stop().catch(() => {}); await sleep(1500); }
+    release();
   }
 }
 
@@ -70,7 +102,7 @@ async function runJob({ command, cwd, start_comfyui, minutes }, { signal, chat, 
   if (!String(command || '').trim()) throw new Error('Give the PowerShell command that does the job.');
   const comfyOn = start_comfyui !== false && comfy_enabled();
   let res, did;
-  await withGpu({ chat, notice, needComfy: comfyOn }, async (d) => {
+  await withGpu({ chat, notice, needComfy: comfyOn, signal, label: 'a GPU job from the chat' }, async (d) => {
     did = d;
     notice?.('Running the job… this can take a long time. You can keep using A. I. Studio meanwhile.');
     res = await runCommand({ command, cwd, minutes, signal });
@@ -80,4 +112,54 @@ async function runJob({ command, cwd, start_comfyui, minutes }, { signal, chat, 
 }
 const comfy_enabled = () => store.getSettings().comfyEnabled !== false;
 
-module.exports = { enabled, makeRoom, withGpu, summary, runCommand, runJob };
+// ---- what the graphics card is doing, for the GPU panel ----
+let vramAt = 0, vramLast = null;
+function vram() {
+  if (Date.now() - vramAt < 2000) return Promise.resolve(vramLast);
+  return new Promise((resolve) => {
+    execFile('nvidia-smi', ['--query-gpu=name,memory.used,memory.total', '--format=csv,noheader,nounits'], { timeout: 4000, windowsHide: true }, (err, out) => {
+      vramAt = Date.now();
+      const m = !err && String(out).trim().split(/\r?\n/)[0].split(',').map((s) => s.trim());
+      vramLast = m && m.length >= 3 && +m[2] ? { name: m[0], usedMB: +m[1], totalMB: +m[2] } : null;
+      resolve(vramLast);
+    });
+  });
+}
+async function status() {
+  const [col, cmf, mem] = await Promise.all([backends.status({ quick: true }).catch(() => ({ running: false })), comfy.status().catch(() => ({ running: false })), vram()]);
+  return {
+    vram: mem, handoff: enabled(), holder: holderLabel(), busy: busy(),
+    colibri: { running: !!col.running, active: col.health?.active || 0, queued: col.health?.queued || 0, model: (col.models || [])[0] || '' },
+    comfy: { running: !!cmf.running },
+    idleMin: Math.max(0, +store.getSettings().colibriIdleMin || 0),
+  };
+}
+// Give Colibri's memory back after it has sat idle for the minutes set in Settings (0 = never).
+// usedByChat() says whether a chat that uses Colibri is mid-reply. Resolves true when Colibri was unloaded.
+async function idleCheck(usedByChat = () => false) {
+  const min = Math.max(0, +store.getSettings().colibriIdleMin || 0);
+  if (!min || busy()) return false;
+  const st = await backends.status({ quick: true }).catch(() => ({ running: false }));
+  if (!st.running) return false;
+  if (st.health?.active || st.health?.queued || usedByChat()) { backends.touch(); return false; }
+  if (backends.idleFor() < min * 60000) return false;
+  await backends.stop();
+  return true;
+}
+// "Free the GPU now": unload everything that is not in the middle of work
+async function freeNow({ force = false } = {}) {
+  const did = [];
+  if (busy() && !force) return { ok: false, error: `${holderLabel()} is using the graphics card. Stop it first, or wait until it finishes.`, did };
+  const col = await backends.status({ quick: true }).catch(() => ({ running: false }));
+  if (col.running) {
+    if ((col.health?.active || col.health?.queued) && !force) return { ok: false, error: 'Colibri is answering a request right now. Wait until it finishes, or stop that reply first.', did };
+    await backends.stop(); did.push('Colibri unloaded');
+  }
+  const cmf = await comfy.status().catch(() => ({ running: false }));
+  if (cmf.running) { await comfy.freeModels().catch(() => {}); did.push('ComfyUI models unloaded'); }
+  try { const ollama = require('./ollama'); const loaded = (await ollama.ps()).models || []; for (const m of loaded) await ollama.unload(m.name).catch(() => {}); if (loaded.length) did.push(`${loaded.length} Ollama model(s) unloaded`); } catch {}
+  vramAt = 0;
+  return { ok: true, did };
+}
+
+module.exports = { idleCheck, enabled, makeRoom, withGpu, summary, runCommand, runJob, acquire, waitIdle, busy, holderLabel, status, freeNow };

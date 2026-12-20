@@ -135,7 +135,7 @@ const BUILTIN = {
       parameters: { type: 'object', properties: { prompt: { type: 'string', description: 'What to draw, in detail' }, negative_prompt: { type: 'string', description: 'What to avoid (optional)' }, width: { type: 'number', description: 'Pixels, multiple of 8 (optional)' }, height: { type: 'number', description: 'Pixels, multiple of 8 (optional)' } }, required: ['prompt'] },
       run: async ({ prompt, negative_prompt, width, height }, { signal, chat, notice }) => {
         const gpu = require('./gpu'); let did = {};
-        const img = await gpu.withGpu({ chat, notice }, (d) => { did = d; return require('./comfy').generate({ prompt, negative: negative_prompt || '', width, height }, { signal, onStatus: notice }); });
+        const img = await gpu.withGpu({ chat, notice, signal, label: 'a picture job' }, (d) => { did = d; return require('./comfy').generate({ prompt, negative: negative_prompt || '', width, height }, { signal, onStatus: notice }); });
         return { text: `Image generated and shown to the user (${img.width}x${img.height}, ${Math.round(img.ms / 1000)}s). Briefly say what you made. ${gpu.summary(did)}`.trim(), gen: [img] };
       },
     }, {
@@ -144,7 +144,7 @@ const BUILTIN = {
       parameters: { type: 'object', properties: { prompt: { type: 'string', description: 'What happens in the clip, in detail' }, negative_prompt: { type: 'string' } }, required: ['prompt'] },
       run: async ({ prompt, negative_prompt }, { signal, chat, notice }) => {
         const gpu = require('./gpu'); let did = {};
-        const v = await gpu.withGpu({ chat, notice }, (d) => { did = d; return require('./comfy').generate({ kind: 'video', prompt, negative: negative_prompt || '' }, { signal, onStatus: notice }); });
+        const v = await gpu.withGpu({ chat, notice, signal, label: 'a video job' }, (d) => { did = d; return require('./comfy').generate({ kind: 'video', prompt, negative: negative_prompt || '' }, { signal, onStatus: notice }); });
         return { text: `Video generated and shown to the user (${v.secs}s, ${v.width}x${v.height}). Briefly say what you made. ${gpu.summary(did)}`.trim(), gen: [v] };
       },
     }],
@@ -177,9 +177,10 @@ const BUILTIN = {
         parameters: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'] },
         run: async ({ path: p, content }, ctx) => {
           const abs = safePath(p, ctx?.chat);
-          fs.mkdirSync(path.dirname(abs), { recursive: true });
-          fs.writeFileSync(abs, String(content ?? ''));
-          return `Wrote ${Buffer.byteLength(String(content ?? ''))} bytes to ${abs}`;
+          const undo = require('./undo'), uid = undo.snap(abs, { chat: ctx?.chat, turn: ctx?.turn });
+          try { fs.mkdirSync(path.dirname(abs), { recursive: true }); fs.writeFileSync(abs, String(content ?? '')); } catch (e) { if (uid) undo.drop(uid); throw e; }
+          if (uid) undo.done(uid, abs);
+          return { text: `Wrote ${Buffer.byteLength(String(content ?? ''))} bytes to ${abs}`, undo: uid || undefined };
         },
       },
       {
@@ -217,8 +218,10 @@ const BUILTIN = {
           const n = old_text ? cur.split(old_text).length - 1 : 0;
           if (n === 0) throw new Error('old_text was not found in the file. Read the file again and copy the text exactly.');
           if (n > 1) throw new Error(`old_text appears ${n} times; add more surrounding lines so it matches once.`);
-          fs.writeFileSync(abs, cur.replace(old_text, () => String(new_text ?? '')));
-          return `Edited ${abs}`;
+          const undo = require('./undo'), uid = undo.snap(abs, { chat: ctx?.chat, turn: ctx?.turn });
+          try { fs.writeFileSync(abs, cur.replace(old_text, () => String(new_text ?? ''))); } catch (e) { if (uid) undo.drop(uid); throw e; }
+          if (uid) undo.done(uid, abs);
+          return { text: `Edited ${abs}`, undo: uid || undefined };
         },
       },
     ],
@@ -316,6 +319,23 @@ const BUILTIN = {
       description: 'Run a long PowerShell job that needs the graphics card for ComfyUI (making pictures or video clips). The card is shared with the chat model, so A. I. Studio first unloads the chat model (Colibri), starts ComfyUI, runs your command, closes ComfyUI, and the chat model reloads by itself before your next step. Put the whole batch in ONE command (for example every shot of an episode), because each switch costs a minute or two. Use this instead of run_command for anything that uses ComfyUI. Do not start or stop Colibri or ComfyUI yourself.',
       parameters: { type: 'object', properties: { command: { type: 'string', description: 'The PowerShell command for the whole job' }, cwd: { type: 'string', description: 'Working directory (optional)' }, start_comfyui: { type: 'boolean', description: 'Start ComfyUI first (default true). Use false if the command starts its own ComfyUI.' }, minutes: { type: 'number', description: 'Longest it may run, default 60, at most 240' } }, required: ['command'] },
       run: (args, { signal, chat, notice }) => require('./gpu').runJob(args, { signal, chat, notice, clip }),
+    }, {
+      name: 'start_gpu_job', risk: 'act',
+      description: 'Like run_gpu_job, but the job runs in the background and this returns at once. It starts when your current reply is finished: A. I. Studio then unloads the chat model, runs ComfyUI and the command, gives the card back, and tells the user (and adds a note to this chat) when it is done. Use it for long batches (many minutes) so the user is not left waiting. Tell the user what you started and that they can watch it in the GPU panel. Use gpu_job_status to check on it later.',
+      parameters: { type: 'object', properties: { command: { type: 'string', description: 'The PowerShell command for the whole job' }, title: { type: 'string', description: 'A short name for the job' }, cwd: { type: 'string' }, start_comfyui: { type: 'boolean', description: 'Start ComfyUI first (default true)' }, minutes: { type: 'number', description: 'Longest it may run, default 60, at most 240' } }, required: ['command'] },
+      run: (args, { chat }) => {
+        const j = require('./jobs').start({ ...args, chatId: chat?.id });
+        return `Job "${j.title}" is ${j.status === 'waiting' ? 'queued and starts when this reply ends' : 'starting'} (id ${j.id}). The chat model will be unloaded while it runs and reloads afterwards. Tell the user it is running and where to watch it (the GPU panel).`;
+      },
+    }, {
+      name: 'gpu_job_status', risk: 'read', description: 'Check a background GPU job started with start_gpu_job: its state, notes and the end of its output. Without an id, lists recent jobs.',
+      parameters: { type: 'object', properties: { id: { type: 'string', description: 'Job id (optional)' } } },
+      run: ({ id }) => {
+        const jobs = require('./jobs');
+        if (id) { const j = jobs.get(id); return j ? `${j.title}: ${j.status}. ${j.note}${j.tail ? '\n---\n' + j.tail.slice(-1500) : ''}` : 'No job with that id.'; }
+        const all = jobs.list().slice(0, 8);
+        return all.length ? all.map((j) => `${j.id}  ${j.status.padEnd(11)} ${j.title}`).join('\n') : 'No GPU jobs yet.';
+      },
     }],
   },
 };

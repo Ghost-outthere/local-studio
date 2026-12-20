@@ -4,6 +4,9 @@ const ollama = require('./ollama');
 const tools = require('./tools');
 const rag = require('./rag');
 const backends = require('./backends');
+const audit = require('./audit');
+const gpu = require('./gpu');
+const shellpolicy = require('./shellpolicy');
 const notes = require('./notes');
 
 const MAX_STEPS = 10;
@@ -33,9 +36,9 @@ function systemPrompt(chat, settings, reg, canTools, sources) {
     parts.push('The user attached documents. Excerpts most relevant to their latest message are below. Answer from them directly and cite them like [1]; do not use web or other tools for what the excerpts already answer. If the answer is not in the excerpts, say so instead of guessing.' + '\n\n' +
       sources.map((s, i) => `[${i + 1}] ${s.name}\n${s.text}`).join('\n\n---\n\n'));
   }
-  if (canTools && settings.gpuHandoff !== false && (reg.defs || []).some((d) => /run_gpu_job|generate_(image|video)/.test(d.function?.name || d.name || ''))) {
+  if (canTools && settings.gpuHandoff !== false && (reg.defs || []).some((d) => /run_gpu_job|start_gpu_job|generate_(image|video)/.test(d.function?.name || d.name || ''))) {
     parts.push(backends.owns(chat.model)
-      ? 'The graphics card is shared between you (Colibri) and ComfyUI, and they cannot both fit in its memory. A. I. Studio switches them for you: when you call run_gpu_job, generate_image or generate_video it unloads you, runs the job on ComfyUI, closes ComfyUI, and reloads you before your next step (a minute or two). So never refuse a ComfyUI job because of memory, and never try to stop or start Colibri or ComfyUI yourself. Each switch costs time, so do the whole batch (every picture or clip of an episode) in one run_gpu_job command.'
+      ? 'The graphics card is shared between you (Colibri) and ComfyUI, and they cannot both fit in its memory. A. I. Studio switches them for you: when you call run_gpu_job, generate_image or generate_video it unloads you, runs the job on ComfyUI, closes ComfyUI, and reloads you before your next step (a minute or two). So never refuse a ComfyUI job because of memory, and never try to stop or start Colibri or ComfyUI yourself. Each switch costs time, so do the whole batch (every picture or clip of an episode) in one run_gpu_job command. For a batch that will take many minutes, use start_gpu_job instead: it returns at once, the job starts when your reply is over, and the user is told when it finishes.'
       : 'ComfyUI and the language models share this PC\'s graphics card. A. I. Studio frees the memory for you when you call run_gpu_job, generate_image or generate_video, so never refuse a ComfyUI job because of memory. Do the whole batch in one run_gpu_job command.');
   }
   if (!(canTools && (reg.defs || []).some((d) => /generate_(image|video)/.test(d.function?.name || d.name || '')))) {
@@ -195,6 +198,7 @@ async function summarize(chat, removed, signal) {
 }
 
 async function run({ chat, signal, emit, approve, unattended = false, allowActions = false, useTools = true, without }) {
+  const turn = store.uid(); // everything this reply changes in files can be undone together
   const settings = store.getSettings();
   const info = await ollama.modelInfo(chat.model);
   const noop = () => {};
@@ -215,7 +219,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
 
   try {
     if (String(chat.model).startsWith('comfy::')) throw new Error('This chat uses a video model, which makes videos instead of text replies. Describe the video you want and send it, or pick a language model from the model menu to chat.');
-    if (backends.owns(chat.model)) await backends.ensureRunning((text) => emit({ type: 'notice', text }));
+    if (backends.owns(chat.model)) { await gpu.waitIdle({ signal, notice: (text) => emit({ type: 'notice', text }) }); await backends.ensureRunning((text) => emit({ type: 'notice', text })); }
     await buildReg();
     if (canTools && reg.left.length) emit({ type: 'notice', text: 'Connectors are left out of Colibri chats to keep them quick. To use one, name it in your message (for example “search the web”).' });
     if (chat.library?.length) {
@@ -226,7 +230,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
     }
     for (let step = 0; step < MAX_STEPS; step++) {
       // a tool (a picture or video job) may have unloaded Colibri to free the graphics card: bring it back for this step
-      if (step > 0 && backends.owns(chat.model)) await backends.ensureRunning((text) => emit({ type: 'notice', text }));
+      if (step > 0 && backends.owns(chat.model)) { await gpu.waitIdle({ signal, notice: (text) => emit({ type: 'notice', text }) }); await backends.ensureRunning((text) => emit({ type: 'notice', text })); }
       let sys = systemPrompt(chat, settings, reg, canTools, sources);
       const wire = toWire(chat, info ? !!info.vision : false);
       let numCtx = backends.owns(chat.model) ? (info?.ctx || 8192) : Math.min(chat.numCtx || settings.numCtx || 8192, info?.ctx || 1e9);
@@ -313,23 +317,29 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
 
       for (const tc of asst.tool_calls) {
         const t = reg.byName[tc.name];
-        let result, status = 'done', gen; let frames;
+        let result, status = 'done', gen, undo; let frames;
+        let decision = 'allow', policyNote = '';
         if (!t) { result = `Error: no tool named "${tc.name}" is available.`; status = 'error'; }
         else {
-          const needsOk = t.approval === 'ask' || (t.approval === 'smart' && t.risk !== 'read');
-          let decision = 'allow';
+          let needsOk = t.approval === 'ask' || (t.approval === 'smart' && t.risk !== 'read');
+          // this chat's own limits on shell commands
+          const pol = shellpolicy.check(chat, t.connectorId, t.tool, tc.args || {});
+          if (pol.action === 'deny') { decision = 'deny'; needsOk = false; policyNote = pol.reason; }
+          else if (pol.action === 'auto' && !unattended) { needsOk = false; decision = 'auto'; }
+          if (pol.cwd && !(tc.args || {}).cwd) tc.args = { ...(tc.args || {}), cwd: pol.cwd };
           if (needsOk) {
             if (unattended) decision = allowActions ? 'allow' : 'deny';
-            else decision = await approve({ callId: tc.id, name: tc.name, connector: t.connectorName, tool: t.tool, args: tc.args, risk: t.risk, key: `${t.connectorId}:${t.tool}` });
+            else decision = await approve({ callId: tc.id, name: tc.name, connector: t.connectorName, tool: t.tool, args: tc.args, risk: t.risk, key: `${t.connectorId}:${t.tool}`, why: pol.reason || '' });
           }
-          if (decision === 'deny') { result = unattended ? 'Denied: this scheduled run is not allowed to take actions.' : 'The user denied this tool call.'; status = 'denied'; }
+          if (decision === 'deny') { result = policyNote ? 'Denied by this chat\'s shell limits: ' + policyNote : unattended ? 'Denied: this scheduled run is not allowed to take actions.' : 'The user denied this tool call.'; status = 'denied'; }
           else {
             emit({ type: 'toolRunning', callId: tc.id });
-            try { const rr = await t.run(tc.args || {}, { signal, chat, notice: (text) => emit({ type: 'notice', text }) }); if (rr && typeof rr === 'object' && 'text' in rr) { gen = rr.gen; frames = rr.images?.length ? rr.images : undefined; result = tools.clip(String(rr.text), 24000); } else result = tools.clip(String(rr), 24000); }
+            try { const rr = await t.run(tc.args || {}, { signal, chat, turn, notice: (text) => emit({ type: 'notice', text }) }); if (rr && typeof rr === 'object' && 'text' in rr) { gen = rr.gen; undo = rr.undo; frames = rr.images?.length ? rr.images : undefined; result = tools.clip(String(rr.text), 24000); } else result = tools.clip(String(rr), 24000); }
             catch (e) { if (signal.aborted) throw e; result = 'Error: ' + (e.message || e); status = 'error'; }
           }
         }
-        const tm = { id: store.uid(), role: 'tool', callId: tc.id, name: tc.name, content: result, status, ts: Date.now(), ...(gen ? { gen } : {}), ...(frames ? { images: frames } : {}) };
+        audit.record({ chatId: chat.id, chatTitle: chat.title, model: chat.model, unattended, connector: t?.connectorName || '', tool: t?.tool || tc.name, risk: t?.risk || '', decision, status, args: tc.args, result, undo, project: chat.project });
+        const tm = { id: store.uid(), role: 'tool', callId: tc.id, name: tc.name, content: result, status, ts: Date.now(), ...(gen ? { gen } : {}), ...(frames ? { images: frames } : {}), ...(undo ? { undo, turn } : {}) };
         chat.messages.push(tm);
         store.saveChat(chat);
         emit({ type: 'tool', message: tm });
