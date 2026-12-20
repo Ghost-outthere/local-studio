@@ -33,6 +33,11 @@ function systemPrompt(chat, settings, reg, canTools, sources) {
     parts.push('The user attached documents. Excerpts most relevant to their latest message are below. Answer from them directly and cite them like [1]; do not use web or other tools for what the excerpts already answer. If the answer is not in the excerpts, say so instead of guessing.' + '\n\n' +
       sources.map((s, i) => `[${i + 1}] ${s.name}\n${s.text}`).join('\n\n---\n\n'));
   }
+  if (canTools && settings.gpuHandoff !== false && (reg.defs || []).some((d) => /run_gpu_job|generate_(image|video)/.test(d.function?.name || d.name || ''))) {
+    parts.push(backends.owns(chat.model)
+      ? 'The graphics card is shared between you (Colibri) and ComfyUI, and they cannot both fit in its memory. A. I. Studio switches them for you: when you call run_gpu_job, generate_image or generate_video it unloads you, runs the job on ComfyUI, closes ComfyUI, and reloads you before your next step (a minute or two). So never refuse a ComfyUI job because of memory, and never try to stop or start Colibri or ComfyUI yourself. Each switch costs time, so do the whole batch (every picture or clip of an episode) in one run_gpu_job command.'
+      : 'ComfyUI and the language models share this PC\'s graphics card. A. I. Studio frees the memory for you when you call run_gpu_job, generate_image or generate_video, so never refuse a ComfyUI job because of memory. Do the whole batch in one run_gpu_job command.');
+  }
   if (!(canTools && (reg.defs || []).some((d) => /generate_(image|video)/.test(d.function?.name || d.name || '')))) {
     parts.push('You cannot make pictures or videos in this chat. Never say or imply that you made one. If the user wants one, tell them to type /image or /video followed by a description, or to pick a video model from the model menu. Wan 2.2 and LTX are video models picked from that menu; /image and /video take only a description, never a model name.');
   }
@@ -220,6 +225,8 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
       if (sources.length) emit({ type: 'sources', sources: sources.map((s) => ({ name: s.name, score: s.score })) });
     }
     for (let step = 0; step < MAX_STEPS; step++) {
+      // a tool (a picture or video job) may have unloaded Colibri to free the graphics card: bring it back for this step
+      if (step > 0 && backends.owns(chat.model)) await backends.ensureRunning((text) => emit({ type: 'notice', text }));
       let sys = systemPrompt(chat, settings, reg, canTools, sources);
       const wire = toWire(chat, info ? !!info.vision : false);
       let numCtx = backends.owns(chat.model) ? (info?.ctx || 8192) : Math.min(chat.numCtx || settings.numCtx || 8192, info?.ctx || 1e9);
@@ -318,7 +325,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
           if (decision === 'deny') { result = unattended ? 'Denied: this scheduled run is not allowed to take actions.' : 'The user denied this tool call.'; status = 'denied'; }
           else {
             emit({ type: 'toolRunning', callId: tc.id });
-            try { const rr = await t.run(tc.args || {}, { signal, chat }); if (rr && typeof rr === 'object' && 'text' in rr) { gen = rr.gen; frames = rr.images?.length ? rr.images : undefined; result = tools.clip(String(rr.text), 24000); } else result = tools.clip(String(rr), 24000); }
+            try { const rr = await t.run(tc.args || {}, { signal, chat, notice: (text) => emit({ type: 'notice', text }) }); if (rr && typeof rr === 'object' && 'text' in rr) { gen = rr.gen; frames = rr.images?.length ? rr.images : undefined; result = tools.clip(String(rr.text), 24000); } else result = tools.clip(String(rr), 24000); }
             catch (e) { if (signal.aborted) throw e; result = 'Error: ' + (e.message || e); status = 'error'; }
           }
         }

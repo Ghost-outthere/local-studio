@@ -133,17 +133,19 @@ const BUILTIN = {
       name: 'generate_image', risk: 'act',
       description: 'Generate an image from a detailed text description using the local ComfyUI. The image is shown to the user automatically; do not try to display it yourself. Write a vivid prompt: subject, style, lighting, composition.',
       parameters: { type: 'object', properties: { prompt: { type: 'string', description: 'What to draw, in detail' }, negative_prompt: { type: 'string', description: 'What to avoid (optional)' }, width: { type: 'number', description: 'Pixels, multiple of 8 (optional)' }, height: { type: 'number', description: 'Pixels, multiple of 8 (optional)' } }, required: ['prompt'] },
-      run: async ({ prompt, negative_prompt, width, height }, { signal }) => {
-        const img = await require('./comfy').generate({ prompt, negative: negative_prompt || '', width, height }, { signal });
-        return { text: `Image generated and shown to the user (${img.width}x${img.height}, ${Math.round(img.ms / 1000)}s). Briefly say what you made.`, gen: [img] };
+      run: async ({ prompt, negative_prompt, width, height }, { signal, chat, notice }) => {
+        const gpu = require('./gpu'); let did = {};
+        const img = await gpu.withGpu({ chat, notice }, (d) => { did = d; return require('./comfy').generate({ prompt, negative: negative_prompt || '', width, height }, { signal, onStatus: notice }); });
+        return { text: `Image generated and shown to the user (${img.width}x${img.height}, ${Math.round(img.ms / 1000)}s). Briefly say what you made. ${gpu.summary(did)}`.trim(), gen: [img] };
       },
     }, {
       name: 'generate_video', risk: 'act',
       description: 'Generate a short video clip (a few seconds) from a text description using the local ComfyUI. It takes 10 to 30 minutes and is shown to the user automatically. Describe the subject, action, camera and style.',
       parameters: { type: 'object', properties: { prompt: { type: 'string', description: 'What happens in the clip, in detail' }, negative_prompt: { type: 'string' } }, required: ['prompt'] },
-      run: async ({ prompt, negative_prompt }, { signal }) => {
-        const v = await require('./comfy').generate({ kind: 'video', prompt, negative: negative_prompt || '' }, { signal });
-        return { text: `Video generated and shown to the user (${v.secs}s, ${v.width}x${v.height}). Briefly say what you made.`, gen: [v] };
+      run: async ({ prompt, negative_prompt }, { signal, chat, notice }) => {
+        const gpu = require('./gpu'); let did = {};
+        const v = await gpu.withGpu({ chat, notice }, (d) => { did = d; return require('./comfy').generate({ kind: 'video', prompt, negative: negative_prompt || '' }, { signal, onStatus: notice }); });
+        return { text: `Video generated and shown to the user (${v.secs}s, ${v.width}x${v.height}). Briefly say what you made. ${gpu.summary(did)}`.trim(), gen: [v] };
       },
     }],
   },
@@ -309,6 +311,11 @@ const BUILTIN = {
         ps.on('close', (code) => { clearTimeout(t); resolve(clip(out) + `\n[exit ${code}]`); });
         ps.on('error', (e) => { clearTimeout(t); resolve('Error: ' + e.message); });
       }),
+    }, {
+      name: 'run_gpu_job', risk: 'act',
+      description: 'Run a long PowerShell job that needs the graphics card for ComfyUI (making pictures or video clips). The card is shared with the chat model, so A. I. Studio first unloads the chat model (Colibri), starts ComfyUI, runs your command, closes ComfyUI, and the chat model reloads by itself before your next step. Put the whole batch in ONE command (for example every shot of an episode), because each switch costs a minute or two. Use this instead of run_command for anything that uses ComfyUI. Do not start or stop Colibri or ComfyUI yourself.',
+      parameters: { type: 'object', properties: { command: { type: 'string', description: 'The PowerShell command for the whole job' }, cwd: { type: 'string', description: 'Working directory (optional)' }, start_comfyui: { type: 'boolean', description: 'Start ComfyUI first (default true). Use false if the command starts its own ComfyUI.' }, minutes: { type: 'number', description: 'Longest it may run, default 60, at most 240' } }, required: ['command'] },
+      run: (args, { signal, chat, notice }) => require('./gpu').runJob(args, { signal, chat, notice, clip }),
     }],
   },
 };
