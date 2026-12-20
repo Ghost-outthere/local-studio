@@ -455,6 +455,17 @@ async function openPluginsMenu() {
   popover(C.attachBtn, list, { up: true });
 }
 
+// a sent message shows each attached folder once (with its file count), not every file inside it
+function msgFileChips(files) {
+  const groups = new Map(), out = [];
+  for (const f of files) {
+    if (!f.group) { out.push(h('span', { class: 'pill', title: f.name }, icon('file', 11), f.name)); continue; }
+    groups.set(f.group, [...(groups.get(f.group) || []), f]);
+  }
+  for (const [g, fs] of groups) out.unshift(h('span', { class: 'pill', dataset: { folderpill: g }, title: fs.map((f) => f.name).slice(0, 25).join('\n') + (fs.length > 25 ? '\n…' : '') }, icon('folder', 11), `${g} · ${fs.length} ${fs.length === 1 ? 'file' : 'files'}`));
+  return out;
+}
+
 // ---------- files & folders ----------
 async function pickFiles(kind) {
   let r;
@@ -762,7 +773,7 @@ function renderMsg(m, i, results, isLastAsst) {
     const el = h('div', { class: 'msg user' + (m.starred ? ' starred' : '') },
       shown.length ? h('div', { class: 'imgs' }, shown.map((u) => h('img', { src: u }))) : null,
       m.imageRequest ? h('div', { class: 'chips', style: { justifyContent: 'flex-end', marginBottom: '4px' } }, h('span', { class: 'pill acc' }, icon('image', 11), m.videoRequest ? 'video request' : 'image request')) : null,
-      m.files?.length ? h('div', { class: 'chips', style: { justifyContent: 'flex-end', marginBottom: '4px' } }, m.files.map((f) => h('span', { class: 'pill', title: f.name }, icon('file', 11), f.name))) : null,
+      m.files?.length ? h('div', { class: 'chips', style: { justifyContent: 'flex-end', marginBottom: '4px' } }, msgFileChips(m.files)) : null,
       m.skills?.length ? h('div', { class: 'chips', style: { justifyContent: 'flex-end', marginBottom: '4px' } }, m.skills.map((s) => h('span', { class: 'pill acc' }, icon('sparkles', 11), s))) : null,
       m.content ? h('div', { class: 'bubble' }, m.content) : null,
       m.ts ? h('div', { class: 'stats' }, msgTime(m.ts)) : null,
