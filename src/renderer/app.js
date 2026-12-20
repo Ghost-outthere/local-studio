@@ -102,6 +102,7 @@ const NAV = [
   ['connectors', 'plug', 'Connectors', () => S.connectors.filter((c) => c.enabled).length || ''],
   ['skills', 'sparkles', 'Skills', () => S.skills.filter?.((s) => s.enabled).length || ''],
   ['plugins', 'box', 'Plugins', () => ''],
+  ['search', 'search', 'Search all', () => ''],
   ['audit', 'shield', 'Audit', () => S.auditFlagged || ''],
   ['usage', 'bolt', 'Usage', () => ''],
   ['models', 'cpu', 'Models', () => chatModels().length || ''],
@@ -140,7 +141,7 @@ function renderNav() {
   }
 }
 
-const VIEWS = { audit: () => viewAudit(), queue: () => viewQueue(), usage: () => viewUsage(), compare: () => viewCompare(), notes: () => viewNotes(), schedules: () => viewSchedules(), library: () => viewLibrary(), connectors: () => viewConnectors(), skills: () => viewSkills(), plugins: () => viewPlugins(), models: () => viewModels(), settings: () => viewSettings() };
+const VIEWS = { search: () => viewSearch(), audit: () => viewAudit(), queue: () => viewQueue(), usage: () => viewUsage(), compare: () => viewCompare(), notes: () => viewNotes(), schedules: () => viewSchedules(), library: () => viewLibrary(), connectors: () => viewConnectors(), skills: () => viewSkills(), plugins: () => viewPlugins(), models: () => viewModels(), settings: () => viewSettings() };
 async function openFromSearch(id, q) {
   await openChat(id);
   setTimeout(() => { try { window.getSelection().removeAllRanges(); window.find(q, false, false, true); } catch {} }, 250);
@@ -192,7 +193,7 @@ async function go(view) {
   window.ls.on('schedules:changed', () => { refreshScheduleCount(); if (S.view === 'schedules') viewSchedules(); });
   window.ls.on('navigate', (n) => (n.view ? go(n.view) : n.chat && refreshChats().then(() => openChat(n.chat))));
   window.ls.on('queue:changed', () => { refreshQueueCount(); if (S.view === 'queue') viewQueue(); });
-  startGpuChip();
+  startGpuChip(); startSafeChip();
   refreshAuditCount(); setInterval(refreshAuditCount, 60000);
   refreshQueueCount();
 

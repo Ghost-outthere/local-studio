@@ -248,6 +248,11 @@ const routes = {
   gpuStatus: async () => deps.call('gpu:status'),
   gpuFree: async () => deps.call('gpu:free', {}),
   jobStop: async ({ id }) => deps.call('jobs:stop', { id: need(id, 'The job') }),
+  jobTemplates: async () => deps.call('jobtpl:list'),
+  jobTemplateRun: async ({ id, night }) => { await deps.call('jobtpl:run', { id: need(id, 'The template'), night: !!night }); return true; },
+  // the phone can switch safe mode on, but only the PC can switch it off
+  safeMode: async ({ on } = {}) => { if (on === false) throw new Refused(403, 'Safe mode can only be switched off on the PC.'); return on === true ? deps.call('safe:set', { on: true }) : deps.call('safe:get'); },
+  searchAll: async ({ q }) => { const r = await deps.call('search:all', { q: String(q || '').slice(0, 100) }); const cut = (a) => a.slice(0, 12).map((x) => ({ ...x, snippet: clip(x.snippet, 200) })); return { chats: cut(r.chats), tools: cut(r.tools), audit: cut(r.audit), jobs: cut(r.jobs) }; },
   jobRetry: async ({ id, resume }) => { await deps.call('jobs:retry', { id: need(id, 'The job'), resume: !!resume }); return true; },
   runTask: async ({ id }) => { await deps.call('schedules:run', { id: need(id, 'The task') }); return true; },
   toggleTask: async ({ id, enabled }) => { await deps.call('schedules:toggle', { id: need(id, 'The task'), enabled: !!enabled }); return true; },

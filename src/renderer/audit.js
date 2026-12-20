@@ -185,10 +185,14 @@ async function gpuPanel(anchor, refresh) {
       !live && j.status !== 'done' ? h('div', { class: 'row', style: { gap: '6px', margin: '4px 0' } },
         h('button', { class: 'btn sm', dataset: { jobRetry: j.id }, onclick: async () => { await api('jobs:retry', { id: j.id, resume: j.status === 'interrupted' }); gpuPanel(anchor, true); } }, j.status === 'interrupted' ? 'Resume' : 'Retry'),
         j.status === 'failed' || j.status === 'stopped' ? h('button', { class: 'btn sm ghost', dataset: { jobResume: j.id }, title: 'Run it again with LS_JOB_RESUME=1 set, for scripts that skip finished work', onclick: async () => { await api('jobs:retry', { id: j.id, resume: true }); gpuPanel(anchor, true); } }, 'Resume where it stopped') : null) : null,
+      (j.warnings || []).length ? h('div', { class: 'notice', dataset: { jobWarn: j.id }, style: { margin: '4px 0', fontSize: '12px' } }, j.warnings.join(' ')) : null,
+      j.stalled ? h('div', { class: 'errbox', dataset: { jobStalled: j.id }, style: { margin: '4px 0', fontSize: '12px' } }, `Nothing printed for ${j.quiet} minutes. It may be stuck.`) : null,
       j.status === 'running' && j.progress != null ? h('div', { class: 'bar', dataset: { jobBar: j.id }, style: { height: '6px', margin: '6px 0 2px' } }, h('i', { style: { width: j.progress + '%' } })) : null,
       h('div', { class: 'faint', style: { fontSize: '12px' } }, `${j.status === 'running' && j.progress != null ? j.progress + '%' + (j.eta ? ' · about ' + (j.eta >= 90 ? Math.round(j.eta / 60) + ' min' : j.eta + ' s') + ' left' : '') + ' · ' : ''}${j.note} ${j.ended ? ago(j.ended) : j.begun ? 'running ' + Math.max(1, Math.round((Date.now() - j.begun) / 60000)) + ' min' : ''}`.trim()),
       !live && j.tail ? h('details', {}, h('summary', { class: 'faint', style: { fontSize: '12px', cursor: 'pointer' } }, 'End of its output'), h('pre', { style: { maxHeight: '140px', overflow: 'auto', fontSize: '11.5px' } }, j.tail.slice(-1200))) : null,
-      j.chatId ? h('button', { class: 'btn sm ghost', style: { marginTop: '4px' }, onclick: () => { closePopover(); openChat(j.chatId); } }, 'Open the chat') : null));
+      h('div', { class: 'row', style: { gap: '6px', marginTop: '4px' } },
+        j.chatId ? h('button', { class: 'btn sm ghost', onclick: () => { closePopover(); openChat(j.chatId); } }, 'Open the chat') : null,
+        h('button', { class: 'btn sm ghost', dataset: { jobTpl: j.id }, title: 'Keep this command as a template you can start with one click', onclick: async () => { await api('jobtpl:fromJob', { jobId: j.id }); toast('Saved as a template'); gpuPanel(anchor, true); } }, 'Save as template'))));
   }
   if (st.jobs.some((j) => !['waiting', 'queued', 'running'].includes(j.status))) body.append(h('button', { class: 'btn sm ghost', onclick: async () => { await api('jobs:clear'); gpuPanel(anchor, true); } }, 'Clear finished'));
   // settings that belong here
@@ -196,6 +200,12 @@ async function gpuPanel(anchor, refresh) {
     h('div', { class: 'row', style: { padding: '3px 0' } }, h('span', { style: { flex: 1 } }, 'Switch Colibri and ComfyUI for me'), toggle(st.handoff, async (v) => { await api('gpu:set', { handoff: v }); refreshGpuChip(); })),
     h('div', { class: 'row', style: { padding: '3px 0' } }, h('span', { style: { flex: 1 } }, 'Unload Colibri when idle for'),
       (() => { const sel = h('select', { dataset: { idleSel: '1' }, onchange: async () => { await api('gpu:set', { idleMin: +sel.value }); toast(+sel.value ? `Colibri will unload after ${sel.value} idle minutes. It starts again when you use it.` : 'Colibri stays loaded'); } }); [[0, 'Never'], [5, '5 minutes'], [10, '10 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, '1 hour']].forEach(([v, l]) => sel.append(h('option', { value: v, selected: v === st.idleMin }, l))); return sel; })()));
+  body.append(await templatesSection(anchor, st));
+  body.append(h('div', { class: 'row', style: { padding: '3px 0' } }, h('span', { style: { flex: 1 } }, 'Tell me about a job that'),
+      (() => { const sel = h('select', { dataset: { alertSel: '1' }, onchange: async () => { await api('jobs:set', { alertDone: sel.value }); } }); [['all', 'finishes or fails'], ['failed', 'fails or stops'], ['off', 'never']].forEach(([v, l]) => sel.append(h('option', { value: v, selected: v === st.alertDone }, l))); return sel; })()),
+    h('div', { class: 'row', style: { padding: '3px 0' } }, h('span', { style: { flex: 1 } }, 'Warn when a job prints nothing for'),
+      (() => { const sel = h('select', { dataset: { stallSel: '1' }, onchange: async () => { await api('jobs:set', { stallMin: +sel.value }); } }); [[0, 'never'], [10, '10 minutes'], [20, '20 minutes'], [30, '30 minutes'], [60, '1 hour']].forEach(([v, l]) => sel.append(h('option', { value: v, selected: v === st.stallMin }, l))); return sel; })()),
+    h('div', { class: 'row', style: { padding: '3px 0' } }, h('span', { style: { flex: 1 } }, 'Safe mode: every action asks first'), toggle(!!st.safe, async (v) => { await api('safe:set', { on: v }); S.safeOn = v; refreshSafeChip(); })));
   body.append(h('div', { class: 'row', style: { padding: '3px 0' } }, h('span', { style: { flex: 1 } }, 'Resume jobs that were running when the app closed'), toggle(st.autoResume, async (v) => { await api('jobs:set', { autoResume: v }); })),
     h('div', { class: 'row', style: { padding: '3px 0' } }, h('span', { style: { flex: 1 } }, '“Run tonight” starts at'),
       (() => { const sel = h('select', { dataset: { nightSel: '1' }, onchange: async () => { await api('jobs:set', { nightHour: +sel.value }); gpuPanel(anchor, true); } }); for (let hr = 0; hr < 24; hr++) sel.append(h('option', { value: hr, selected: hr === st.nightHour }, hr === 0 ? '12 AM' : hr < 12 ? hr + ' AM' : hr === 12 ? '12 PM' : (hr - 12) + ' PM')); return sel; })()));
@@ -234,6 +244,72 @@ function rulesSection(chat) {
       ...mine.rules.map((r) => h('div', { class: 'row', style: { padding: '2px 0', fontSize: '13px' } }, h('span', { style: { flex: 1 } }, r.label, h('span', { class: 'faint' }, ' · ' + r.connector)), h('button', { class: 'btn sm ghost', dataset: { ruleRevoke: r.key }, onclick: async (e) => { await api('rules:revoke', { chatId: chat.id, key: r.key }); e.currentTarget.closest('.row').remove(); } }, 'Revoke')))));
   })();
   return wrap;
+}
+
+// ---------- safe mode chip ----------
+async function refreshSafeChip() {
+  const chip = $('#safeChip'); if (!chip) return;
+  try { S.safeOn = !!(await api('safe:get')); } catch { return; }
+  chip.hidden = !S.safeOn;
+  if (S.safeOn) clear(chip).append(icon('shield', 13), h('span', {}, 'Safe mode on'));
+}
+function startSafeChip() {
+  const chip = $('#safeChip'); if (!chip) return;
+  chip.onclick = async () => { if (await confirmBox('Turn safe mode off?', 'Chats go back to their own limits, and “allow for this chat” works again.', 'Turn off', false)) { await api('safe:set', { on: false }); refreshSafeChip(); } };
+  refreshSafeChip();
+  window.ls.on('safe:changed', () => refreshSafeChip());
+}
+
+// ---------- job templates ----------
+async function templatesSection(anchor, st) {
+  const list = await api('jobtpl:list');
+  const wrap = h('div', { dataset: { tplBox: '1' }, style: { marginTop: '12px' } }, h('div', { class: 'field-l', style: { margin: '0 0 4px' } }, 'Job templates'));
+  if (!list.length) wrap.append(h('div', { class: 'faint', style: { fontSize: '12.5px' } }, 'Save a command you run often, such as “Episode render”, and start it with one click.'));
+  const start = async (t, night) => { try { const j = await api('jobtpl:run', { id: t.id, night }); toast(night ? 'Held until tonight' : 'Started'); if (j.warnings?.length) toast(j.warnings[0]); gpuPanel(anchor, true); } catch (e) { toast(cleanErr(e), 'err'); } };
+  for (const t of list) wrap.append(h('div', { class: 'row', dataset: { tpl: t.id }, style: { padding: '3px 0', gap: '6px' } }, h('b', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: t.command }, t.name),
+    h('button', { class: 'btn sm', dataset: { tplRun: t.id }, onclick: () => start(t, false) }, 'Run'),
+    h('button', { class: 'btn sm', dataset: { tplNight: t.id }, onclick: () => start(t, true) }, 'Tonight'),
+    h('button', { class: 'btn sm ghost', dataset: { tplEdit: t.id }, onclick: () => templateForm(t, () => gpuPanel(anchor, true)) }, 'Edit'),
+    h('button', { class: 'btn sm ghost', dataset: { tplDel: t.id }, onclick: async () => { await api('jobtpl:delete', { id: t.id }); gpuPanel(anchor, true); } }, '✕')));
+  wrap.append(h('button', { class: 'btn sm', dataset: { tplNew: '1' }, style: { marginTop: '6px' }, onclick: () => templateForm(null, () => gpuPanel(anchor, true)) }, 'New template'));
+  return wrap;
+}
+function templateForm(t, done) {
+  closePopover();
+  const name = h('input', { value: t?.name || '', placeholder: 'Episode render', dataset: { tplName: '1' } });
+  const command = h('textarea', { rows: 4, placeholder: 'python render_wan.py shots.json', dataset: { tplCommand: '1' }, style: { fontFamily: 'ui-monospace, Consolas, monospace', fontSize: '12.5px' } }, t?.command || '');
+  const cwd = h('input', { value: t?.cwd || '', placeholder: 'D:\\Diamond Ghosts\\shorts (optional)', dataset: { tplCwd: '1' } });
+  const minutes = h('input', { type: 'number', min: 1, max: 240, value: t?.minutes || 60, dataset: { tplMinutes: '1' } });
+  const comfy = h('input', { type: 'checkbox', checked: t ? t.comfy !== false : true, dataset: { tplComfy: '1' } });
+  modal({ title: t ? 'Edit template' : 'New job template', body: h('div', { style: { display: 'grid', gap: '10px' } },
+    field('Name', name), field('PowerShell command', command, 'Runs in the background with the graphics card to itself. Colibri is unloaded while it runs.'), field('Working folder', cwd), field('Longest it may run (minutes)', minutes),
+    h('label', { class: 'row', style: { gap: '8px' } }, comfy, h('span', {}, 'Start ComfyUI for it'))),
+    buttons: [{ label: 'Cancel' }, { label: 'Save', primary: true, onclick: async () => { await api('jobtpl:save', { id: t?.id, name: name.value, command: command.value, cwd: cwd.value, minutes: +minutes.value, comfy: comfy.checked }); toast('Template saved'); done?.(); } }] });
+}
+
+// ---------- search everything ----------
+const SEARCH = { q: '' };
+async function viewSearch() {
+  const el = page('Search all', 'Looks through every chat, what tools returned, the audit log and GPU jobs.', null);
+  const box = $('.page-in', el);
+  const input = h('input', { placeholder: 'Search everything on this PC', value: SEARCH.q, dataset: { searchAll: '1' }, style: { width: '100%', marginBottom: '14px' } });
+  const out = h('div', { dataset: { searchOut: '1' } });
+  box.append(input, out);
+  const run = async () => {
+    SEARCH.q = input.value.trim(); clear(out);
+    if (SEARCH.q.length < 2) { out.append(h('div', { class: 'faint' }, 'Type at least two letters.')); return; }
+    const r = await api('search:all', { q: SEARCH.q });
+    if (SEARCH.q !== input.value.trim()) return;
+    const sec = (title, rows, line) => { if (!rows.length) return; out.append(h('h3', { style: { margin: '14px 0 6px' } }, `${title} (${rows.length})`), h('div', { style: { display: 'grid', gap: '4px' } }, rows.map(line))); };
+    const rowEl = (head, sub, snippet, chatId) => h('div', { class: 'card', dataset: { hit: '1' }, style: { padding: '8px 10px', cursor: chatId ? 'pointer' : 'default' }, onclick: () => chatId && openChat(chatId) }, h('div', { class: 'row' }, h('b', { style: { flex: 1 } }, head), h('span', { class: 'faint', style: { fontSize: '12px' } }, sub)), h('div', { class: 'faint', style: { fontSize: '12.5px', marginTop: '2px' } }, snippet));
+    sec('Chats', r.chats, (x) => rowEl(x.chat, (x.role === 'user' ? 'you · ' : 'model · ') + ago(x.ts), x.snippet, x.chatId));
+    sec('Tool results', r.tools, (x) => rowEl(x.chat, x.tool.replace(/_/g, ' ') + ' · ' + ago(x.ts), x.snippet, x.chatId));
+    sec('Audit log', r.audit, (x) => rowEl(x.tool.replace(/_/g, ' ') + (x.flag ? ' · flagged' : ''), (x.chat || '') + ' · ' + ago(x.ts), x.snippet, x.chatId));
+    sec('GPU jobs', r.jobs, (x) => rowEl(x.title, x.status + ' · ' + ago(x.ts), x.snippet, x.chatId));
+    if (!out.children.length) out.append(emptyState('Nothing found', `No match for “${SEARCH.q}”.`));
+  };
+  input.addEventListener('input', debounce(run, 300));
+  input.focus(); if (SEARCH.q) run();
 }
 
 // ---------- shell limits for one chat (shown in the Connectors popover) ----------

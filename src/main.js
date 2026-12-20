@@ -142,7 +142,7 @@ function startRun(chat, without) {
 }
 
 function askApproval(chat, req, signal) {
-  if (allowed.get(chat.id)?.has(req.key)) return Promise.resolve('allow');
+  if (allowed.get(chat.id)?.has(req.key) && !store.getSettings().safeMode) return Promise.resolve('allow');
   const id = store.uid();
   return new Promise((resolve) => {
     pending.set(id, { resolve, chatId: chat.id, key: req.key, req: { id, chatId: chat.id, ...req } });
@@ -1169,16 +1169,59 @@ handle('audit:clear', () => { audit.clear(); return true; });
 handle('undo:restore', ({ id, force }) => { const r = undo.restore(id, { force: !!force }); if (r.ok) send('chats:changed'); return r; });
 handle('undo:restoreTurn', ({ turn, force }) => { const r = undo.restoreTurn(turn, { force: !!force }); send('chats:changed'); return r; });
 handle('undo:forChat', ({ id }) => undo.forChat(id));
-handle('gpu:status', async () => ({ ...(await gpu.status()), jobs: jobs.list().slice(0, 12), runningJobs: jobs.active(), autoResume: !!store.getSettings().jobsAutoResume, nightHour: Number.isFinite(+store.getSettings().jobsNightHour) ? +store.getSettings().jobsNightHour : 2 }));
+handle('gpu:status', async () => ({ ...(await gpu.status()), jobs: jobs.list().slice(0, 12), runningJobs: jobs.active(), stallMin: Number.isFinite(+store.getSettings().jobStallMin) ? +store.getSettings().jobStallMin : 20, alertDone: store.getSettings().jobAlertDone || 'all', safe: !!store.getSettings().safeMode, autoResume: !!store.getSettings().jobsAutoResume, nightHour: Number.isFinite(+store.getSettings().jobsNightHour) ? +store.getSettings().jobsNightHour : 2 }));
 handle('gpu:test', () => gpu.selfTest({ chatRunning: () => runs.size > 0, notice: (t) => log('INFO', 'GPU test: ' + t) }).finally(() => send('gpu:changed')));
 handle('undo:restoreGroup', ({ group, force }) => undo.restoreGroup(String(group), { force: !!force }));
 handle('gpu:free', ({ force } = {}) => gpu.freeNow({ force: !!force }));
 handle('gpu:set', ({ handoff, idleMin }) => { const p = {}; if (typeof handoff === 'boolean') p.gpuHandoff = handoff; if (idleMin !== undefined) p.colibriIdleMin = Math.max(0, Math.min(1440, Math.round(+idleMin || 0))); return store.setSettings(p) && true; });
 handle('jobs:list', () => jobs.list());
+handle('jobs:check', ({ command, cwd, start_comfyui }) => require('./preflight').check({ command, cwd, comfy: start_comfyui !== false }));
+// ---- job templates: a named command that starts with one click ----
+const tplList = () => store.getSettings().jobTemplates || [];
+handle('jobtpl:list', () => tplList());
+handle('jobtpl:save', ({ id, name, command, cwd, minutes, comfy }) => {
+  name = String(name || '').trim().slice(0, 60); command = String(command || '').trim();
+  if (!name) throw new Error('Give the template a name.');
+  if (!command) throw new Error('Give the PowerShell command the template runs.');
+  const t = { id: id || store.uid(), name, command, cwd: String(cwd || '').trim(), minutes: Math.max(1, Math.min(240, Math.round(+minutes || 60))), comfy: comfy !== false };
+  const all = tplList().filter((x) => x.id !== t.id); all.push(t);
+  store.setSettings({ jobTemplates: all }); send('gpu:changed');
+  return t;
+});
+handle('jobtpl:delete', ({ id }) => { store.setSettings({ jobTemplates: tplList().filter((x) => x.id !== id) }); send('gpu:changed'); return true; });
+handle('jobtpl:run', ({ id, night }) => {
+  const t = tplList().find((x) => x.id === id); if (!t) throw new Error('That template is gone.');
+  return jobs.start({ command: t.command, cwd: t.cwd, minutes: t.minutes, start_comfyui: t.comfy, title: t.name, runAt: night ? jobs.tonight() : 0 });
+});
+handle('jobtpl:fromJob', ({ jobId, name }) => { const j = jobs.get(jobId); if (!j) throw new Error('That job is no longer on the list.'); const cwd = (jobs.raw ? jobs.raw(jobId)?.cwd : '') || ''; return handlers.get('jobtpl:save')({ name: name || j.title.replace(/ \((?:retry|resumed) \d+\)$/, ''), command: j.command, cwd, minutes: jobs.raw ? jobs.raw(jobId)?.minutes : 60, comfy: jobs.raw ? jobs.raw(jobId)?.comfy : true }); });
+// ---- safe mode ----
+handle('safe:get', () => !!store.getSettings().safeMode);
+handle('safe:set', ({ on }) => { store.setSettings({ safeMode: !!on }); activity.add('task', on ? 'Safe mode turned on: every action asks first' : 'Safe mode turned off'); send('safe:changed'); return !!on; });
+// ---- search everything: messages, tool results, the audit log and GPU jobs ----
+handle('search:all', ({ q }) => {
+  q = String(q || '').trim().toLowerCase();
+  const out = { chats: [], tools: [], audit: [], jobs: [] };
+  if (q.length < 2) return out;
+  const snip = (t) => { const i = String(t).toLowerCase().indexOf(q); return i < 0 ? '' : (i > 50 ? '…' : '') + String(t).slice(Math.max(0, i - 50), i + q.length + 90).replace(/\s+/g, ' ') + (String(t).length > i + q.length + 90 ? '…' : ''); };
+  for (const meta of store.listChats()) {
+    const c = store.getChat(meta.id); if (!c) continue;
+    for (const m of c.messages) {
+      const t = m.content || ''; if (!t) continue;
+      const s = snip(t); if (!s) continue;
+      const row = { chatId: c.id, chat: c.title, ts: m.ts || c.updated, snippet: s };
+      if (m.role === 'tool') { if (out.tools.length < 40) out.tools.push({ ...row, tool: m.name || 'tool' }); }
+      else if (m.role === 'user' || m.role === 'assistant') { if (out.chats.length < 40) out.chats.push({ ...row, role: m.role }); }
+    }
+  }
+  for (const a of audit.list({ limit: 40, q })) out.audit.push({ chatId: a.chatId, chat: a.chat, ts: a.t, tool: a.tool, flag: a.flag || '', snippet: snip(a.args?.command || a.args?.path || JSON.stringify(a.args || {})) || snip(a.result) || String(a.args?.command || a.args?.path || '').slice(0, 120) });
+  for (const j of jobs.list()) { const s = snip(j.title) || snip(j.command) || snip(j.tail); if (s && out.jobs.length < 20) out.jobs.push({ id: j.id, chatId: j.chatId, title: j.title, status: j.status, ts: j.ended || j.started, snippet: s }); }
+  for (const k of Object.keys(out)) out[k].sort((a, b) => (b.ts || 0) - (a.ts || 0));
+  return out;
+});
 handle('jobs:retry', ({ id, resume, night }) => jobs.retry(String(id), { resume: !!resume, runAt: night ? jobs.tonight() : 0 }));
 handle('jobs:move', ({ id, dir }) => jobs.move(String(id), +dir < 0 ? -1 : 1));
 handle('jobs:schedule', ({ id, at, night }) => jobs.schedule(String(id), night ? jobs.tonight() : +at || 0));
-handle('jobs:set', ({ autoResume, nightHour }) => { const p = {}; if (typeof autoResume === 'boolean') p.jobsAutoResume = autoResume; if (nightHour !== undefined) p.jobsNightHour = Math.max(0, Math.min(23, Math.round(+nightHour || 0))); store.setSettings(p); send('gpu:changed'); return true; });
+handle('jobs:set', ({ autoResume, nightHour, stallMin, alertDone }) => { const p = {}; if (stallMin !== undefined) p.jobStallMin = Math.max(0, Math.min(600, Math.round(+stallMin || 0))); if (['all', 'failed', 'off'].includes(alertDone)) p.jobAlertDone = alertDone; if (typeof autoResume === 'boolean') p.jobsAutoResume = autoResume; if (nightHour !== undefined) p.jobsNightHour = Math.max(0, Math.min(23, Math.round(+nightHour || 0))); store.setSettings(p); send('gpu:changed'); return true; });
 // ---- what each chat may do without asking ----
 const ruleLabel = (key) => { const [c, t] = String(key).split(':'); return { key, connector: c, tool: t, label: String(t || key).replace(/_/g, ' ') }; };
 handle('rules:list', () => {
@@ -1224,12 +1267,22 @@ handle('jobs:stop', ({ id }) => jobs.stop(id));
 handle('jobs:clear', () => { jobs.clearFinished(); return true; });
 
 // a background GPU job ended: tell the user, and leave a note in the chat that started it
+// a running job that has printed nothing for a long time
+function jobStalled(j) {
+  const text = `“${j.title}” has printed nothing for ${j.quiet} minutes. It may be stuck.`;
+  log('WARN', 'gpu job stalled: ' + text);
+  activity.add('task', 'GPU job may be stuck: ' + text, j.chatId || undefined);
+  if ((store.getSettings().jobAlertDone || 'all') === 'off') return;
+  remote.alert('tasks', 'GPU job may be stuck', text, j.chatId ? { chatId: j.chatId, failed: true } : {});
+  if (Notification.isSupported() && !process.env.LS_TEST) { try { const n = new Notification({ title: 'GPU job may be stuck', body: text, icon: appIcon() }); n.on('click', showWin); n.show(); } catch {} }
+}
 function jobFinished(j, did) {
   const word = { done: 'finished', failed: 'failed', stopped: 'was stopped', interrupted: 'was interrupted' }[j.status] || j.status;
   log(j.status === 'failed' ? 'ERROR' : 'INFO', `gpu job "${j.title}" ${word}`);
   activity.add('task', `GPU job “${j.title}” ${word}`, j.chatId || undefined);
-  remote.alert('tasks', `GPU job ${word}`, j.title, j.chatId ? { chatId: j.chatId, failed: j.status === 'failed' } : {});
-  if (Notification.isSupported() && (!win || !win.isVisible() || !win.isFocused())) { try { const n = new Notification({ title: `GPU job ${word}`, body: j.title, icon: appIcon() }); n.on('click', showWin); n.show(); } catch {} }
+  const tell = (store.getSettings().jobAlertDone || 'all'); // all | failed | off
+  if (tell === 'all' || (tell === 'failed' && ['failed', 'interrupted'].includes(j.status))) remote.alert('tasks', `GPU job ${word}`, j.title, j.chatId ? { chatId: j.chatId, failed: j.status === 'failed' } : {});
+  if (tell !== 'off' && (tell === 'all' || ['failed', 'interrupted'].includes(j.status)) && Notification.isSupported() && (!win || !win.isVisible() || !win.isFocused())) { try { const n = new Notification({ title: `GPU job ${word}`, body: j.title, icon: appIcon() }); n.on('click', showWin); n.show(); } catch {} }
   if (!j.chatId) return;
   let tries = 0;
   const note = () => {
@@ -1341,7 +1394,7 @@ app.whenReady().then(() => {
   bindQuick();
   app.on('will-quit', () => globalShortcut.unregisterAll());
   if (process.argv.includes('--hidden')) win.once('ready-to-show', () => win.hide());
-  jobs.init({ chatRunning: (id) => runs.has(id), onChange: () => send('gpu:changed'), onFinish: jobFinished });
+  jobs.init({ chatRunning: (id) => runs.has(id), onChange: () => send('gpu:changed'), onFinish: jobFinished, onStall: jobStalled });
   if (!process.env.LS_TEST) { setInterval(idleCheck, 30000); setInterval(() => jobs.tick(), 30000); }
   try { jobs.tick(); jobs.resumeInterrupted(); } catch (e) { log('WARN', 'jobs: ' + (e.message || e)); }
   updater.init((ch, s) => { send(ch, s); if (ch === 'update:state' && s && s.status === 'ready') { try { updateReady(s); } catch {} } });

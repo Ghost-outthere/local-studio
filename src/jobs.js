@@ -5,6 +5,7 @@
 const fs = require('fs');
 const store = require('./store');
 const gpu = require('./gpu');
+const preflight = require('./preflight');
 
 const FILE = () => store.p('jobs.json');
 const KEEP = 40;
@@ -12,7 +13,8 @@ let jobs = [];              // in queue order, newest last
 const ctl = new Map();      // id -> AbortController
 let activeId = '';          // the job that has the card (or is getting it)
 let wasRunning = [];        // ids of jobs a closed app left half done
-let hooks = { chatRunning: () => false, onChange: () => {}, onFinish: () => {} };
+let hooks = { chatRunning: () => false, onChange: () => {}, onFinish: () => {}, onStall: () => {} };
+const stallMin = () => { const v = store.getSettings().jobStallMin; return Number.isFinite(+v) ? Math.max(0, +v) : 20; };
 
 const save = () => { try { fs.writeFileSync(FILE(), JSON.stringify(jobs.slice(-KEEP))); } catch {} };
 const changed = () => { save(); try { hooks.onChange(); } catch {} };
@@ -43,6 +45,7 @@ const movable = (j) => j.status === 'waiting' || (j.status === 'queued' && !j.ac
 const view = (j) => ({
   progress: j.progress ?? null,
   eta: j.status === 'running' && j.progress > 2 && j.progress < 100 ? Math.round(((Date.now() - j.begun) * (100 - j.progress)) / j.progress / 1000) : 0,
+  warnings: j.warn || [], stalled: j.status === 'running' && stallMin() > 0 && Date.now() - (j.lastOutput || j.begun || Date.now()) > stallMin() * 60000, quiet: j.status === 'running' ? Math.round((Date.now() - (j.lastOutput || j.begun || Date.now())) / 60000) : 0,
   after: j.after || '', runAt: j.runAt || 0, attempt: j.attempt || 1, resumeOf: j.resumeOf || '', movable: movable(j),
   id: j.id, title: j.title, status: j.status, note: j.note || '', chatId: j.chatId || '', chat: j.chatTitle || '', started: j.started, begun: j.begun || 0, ended: j.ended || 0, exit: j.exit, tail: j.tail || '', command: j.command,
 });
@@ -84,6 +87,9 @@ function start({ command, cwd, minutes, start_comfyui, chatId, title, after, run
     ...(attempt > 1 ? { attempt } : {}), ...(resumeOf ? { resumeOf } : {}), ...(resume ? { resume: true } : {}),
   };
   const pre = after && jobs.find((x) => x.id === after && live(x));
+  const pf = preflight.quick({ command: j.command, cwd: j.cwd, comfy: j.comfy, hasAfter: !!pre });
+  if (pf.blockers.length) throw new Error('Not started: ' + pf.blockers.join(' '));
+  if (pf.warnings.length) j.warn = pf.warnings;
   if (pre) j.after = pre.id;
   if (runAt && +runAt > Date.now()) j.runAt = +runAt;
   jobs.push(j);
@@ -122,7 +128,13 @@ const settle = (j) => { for (const x of jobs) if (x.status === 'waiting' && x.af
 // the reply that asked for these jobs is over: let them go
 function turnEnded(chatId) { for (const j of jobs.slice()) if (j.status === 'waiting' && j.chatId === chatId) release(j); }
 // called every half minute, and once at start: jobs whose time has come, or whose predecessor is gone
-function tick() { for (const j of jobs.slice()) if (j.status === 'waiting') release(j); }
+function tick() {
+  for (const j of jobs.slice()) {
+    if (j.status === 'waiting') release(j);
+    // a running job that has printed nothing for too long may be stuck: say so once
+    else if (j.status === 'running' && !j.stallAlerted && view(j).stalled) { j.stallAlerted = true; changed(); try { hooks.onStall(view(j)); } catch {} }
+  }
+}
 
 async function go(j) {
   const ac = new AbortController(); ctl.set(j.id, ac);
@@ -130,12 +142,16 @@ async function go(j) {
   const note = (t) => { j.note = t; changed(); };
   try {
     let res;
+    // check again now, before the chat model is unloaded for nothing
+    const pf = await preflight.check({ command: j.command, cwd: j.cwd, comfy: j.comfy, hasAfter: false });
+    if (pf.warnings.length) j.warn = pf.warnings;
+    if (!pf.ok) throw new Error('Pre-flight check failed: ' + pf.blockers.join(' '));
     await gpu.withGpu({ chat: j.chatId ? store.getChat(j.chatId) : null, notice: note, needComfy: j.comfy, label: `the job “${j.title}”`, signal: ac.signal }, async (did) => {
-      j.status = 'running'; j.begun = Date.now(); j.note = 'Running…'; j.did = gpu.summary(did); changed();
+      j.status = 'running'; j.begun = Date.now(); j.lastOutput = j.begun; j.stallAlerted = false; j.note = 'Running…'; j.did = gpu.summary(did); changed();
       let lastAt = 0;
       // scripts can look at these to skip work that is already done
       const env = { LS_JOB_ID: j.id, LS_JOB_ATTEMPT: String(j.attempt || 1), ...(j.resume ? { LS_JOB_RESUME: '1' } : {}) };
-      res = await gpu.runCommand({ command: j.command, cwd: j.cwd, minutes: j.minutes, signal: ac.signal, env, onOutput: (out) => { const p = parseProgress(out); if (p !== null && p !== j.progress && Date.now() - lastAt > 1500) { j.progress = p; lastAt = Date.now(); changed(); } } });
+      res = await gpu.runCommand({ command: j.command, cwd: j.cwd, minutes: j.minutes, signal: ac.signal, env, onOutput: (out) => { j.lastOutput = Date.now(); j.stallAlerted = false; const p = parseProgress(out); if (p !== null && p !== j.progress && Date.now() - lastAt > 1500) { j.progress = p; lastAt = Date.now(); changed(); } } });
     });
     j.tail = String(res.out || '').slice(-2500); j.exit = res.code;
     j.status = ac.signal.aborted ? 'stopped' : res.timedOut ? 'failed' : res.code === 0 ? 'done' : 'failed';
@@ -194,4 +210,5 @@ function resumeInterrupted() {
 }
 function clearFinished() { jobs = jobs.filter(live); changed(); }
 
-module.exports = { parseProgress, parseWhen, tonight, lastActiveId, init, start, turnEnded, tick, stop, move, schedule, retry, resumeInterrupted, list, get, active, clearFinished };
+const raw = (id) => jobs.find((x) => x.id === id) || null;
+module.exports = { raw, parseProgress, parseWhen, tonight, lastActiveId, init, start, turnEnded, tick, stop, move, schedule, retry, resumeInterrupted, list, get, active, clearFinished };

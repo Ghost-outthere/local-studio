@@ -746,8 +746,29 @@ async function viewTasks() {
 // connectors, skills and plugins: switch on and off. Adding, editing and signing in happen on the PC.
 const STATE = { connected: ['Ready', 'ok'], connecting: ['Starting', 'warn'], error: ['Problem', 'err'], idle: ['', ''] };
 // what the models did on the PC, flagged ones first
+// look through chats, tool results, the audit log and GPU jobs
+async function phoneSearch(main) {
+  const input = h('input', { placeholder: 'Search everything on the PC', value: P.q || '', dataset: { phoneSearch: '1' }, style: { width: '100%' } }), out = h('div', { class: 'stack' });
+  main.append(input, out);
+  let t = 0;
+  const run = async () => {
+    P.q = input.value.trim(); clear(out);
+    if (P.q.length < 2) return;
+    const r = await attempt(() => call('searchAll', { q: P.q })); if (!r || P.q !== input.value.trim()) return;
+    const rows = [...r.chats.map((x) => ['Chat', x]), ...r.tools.map((x) => ['Tool result', x]), ...r.audit.map((x) => ['Audit', x]), ...r.jobs.map((x) => ['GPU job', x])];
+    if (!rows.length) { out.append(h('div', { class: 'card muted' }, 'Nothing found.')); return; }
+    for (const [kind, x] of rows) out.append(h('div', { class: 'card stack', dataset: { phoneHit: '1' }, onclick: x.chatId ? () => goTo({ kind: 'tasks', chatId: x.chatId }) : null }, h('div', { class: 'row' }, h('b', { class: 'grow one' }, x.chat || x.title || kind), h('span', { class: 'pill' }, kind)), h('div', { class: 'muted', style: { fontSize: '13px' } }, x.snippet)));
+  };
+  input.addEventListener('input', () => { clearTimeout(t); t = setTimeout(run, 350); });
+  if (P.q) run();
+}
+
 async function phoneAudit(main) {
   P.auditFilter = P.auditFilter || 'flagged';
+  const safe = await attempt(() => call('safeMode'));
+  main.append(h('div', { class: 'card stack', dataset: { phoneSafe: '1' } }, h('div', { class: 'row' }, h('b', { class: 'grow' }, 'Safe mode'), h('span', { class: 'pill ' + (safe ? 'warn' : '') }, safe ? 'on' : 'off')),
+    h('div', { class: 'muted' }, 'Every action on the PC asks first, whatever a chat is allowed. Switch it on before you leave; it can only be switched off at the PC.'),
+    safe ? null : h('button', { class: 'btn sm primary', onclick: () => attempt(async () => { await call('safeMode', { on: true }); toast('Safe mode is on'); await viewTools(); }) }, 'Turn on safe mode')));
   main.append(h('div', { class: 'muted' }, 'Everything the models did through tools on your PC. Risky ones are flagged.'),
     h('div', { class: 'row seg' }, ...[['flagged', 'Flagged'], ['all', 'Everything'], ['shell', 'Shell'], ['files', 'Files']].map(([id, label]) => h('button', { class: 'btn sm' + (P.auditFilter === id ? ' primary' : ''), onclick: () => { P.auditFilter = id; viewTools(); } }, label))));
   const rows = await attempt(() => call('auditList', { filter: P.auditFilter, limit: 40 }));
@@ -764,9 +785,10 @@ async function viewTools() {
   const t = await attempt(() => call('tools'));
   if (!t || P.tab !== 'tools') return;
   const main = frame('Tools', { action: h('button', { class: 'btn sm', onclick: viewTools }, 'Refresh') });
-  main.append(h('div', { class: 'row seg' }, ...[['connectors', 'Connectors'], ['skills', 'Skills'], ['plugins', 'Plugins'], ['audit', 'Activity']].map(([id, label]) => h('button', { class: 'btn sm' + (P.sub === id ? ' primary' : ''), onclick: () => { P.sub = id; viewTools(); } }, label))));
+  main.append(h('div', { class: 'row seg' }, ...[['connectors', 'Connectors'], ['skills', 'Skills'], ['plugins', 'Plugins'], ['audit', 'Activity'], ['search', 'Search']].map(([id, label]) => h('button', { class: 'btn sm' + (P.sub === id ? ' primary' : ''), onclick: () => { P.sub = id; viewTools(); } }, label))));
   const flip = (call_, item, extra) => attempt(async () => { await call(call_, { id: item.id, enabled: !item.enabled }); await viewTools(); });
   if (P.sub === 'audit') { await phoneAudit(main); return; }
+  if (P.sub === 'search') { await phoneSearch(main); return; }
   if (P.sub === 'connectors') {
     main.append(h('div', { class: 'muted' }, 'Connectors give the model things it can use on your PC. Adding or signing in to one is done on the PC.'));
     const groups = [['Switched on', t.connectors.filter((c) => c.enabled)], ['Switched off', t.connectors.filter((c) => !c.enabled)]];
@@ -829,6 +851,9 @@ async function viewModels() {
       ...done.map((j) => h('div', { class: 'row' }, h('span', { class: 'grow one muted' }, `${j.title} · ${j.status}`), j.status === 'done' ? null : h('button', { class: 'btn sm', dataset: { jobRetry: j.id }, onclick: () => attempt(async () => { await call('jobRetry', { id: j.id, resume: j.status === 'interrupted' }); toast(j.status === 'interrupted' ? 'Resuming the job' : 'Running it again'); await viewModels(); }) }, j.status === 'interrupted' ? 'Resume' : 'Retry'))),
       h('button', { class: 'btn sm', onclick: () => attempt(async () => { const r = await call('gpuFree'); toast(r.ok ? (r.did.length ? r.did.join(', ') : 'Nothing was loaded') : r.error); await viewModels(); }) }, 'Free the GPU now')));
   }
+  const tpls = await attempt(() => call('jobTemplates'));
+  if (tpls?.length && P.tab === 'models') main.append(h('div', { class: 'card stack', dataset: { phoneTpl: '1' } }, h('b', {}, 'Job templates'),
+    ...tpls.map((t) => h('div', { class: 'row' }, h('span', { class: 'grow one' }, t.name), h('button', { class: 'btn sm', dataset: { tplRun: t.id }, onclick: () => attempt(async () => { await call('jobTemplateRun', { id: t.id }); toast('Started'); await viewModels(); }) }, 'Run'), h('button', { class: 'btn sm', onclick: () => attempt(async () => { await call('jobTemplateRun', { id: t.id, night: true }); toast('Held until tonight'); await viewModels(); }) }, 'Tonight')))));
   const loaded = models.filter((m) => m.loaded);
   main.append(h('h3', {}, 'In memory now'), ...(loaded.length ? loaded.map((m) => h('div', { class: 'card row' }, h('span', { class: 'grow one' }, m.display),
     h('button', { class: 'btn sm', onclick: () => attempt(async () => { if (!(await confirmBox('Unload this model?', m.provider === 'colibri' ? 'This stops Colibri.' : 'It loads again the next time you use it.', 'Unload', false))) return; await call('unload', { name: m.name }); await viewModels(); }) }, 'Unload'))) : [h('div', { class: 'muted' }, 'Nothing is loaded.')]));

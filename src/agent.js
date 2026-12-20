@@ -324,14 +324,16 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
           let needsOk = t.approval === 'ask' || (t.approval === 'smart' && t.risk !== 'read');
           // this chat's own limits on shell commands
           const pol = shellpolicy.check(chat, t.connectorId, t.tool, tc.args || {});
+          const safe = !!store.getSettings().safeMode; // safe mode: everything that changes something asks, whatever the limits say
+          if (safe && t.risk !== 'read') needsOk = true;
           if (pol.action === 'deny') { decision = 'deny'; needsOk = false; policyNote = pol.reason; }
-          else if (pol.action === 'auto' && !unattended) { needsOk = false; decision = 'auto'; }
+          else if (pol.action === 'auto' && !unattended && !safe) { needsOk = false; decision = 'auto'; }
           if (pol.cwd && !(tc.args || {}).cwd) tc.args = { ...(tc.args || {}), cwd: pol.cwd };
           if (needsOk) {
-            if (unattended) decision = allowActions ? 'allow' : 'deny';
-            else decision = await approve({ callId: tc.id, name: tc.name, connector: t.connectorName, tool: t.tool, args: tc.args, risk: t.risk, key: `${t.connectorId}:${t.tool}`, why: pol.reason || '' });
+            if (unattended) decision = allowActions && !safe ? 'allow' : 'deny';
+            else decision = await approve({ callId: tc.id, name: tc.name, connector: t.connectorName, tool: t.tool, args: tc.args, risk: t.risk, key: `${t.connectorId}:${t.tool}`, why: safe && t.risk !== 'read' ? 'Safe mode is on, so every action asks first.' : pol.reason || '', safe: safe && t.risk !== 'read' });
           }
-          if (decision === 'deny') { result = policyNote ? 'Denied by this chat\'s shell limits: ' + policyNote : unattended ? 'Denied: this scheduled run is not allowed to take actions.' : 'The user denied this tool call.'; status = 'denied'; }
+          if (decision === 'deny') { result = policyNote ? 'Denied by this chat\'s shell limits: ' + policyNote : unattended ? (safe ? 'Denied: safe mode is on, so scheduled runs cannot take actions.' : 'Denied: this scheduled run is not allowed to take actions.') : 'The user denied this tool call.'; status = 'denied'; }
           else {
             emit({ type: 'toolRunning', callId: tc.id });
             try { const rr = await t.run(tc.args || {}, { signal, chat, turn, notice: (text) => emit({ type: 'notice', text }) }); if (rr && typeof rr === 'object' && 'text' in rr) { gen = rr.gen; undo = rr.undo; ugroup = rr.undoGroup; ucount = rr.undoCount; frames = rr.images?.length ? rr.images : undefined; result = tools.clip(String(rr.text), 24000); } else result = tools.clip(String(rr), 24000); }

@@ -4,7 +4,7 @@ const INVOKE = new Set([
   'app:info', 'app:openPath', 'app:openExternal', 'pick:folder',
   'settings:get', 'settings:set',
   'models:list', 'models:ps', 'models:unload', 'models:delete', 'models:ping', 'models:pull', 'models:pullCancel',
-  'queue:check', 'disk:state', 'disk:use', 'queue:retryFailed', 'audit:list', 'audit:stats', 'audit:clear', 'undo:restore', 'undo:restoreTurn', 'undo:restoreGroup', 'jobs:retry', 'jobs:move', 'jobs:schedule', 'jobs:set', 'rules:list', 'rules:revoke', 'rules:revokeAll', 'stats:chats', 'audit:export', 'gpu:test', 'presets:list', 'presets:get', 'presets:save', 'presets:forget', 'presets:apply', 'undo:forChat', 'gpu:status', 'gpu:free', 'gpu:set', 'jobs:list', 'jobs:stop', 'jobs:clear', 'social:bestTimes', 'social:videoStats', 'backup:health', 'backup:files', 'backup:pick', 'backup:chats', 'backup:restoreChat', 'chats:list', 'chats:get', 'chats:create', 'chats:update', 'chats:delete', 'chats:export',
+  'queue:check', 'disk:state', 'disk:use', 'queue:retryFailed', 'audit:list', 'audit:stats', 'audit:clear', 'undo:restore', 'undo:restoreTurn', 'undo:restoreGroup', 'jobs:retry', 'jobs:check', 'jobtpl:list', 'jobtpl:save', 'jobtpl:delete', 'jobtpl:run', 'jobtpl:fromJob', 'safe:get', 'safe:set', 'search:all', 'jobs:move', 'jobs:schedule', 'jobs:set', 'rules:list', 'rules:revoke', 'rules:revokeAll', 'stats:chats', 'audit:export', 'gpu:test', 'presets:list', 'presets:get', 'presets:save', 'presets:forget', 'presets:apply', 'undo:forChat', 'gpu:status', 'gpu:free', 'gpu:set', 'jobs:list', 'jobs:stop', 'jobs:clear', 'social:bestTimes', 'social:videoStats', 'backup:health', 'backup:files', 'backup:pick', 'backup:chats', 'backup:restoreChat', 'chats:list', 'chats:get', 'chats:create', 'chats:update', 'chats:delete', 'chats:export',
   'chat:send', 'chat:stop', 'chat:regenerate', 'chat:truncate', 'chat:running', 'tool:answer',
   'connectors:list', 'connectors:signin', 'connectors:cancelsignin', 'connectors:signout', 'connectors:save', 'connectors:delete', 'connectors:test', 'connectors:check', 'connectors:catalog', 'connectors:addFromCatalog', 'connectors:parse', 'connectors:addMany',
   'skills:list', 'skills:get', 'skills:save', 'skills:create', 'skills:delete', 'skills:toggle', 'skills:scan', 'skills:import',
@@ -15,7 +15,7 @@ const INVOKE = new Set([
   'schedules:list', 'schedules:save', 'schedules:delete', 'schedules:toggle', 'schedules:run',
   'remote:status', 'remote:set', 'remote:pair', 'remote:revoke', 'remote:serve',
 ]);
-const EVENTS = new Set(['gpu:changed', 'quick:event', 'compare:event', 'chat:event', 'chats:changed', 'tool:request', 'models:pull', 'schedules:changed', 'queue:changed', 'library:progress', 'update:state', 'navigate', 'tool:done', 'chat:external', 'remote:changed']);
+const EVENTS = new Set(['safe:changed', 'gpu:changed', 'quick:event', 'compare:event', 'chat:event', 'chats:changed', 'tool:request', 'models:pull', 'schedules:changed', 'queue:changed', 'library:progress', 'update:state', 'navigate', 'tool:done', 'chat:external', 'remote:changed']);
 
 contextBridge.exposeInMainWorld('ls', {
   pathForFile: (f) => { try { return webUtils.getPathForFile(f); } catch { return ''; } },
