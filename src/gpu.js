@@ -82,11 +82,11 @@ function summary(did) {
 function killTree(pid) { try { execFile('taskkill', ['/PID', String(pid), '/T', '/F'], () => {}); } catch {} }
 
 // Run a PowerShell command that may take a long time (a whole batch of pictures or clips).
-function runCommand({ command, cwd, minutes = 60, signal, onOutput }) {
+function runCommand({ command, cwd, minutes = 60, signal, onOutput, env }) {
   return new Promise((resolve) => {
     const mins = Math.max(1, Math.min(240, Math.round(+minutes || 60)));
     if (signal?.aborted) return resolve({ out: 'Stopped before the job started.', code: -1, timedOut: false, mins });
-    const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { cwd: cwd || process.env.USERPROFILE, windowsHide: true });
+    const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { cwd: cwd || process.env.USERPROFILE, windowsHide: true, env: env ? { ...process.env, ...env } : process.env });
     let out = '', over = false;
     const add = (d) => { out += d.toString(); if (out.length > 60000) out = out.slice(-60000); try { onOutput?.(out); } catch {} };
     ps.stdout.on('data', add); ps.stderr.on('data', add);

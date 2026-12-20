@@ -1169,12 +1169,57 @@ handle('audit:clear', () => { audit.clear(); return true; });
 handle('undo:restore', ({ id, force }) => { const r = undo.restore(id, { force: !!force }); if (r.ok) send('chats:changed'); return r; });
 handle('undo:restoreTurn', ({ turn, force }) => { const r = undo.restoreTurn(turn, { force: !!force }); send('chats:changed'); return r; });
 handle('undo:forChat', ({ id }) => undo.forChat(id));
-handle('gpu:status', async () => ({ ...(await gpu.status()), jobs: jobs.list().slice(0, 12), runningJobs: jobs.active() }));
+handle('gpu:status', async () => ({ ...(await gpu.status()), jobs: jobs.list().slice(0, 12), runningJobs: jobs.active(), autoResume: !!store.getSettings().jobsAutoResume, nightHour: Number.isFinite(+store.getSettings().jobsNightHour) ? +store.getSettings().jobsNightHour : 2 }));
 handle('gpu:test', () => gpu.selfTest({ chatRunning: () => runs.size > 0, notice: (t) => log('INFO', 'GPU test: ' + t) }).finally(() => send('gpu:changed')));
 handle('undo:restoreGroup', ({ group, force }) => undo.restoreGroup(String(group), { force: !!force }));
 handle('gpu:free', ({ force } = {}) => gpu.freeNow({ force: !!force }));
 handle('gpu:set', ({ handoff, idleMin }) => { const p = {}; if (typeof handoff === 'boolean') p.gpuHandoff = handoff; if (idleMin !== undefined) p.colibriIdleMin = Math.max(0, Math.min(1440, Math.round(+idleMin || 0))); return store.setSettings(p) && true; });
 handle('jobs:list', () => jobs.list());
+handle('jobs:retry', ({ id, resume, night }) => jobs.retry(String(id), { resume: !!resume, runAt: night ? jobs.tonight() : 0 }));
+handle('jobs:move', ({ id, dir }) => jobs.move(String(id), +dir < 0 ? -1 : 1));
+handle('jobs:schedule', ({ id, at, night }) => jobs.schedule(String(id), night ? jobs.tonight() : +at || 0));
+handle('jobs:set', ({ autoResume, nightHour }) => { const p = {}; if (typeof autoResume === 'boolean') p.jobsAutoResume = autoResume; if (nightHour !== undefined) p.jobsNightHour = Math.max(0, Math.min(23, Math.round(+nightHour || 0))); store.setSettings(p); send('gpu:changed'); return true; });
+// ---- what each chat may do without asking ----
+const ruleLabel = (key) => { const [c, t] = String(key).split(':'); return { key, connector: c, tool: t, label: String(t || key).replace(/_/g, ' ') }; };
+handle('rules:list', () => {
+  const out = [];
+  for (const meta of store.listChats()) {
+    const c = store.getChat(meta.id); if (!c) continue;
+    const keys = [...(allowed.get(c.id) || [])], shell = c.shell && c.shell.mode !== 'ask' ? c.shell : null;
+    if (keys.length || shell) out.push({ chatId: c.id, chat: c.title, project: c.project || '', rules: keys.map(ruleLabel), shell: shell ? { mode: shell.mode, allow: shell.allow || [] } : null });
+  }
+  return out;
+});
+handle('rules:revoke', ({ chatId, key }) => { const s = allowed.get(chatId); if (s) s.delete(key); send('chats:changed'); return true; });
+handle('rules:revokeAll', ({ chatId }) => { allowed.delete(chatId); const c = store.getChat(chatId); if (c && c.shell) { c.shell = shellpolicy.clean({ mode: 'ask' }); store.saveChat(c); } send('chats:changed'); return true; });
+// ---- time and tool use per chat ----
+handle('stats:chats', () => {
+  const rows = new Map(), row = (id, title) => { if (!rows.has(id)) rows.set(id, { chatId: id, chat: title || 'A chat', replies: 0, tokens: 0, genMs: 0, calls: 0, flagged: 0, jobs: 0, gpuMs: 0, last: 0 }); return rows.get(id); };
+  for (const meta of store.listChats()) {
+    const c = store.getChat(meta.id); if (!c) continue;
+    const r = row(c.id, c.title);
+    for (const m of c.messages) if (m.role === 'assistant' && m.stats) { r.replies++; r.tokens += m.stats.tokens || 0; r.genMs += m.stats.totalMs || 0; r.last = Math.max(r.last, m.ts || 0); }
+  }
+  for (const a of audit.list({ limit: 5000 })) { if (!a.chatId || !rows.has(a.chatId)) continue; const r = rows.get(a.chatId); r.calls++; if (a.flag) r.flagged++; r.last = Math.max(r.last, a.t || 0); }
+  for (const j of jobs.list()) { if (!j.chatId || !rows.has(j.chatId)) continue; const r = rows.get(j.chatId); r.jobs++; if (j.begun) r.gpuMs += Math.max(0, (j.ended || Date.now()) - j.begun); }
+  return [...rows.values()].filter((r) => r.replies || r.calls || r.jobs).sort((a, b) => (b.genMs + b.gpuMs) - (a.genMs + a.gpuMs)).slice(0, 40);
+});
+// ---- save the audit log as a file ----
+const csvCell = (v) => { const s = String(v ?? '').replace(/\r?\n/g, ' '); return /[",]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+handle('audit:export', async ({ filter, q, format, file } = {}) => {
+  const rows = audit.list({ limit: 5000, filter: filter || 'all', q: q || '' });
+  const fmt = format === 'json' ? 'json' : 'csv';
+  let target = file;
+  if (!target) {
+    const r = await dialog.showSaveDialog(win, { defaultPath: `ai-studio-audit-${new Date().toISOString().slice(0, 10)}.${fmt}`, filters: [{ name: fmt.toUpperCase(), extensions: [fmt] }] });
+    if (r.canceled || !r.filePath) return null;
+    target = r.filePath;
+  }
+  const body = fmt === 'json' ? JSON.stringify(rows.map((r) => ({ time: new Date(r.t).toISOString(), ...r })), null, 2)
+    : ['time,chat,model,connector,tool,decision,flag,what,result', ...rows.map((r) => [new Date(r.t).toISOString(), r.chat, r.model, r.connector, r.tool, r.decision, r.flag, r.args?.command || r.args?.path || r.args?._clipped || JSON.stringify(r.args || {}), r.result].map(csvCell).join(','))].join('\r\n');
+  fs.writeFileSync(target, body, 'utf8');
+  return { ok: true, path: target, count: rows.length };
+});
 handle('jobs:stop', ({ id }) => jobs.stop(id));
 handle('jobs:clear', () => { jobs.clearFinished(); return true; });
 
@@ -1297,7 +1342,8 @@ app.whenReady().then(() => {
   app.on('will-quit', () => globalShortcut.unregisterAll());
   if (process.argv.includes('--hidden')) win.once('ready-to-show', () => win.hide());
   jobs.init({ chatRunning: (id) => runs.has(id), onChange: () => send('gpu:changed'), onFinish: jobFinished });
-  if (!process.env.LS_TEST) setInterval(idleCheck, 30000);
+  if (!process.env.LS_TEST) { setInterval(idleCheck, 30000); setInterval(() => jobs.tick(), 30000); }
+  try { jobs.tick(); jobs.resumeInterrupted(); } catch (e) { log('WARN', 'jobs: ' + (e.message || e)); }
   updater.init((ch, s) => { send(ch, s); if (ch === 'update:state' && s && s.status === 'ready') { try { updateReady(s); } catch {} } });
   scheduler.start({ runJob: runScheduled, onChange: () => send('schedules:changed'), paused: () => !!store.getSettings().tasksPaused });
   postqueue.start(app.getPath('userData'), {
@@ -1307,7 +1353,7 @@ app.whenReady().then(() => {
   });
   startPhoneAccess();
   if (!process.env.LS_TEST) { setTimeout(backupCheck, 60000); setInterval(backupCheck, 3600000); setTimeout(backupWatch, 120000); setInterval(backupWatch, 3600000); setInterval(summaryCheck, 60000); setTimeout(diskCheck, 30000); setInterval(diskCheck, 10 * 60000); setTimeout(tsCheck, 45000); setInterval(tsCheck, 30 * 60000); setTimeout(pauseCheck, 5000); setInterval(pauseCheck, 30000); }
-  if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs, backupNow, backupCheck, summaryCheck, diskCheck, diskState, tsCheck, pauseCheck, backupWatch, backupHealth });
+  if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs, allowed, backupNow, backupCheck, summaryCheck, diskCheck, diskState, tsCheck, pauseCheck, backupWatch, backupHealth });
 });
 app.on('before-quit', () => { quitting = true; activity.flush(); scheduler.stop(); postqueue.stop(); mcp.closeAll(); for (const r of runs.values()) r.ac.abort(); });
 app.on('window-all-closed', () => { if (quitting || (scheduler.activeCount() === 0 && postqueue.pending() === 0 && !remote.on()) || !store.getSettings().trayMode) app.quit(); });

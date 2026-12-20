@@ -1,24 +1,33 @@
 // Background GPU jobs: a long PowerShell job (a batch of pictures or clips) that runs on its own while you keep
-// using A. I. Studio. It waits for the chat reply that started it to finish, takes the graphics card from Colibri,
-// runs, gives the card back, and tells you (and the chat) when it is done.
+// using A. I. Studio. It waits for the chat reply that started it to finish (and for the job before it, and for the
+// time you set), takes the graphics card from Colibri, runs, gives the card back, and tells you (and the chat) when it is done.
+// One job runs at a time; the rest wait their turn in the order shown, which can be changed.
 const fs = require('fs');
 const store = require('./store');
 const gpu = require('./gpu');
 
 const FILE = () => store.p('jobs.json');
 const KEEP = 40;
-let jobs = [];              // newest last
+let jobs = [];              // in queue order, newest last
 const ctl = new Map();      // id -> AbortController
+let activeId = '';          // the job that has the card (or is getting it)
+let wasRunning = [];        // ids of jobs a closed app left half done
 let hooks = { chatRunning: () => false, onChange: () => {}, onFinish: () => {} };
 
 const save = () => { try { fs.writeFileSync(FILE(), JSON.stringify(jobs.slice(-KEEP))); } catch {} };
 const changed = () => { save(); try { hooks.onChange(); } catch {} };
+const live = (j) => ['waiting', 'queued', 'running'].includes(j.status);
 
 function init(h) {
   hooks = { ...hooks, ...h };
   try { jobs = JSON.parse(fs.readFileSync(FILE(), 'utf8')); } catch { jobs = []; }
-  // jobs that were running when the app closed did not finish
-  for (const j of jobs) if (['waiting', 'queued', 'running'].includes(j.status)) { j.status = 'interrupted'; j.ended = Date.now(); j.note = 'A. I. Studio closed before this finished.'; }
+  activeId = ''; wasRunning = [];
+  for (const j of jobs) {
+    j.active = false;
+    // a job waiting for its time or for another job can wait on; one that had started did not finish
+    if (j.status === 'waiting' && (j.runAt || j.after)) continue;
+    if (live(j)) { if (j.status !== 'waiting') wasRunning.push(j.id); j.status = 'interrupted'; j.ended = Date.now(); j.note = 'A. I. Studio closed before this finished.'; }
+  }
   save();
 }
 
@@ -30,43 +39,90 @@ function parseProgress(text) {
   while ((m = frac.exec(t))) if (+m[2] >= 2 && +m[1] <= +m[2] && m.index >= at) { best = (+m[1] / +m[2]) * 100; at = m.index; }
   return best === null ? null : Math.round(best);
 }
-const live = (j) => ['waiting', 'queued', 'running'].includes(j.status);
-const view = (j) => ({ progress: j.progress ?? null, eta: j.status === 'running' && j.progress > 2 && j.progress < 100 ? Math.round(((Date.now() - j.begun) * (100 - j.progress)) / j.progress / 1000) : 0, after: j.after || '', id: j.id, title: j.title, status: j.status, note: j.note || '', chatId: j.chatId || '', chat: j.chatTitle || '', started: j.started, begun: j.begun || 0, ended: j.ended || 0, exit: j.exit, tail: j.tail || '', command: j.command });
+const movable = (j) => j.status === 'waiting' || (j.status === 'queued' && !j.active);
+const view = (j) => ({
+  progress: j.progress ?? null,
+  eta: j.status === 'running' && j.progress > 2 && j.progress < 100 ? Math.round(((Date.now() - j.begun) * (100 - j.progress)) / j.progress / 1000) : 0,
+  after: j.after || '', runAt: j.runAt || 0, attempt: j.attempt || 1, resumeOf: j.resumeOf || '', movable: movable(j),
+  id: j.id, title: j.title, status: j.status, note: j.note || '', chatId: j.chatId || '', chat: j.chatTitle || '', started: j.started, begun: j.begun || 0, ended: j.ended || 0, exit: j.exit, tail: j.tail || '', command: j.command,
+});
 const list = () => jobs.map(view).reverse();
 const get = (id) => { const j = jobs.find((x) => x.id === id); return j ? view(j) : null; };
-const active = () => jobs.filter((j) => ['waiting', 'queued', 'running'].includes(j.status)).length;
-
+const active = () => jobs.filter(live).length;
 const lastActiveId = () => { const a = jobs.filter(live); return a.length ? a[a.length - 1].id : ''; };
-function start({ command, cwd, minutes, start_comfyui, chatId, title, after }) {
+
+// ---- times: "tonight", "2am", "14:30" or a date ----
+function tonight(now = new Date()) {
+  const h = Math.max(0, Math.min(23, Number.isFinite(+store.getSettings().jobsNightHour) ? +store.getSettings().jobsNightHour : 2));
+  const d = new Date(now); d.setHours(h, 0, 0, 0);
+  if (d <= now) d.setDate(d.getDate() + 1);
+  return d.getTime();
+}
+function parseWhen(s, now = new Date()) {
+  s = String(s || '').trim(); if (!s) return 0;
+  if (/^tonight$|^overnight$/i.test(s)) return tonight(now);
+  const m = s.match(/^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$/i);
+  if (m) {
+    let h = +m[1]; const min = +(m[2] || 0), ap = (m[3] || '').toLowerCase();
+    if (ap === 'pm' && h < 12) h += 12; if (ap === 'am' && h === 12) h = 0;
+    if (h > 23 || min > 59) throw new Error(`"${s}" is not a time of day.`);
+    const d = new Date(now); d.setHours(h, min, 0, 0); if (d <= now) d.setDate(d.getDate() + 1);
+    return d.getTime();
+  }
+  const t = Date.parse(s);
+  if (!Number.isFinite(t) || t <= now.getTime()) throw new Error(`"${s}" is not a time in the future. Use something like "2am", "23:30" or "tonight".`);
+  return t;
+}
+const when = (t) => new Date(t).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+
+function start({ command, cwd, minutes, start_comfyui, chatId, title, after, runAt, attempt, resumeOf, resume }) {
   if (!String(command || '').trim()) throw new Error('Give the PowerShell command that does the job.');
   const chat = chatId ? store.getChat(chatId) : null;
   const j = {
     id: store.uid(), title: String(title || command).replace(/\s+/g, ' ').slice(0, 70), command: String(command), cwd: cwd || '', minutes: Math.max(1, Math.min(240, Math.round(+minutes || 60))),
-    comfy: start_comfyui !== false && store.getSettings().comfyEnabled !== false, chatId: chatId || '', chatTitle: chat?.title || '', status: 'queued', started: Date.now(), note: '',
+    comfy: start_comfyui !== false && store.getSettings().comfyEnabled !== false, chatId: chatId || '', chatTitle: chat?.title || '', status: 'waiting', started: Date.now(), note: '',
+    ...(attempt > 1 ? { attempt } : {}), ...(resumeOf ? { resumeOf } : {}), ...(resume ? { resume: true } : {}),
   };
   const pre = after && jobs.find((x) => x.id === after && live(x));
   if (pre) j.after = pre.id;
+  if (runAt && +runAt > Date.now()) j.runAt = +runAt;
   jobs.push(j);
-  if (pre) { j.status = 'waiting'; j.note = `Starts after “${pre.title}” finishes.`; }
-  else if (chatId && hooks.chatRunning(chatId)) { j.status = 'waiting'; j.note = 'Starts when the chat reply finishes, so the chat model can finish its sentence first.'; }
-  changed();
-  if (j.status === 'queued') go(j);
+  const why = waitingFor(j);
+  if (why) { j.note = why; changed(); } else enqueue(j);
   return view(j);
+}
+// why a job cannot be in line yet ('' when it can)
+function waitingFor(j) {
+  if (j.after) { const p = jobs.find((x) => x.id === j.after); if (p && live(p)) return `Starts after “${p.title}” finishes.`; }
+  if (j.runAt && j.runAt > Date.now()) return `Starts ${when(j.runAt)}.`;
+  if (j.chatId && hooks.chatRunning(j.chatId)) return 'Starts when the chat reply finishes, so the chat model can finish its sentence first.';
+  return '';
+}
+function enqueue(j) { j.status = 'queued'; j.note = activeId ? 'Waiting its turn for the graphics card…' : 'Getting the graphics card…'; changed(); pump(); }
+// the next job in line gets the card, one at a time
+function pump() {
+  if (activeId) return;
+  const j = jobs.find((x) => x.status === 'queued' && !x.active);
+  if (!j) return;
+  j.active = true; activeId = j.id; go(j);
 }
 // a waiting job goes when what it waits for is over; if the job before it did not finish, it is cancelled
 function release(j) {
   if (j.status !== 'waiting') return;
   if (j.after) {
     const p = jobs.find((x) => x.id === j.after);
-    if (p && live(p)) return;
-    if (p && p.status !== 'done') { j.status = 'stopped'; j.ended = Date.now(); j.note = `Cancelled because “${p.title}” did not finish.`; changed(); settle(j); return; }
+    if (p && p.status !== 'done' && !live(p)) { j.status = 'stopped'; j.ended = Date.now(); j.note = `Cancelled because “${p.title}” did not finish.`; changed(); settle(j); return; }
+    if (!p) j.after = '';
   }
-  if (j.chatId && hooks.chatRunning(j.chatId)) return;
-  go(j);
+  const why = waitingFor(j);
+  if (why) { if (why !== j.note) { j.note = why; changed(); } return; }
+  enqueue(j);
 }
 const settle = (j) => { for (const x of jobs) if (x.status === 'waiting' && x.after === j.id) release(x); };
 // the reply that asked for these jobs is over: let them go
-function turnEnded(chatId) { for (const j of jobs) if (j.status === 'waiting' && j.chatId === chatId) release(j); }
+function turnEnded(chatId) { for (const j of jobs.slice()) if (j.status === 'waiting' && j.chatId === chatId) release(j); }
+// called every half minute, and once at start: jobs whose time has come, or whose predecessor is gone
+function tick() { for (const j of jobs.slice()) if (j.status === 'waiting') release(j); }
 
 async function go(j) {
   const ac = new AbortController(); ctl.set(j.id, ac);
@@ -77,7 +133,9 @@ async function go(j) {
     await gpu.withGpu({ chat: j.chatId ? store.getChat(j.chatId) : null, notice: note, needComfy: j.comfy, label: `the job “${j.title}”`, signal: ac.signal }, async (did) => {
       j.status = 'running'; j.begun = Date.now(); j.note = 'Running…'; j.did = gpu.summary(did); changed();
       let lastAt = 0;
-      res = await gpu.runCommand({ command: j.command, cwd: j.cwd, minutes: j.minutes, signal: ac.signal, onOutput: (out) => { const p = parseProgress(out); if (p !== null && p !== j.progress && Date.now() - lastAt > 1500) { j.progress = p; lastAt = Date.now(); changed(); } } });
+      // scripts can look at these to skip work that is already done
+      const env = { LS_JOB_ID: j.id, LS_JOB_ATTEMPT: String(j.attempt || 1), ...(j.resume ? { LS_JOB_RESUME: '1' } : {}) };
+      res = await gpu.runCommand({ command: j.command, cwd: j.cwd, minutes: j.minutes, signal: ac.signal, env, onOutput: (out) => { const p = parseProgress(out); if (p !== null && p !== j.progress && Date.now() - lastAt > 1500) { j.progress = p; lastAt = Date.now(); changed(); } } });
     });
     j.tail = String(res.out || '').slice(-2500); j.exit = res.code;
     j.status = ac.signal.aborted ? 'stopped' : res.timedOut ? 'failed' : res.code === 0 ? 'done' : 'failed';
@@ -86,18 +144,54 @@ async function go(j) {
     j.status = ac.signal.aborted || e.name === 'AbortError' ? 'stopped' : 'failed';
     j.note = j.status === 'stopped' ? 'Stopped.' : 'Could not run: ' + String(e.message || e).slice(0, 300);
   } finally {
-    ctl.delete(j.id); j.ended = Date.now(); if (j.status === 'done') j.progress = 100; changed();
+    ctl.delete(j.id); j.ended = Date.now(); j.active = false; if (activeId === j.id) activeId = '';
+    if (j.status === 'done') j.progress = 100;
+    changed();
     try { hooks.onFinish(view(j), j.did || ''); } catch {}
-    settle(j);
+    settle(j); pump();
   }
 }
 
 function stop(id) {
   const j = jobs.find((x) => x.id === id); if (!j) return false;
-  if (j.status === 'waiting') { j.status = 'stopped'; j.ended = Date.now(); j.note = 'Cancelled before it started.'; changed(); settle(j); return true; }
+  if (j.status === 'waiting' || (j.status === 'queued' && !j.active)) { j.status = 'stopped'; j.ended = Date.now(); j.note = 'Cancelled before it started.'; changed(); settle(j); return true; }
   const ac = ctl.get(id); if (ac) { ac.abort(); return true; }
   return false;
 }
-function clearFinished() { jobs = jobs.filter((j) => ['waiting', 'queued', 'running'].includes(j.status)); changed(); }
+// move a job up (-1) or down (+1) among the ones that have not started
+function move(id, dir) {
+  const i = jobs.findIndex((x) => x.id === id);
+  if (i < 0 || !movable(jobs[i])) return false;
+  let k = i + (dir < 0 ? -1 : 1);
+  while (k >= 0 && k < jobs.length && !movable(jobs[k])) k += dir < 0 ? -1 : 1;
+  if (k < 0 || k >= jobs.length) return false;
+  [jobs[i], jobs[k]] = [jobs[k], jobs[i]];
+  changed();
+  return true;
+}
+// hold a job until a time (ts), or let it go now (ts = 0)
+function schedule(id, ts) {
+  const j = jobs.find((x) => x.id === id);
+  if (!j || !movable(j)) return false;
+  if (ts && +ts > Date.now()) { j.runAt = +ts; j.status = 'waiting'; j.note = `Starts ${when(j.runAt)}.`; changed(); return true; }
+  j.runAt = 0; j.status = 'waiting'; changed(); release(j);
+  return true;
+}
+// run a finished job again; resume = true tells the script (LS_JOB_RESUME=1) to carry on from where it stopped
+function retry(id, { resume = false, runAt = 0 } = {}) {
+  const j = jobs.find((x) => x.id === id);
+  if (!j) throw new Error('That job is no longer on the list.');
+  if (live(j)) throw new Error('That job is still going.');
+  return start({ command: j.command, cwd: j.cwd, minutes: j.minutes, start_comfyui: j.comfy, chatId: j.chatId, title: j.title.replace(/ \((?:retry|resumed) \d+\)$/, '') + ` (${resume ? 'resumed' : 'retry'} ${(j.attempt || 1) + 1})`, attempt: (j.attempt || 1) + 1, resumeOf: j.id, resume, runAt });
+}
+// at startup: jobs a closed app left half done come back, if the setting is on
+function resumeInterrupted() {
+  if (!store.getSettings().jobsAutoResume) return [];
+  const out = [];
+  for (const id of wasRunning) { const j = jobs.find((x) => x.id === id); if (j && j.status === 'interrupted' && !jobs.some((x) => x.resumeOf === id)) { try { out.push(retry(id, { resume: true })); } catch {} } }
+  wasRunning = [];
+  return out;
+}
+function clearFinished() { jobs = jobs.filter(live); changed(); }
 
-module.exports = { parseProgress, lastActiveId, init, start, turnEnded, stop, list, get, active, clearFinished };
+module.exports = { parseProgress, parseWhen, tonight, lastActiveId, init, start, turnEnded, tick, stop, move, schedule, retry, resumeInterrupted, list, get, active, clearFinished };

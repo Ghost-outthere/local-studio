@@ -248,6 +248,7 @@ const routes = {
   gpuStatus: async () => deps.call('gpu:status'),
   gpuFree: async () => deps.call('gpu:free', {}),
   jobStop: async ({ id }) => deps.call('jobs:stop', { id: need(id, 'The job') }),
+  jobRetry: async ({ id, resume }) => { await deps.call('jobs:retry', { id: need(id, 'The job'), resume: !!resume }); return true; },
   runTask: async ({ id }) => { await deps.call('schedules:run', { id: need(id, 'The task') }); return true; },
   toggleTask: async ({ id, enabled }) => { await deps.call('schedules:toggle', { id: need(id, 'The task'), enabled: !!enabled }); return true; },
   queue: async () => ({

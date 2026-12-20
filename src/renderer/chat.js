@@ -303,6 +303,7 @@ async function toolsPopover(anchor) {
   }
   if (on.some((c) => c.id === 'shell') && !off.has('shell')) body.append(shellLimitsSection(S.chat));
   if (S.chat.project) body.append(presetSection(S.chat));
+  body.append(rulesSection(S.chat));
   body.append(h('div', { class: 'row', style: { marginTop: '10px' } },
     h('button', { class: 'btn sm', onclick: () => { closePopover(); go('connectors'); } }, 'Manage connectors'),
     h('button', { class: 'btn sm', onclick: () => { closePopover(); go('skills'); } }, 'Skills')));

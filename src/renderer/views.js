@@ -138,6 +138,10 @@ async function viewUsage() {
     h('div', { style: { display: 'flex', alignItems: 'flex-end', gap: '6px', height: '86px' } }, u.days.map((d) => h('div', { title: `${d.day}: ${d.n}`, style: { flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', height: '100%' } },
       h('div', { style: { height: Math.max(2, Math.round((d.n / max) * 70)) + 'px', background: d.n ? 'var(--accent, #7c6cf0)' : 'var(--border)', borderRadius: '3px' } }),
       h('div', { class: 'faint', style: { fontSize: '10px', textAlign: 'center', marginTop: '3px' } }, d.day.slice(8)))))));
+  const chats = await api('stats:chats');
+  const hm = (ms) => (ms >= 3600000 ? (ms / 3600000).toFixed(1) + ' h' : ms >= 60000 ? Math.round(ms / 60000) + ' min' : ms >= 1000 ? Math.round(ms / 1000) + ' s' : '—');
+  if (chats.length) box.append(h('h3', { style: { margin: '18px 0 8px' } }, 'By chat'), h('table', { class: 't', dataset: { chatStats: '1' } }, h('thead', {}, h('tr', {}, ['Chat', 'Replies', 'Time answering', 'Tool calls', 'GPU jobs', 'GPU time'].map((t) => h('th', {}, t)))),
+    h('tbody', {}, chats.map((c) => h('tr', { style: { cursor: 'pointer' }, onclick: () => openChat(c.chatId) }, h('td', {}, h('b', {}, c.chat)), h('td', {}, String(c.replies)), h('td', {}, hm(c.genMs)), h('td', {}, String(c.calls) + (c.flagged ? ` (${c.flagged} flagged)` : '')), h('td', {}, String(c.jobs)), h('td', {}, hm(c.gpuMs)))))));
   if (!u.models.length) { box.append(h('div', { class: 'faint' }, 'No replies yet — chat with a model and the numbers will show up here.')); return; }
   const fastest = Math.max(1, ...u.models.map((m) => m.tps));
   box.append(h('table', { class: 't' }, h('thead', {}, h('tr', {}, ['Model', 'Replies', 'Tokens', 'Average speed', 'Last used'].map((t) => h('th', {}, t)))),

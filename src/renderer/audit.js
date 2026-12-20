@@ -14,18 +14,19 @@ function auditSummary(r) {
 }
 
 async function viewAudit() {
-  const rows = await api('audit:list', { limit: 400, filter: AUDIT.filter, q: AUDIT.q });
+  const rows = AUDIT.filter === 'rules' ? [] : await api('audit:list', { limit: 400, filter: AUDIT.filter, q: AUDIT.q });
   const st = await api('audit:stats');
-  const el = page('Audit', 'Everything the models did through tools: shell commands, file changes and connector calls. Risky ones are flagged so you can look at them. Kept on this PC only.', h('button', { class: 'btn', onclick: async () => { if (await confirmBox('Clear the audit log?', 'This only removes the record. It does not undo anything the models did.', 'Clear')) { await api('audit:clear'); viewAudit(); } } }, icon('trash', 14), 'Clear'));
+  const el = page('Audit', 'Everything the models did through tools: shell commands, file changes and connector calls. Risky ones are flagged so you can look at them. Kept on this PC only.', h('div', { class: 'row', style: { gap: '8px' } }, h('button', { class: 'btn', dataset: { auditExport: '1' }, onclick: (e) => menu(e.currentTarget, [{ label: 'Save as CSV (opens in Excel)', onclick: () => exportAudit('csv') }, { label: 'Save as JSON', onclick: () => exportAudit('json') }]) }, icon('download', 14), 'Export'), h('button', { class: 'btn', onclick: async () => { if (await confirmBox('Clear the audit log?', 'This only removes the record. It does not undo anything the models did.', 'Clear')) { await api('audit:clear'); viewAudit(); } } }, icon('trash', 14), 'Clear')));
   const box = $('.page-in', el);
   const tile = (n, l, bad) => h('div', { class: 'card', style: { flex: 1, textAlign: 'center', padding: '12px' } }, h('div', { style: { fontSize: '24px', fontWeight: 650, color: bad && n ? 'var(--danger)' : '' } }, String(n)), h('div', { class: 'faint', style: { fontSize: '12.5px' } }, l));
   box.append(h('div', { class: 'row', style: { gap: '10px', margin: '6px 0 12px' } }, tile(st.total, 'calls in the last 24 hours'), tile(st.flagged, 'flagged', true), tile(st.denied, 'you said no')));
-  const chips = [['flagged', 'Flagged'], ['all', 'Everything'], ['shell', 'Shell'], ['files', 'Files'], ['denied', 'Denied']];
+  const chips = [['flagged', 'Flagged'], ['all', 'Everything'], ['shell', 'Shell'], ['files', 'Files'], ['denied', 'Denied'], ['rules', 'Permissions']];
   const search = h('input', { placeholder: 'Search commands, files, chats', value: AUDIT.q, style: { flex: 1, minWidth: '160px' }, dataset: { auditSearch: '1' } });
   search.addEventListener('input', debounce(() => { AUDIT.q = search.value; viewAudit(); }, 350));
   if (AUDIT.q) setTimeout(() => { search.focus(); search.setSelectionRange(search.value.length, search.value.length); }, 0); // keep typing after the list redraws
   box.append(h('div', { class: 'row', style: { gap: '8px', marginBottom: '12px', flexWrap: 'wrap' } },
     ...chips.map(([k, l]) => h('button', { class: 'btn sm' + (AUDIT.filter === k ? ' primary' : ''), dataset: { auditFilter: k }, onclick: () => { AUDIT.filter = k; viewAudit(); } }, l)), search));
+  if (AUDIT.filter === 'rules') { await auditRules(box); return; }
   if (!rows.length) { box.append(emptyState(AUDIT.filter === 'flagged' && !AUDIT.q ? 'Nothing flagged' : 'Nothing here', AUDIT.filter === 'flagged' && !AUDIT.q ? 'No model has done anything that looks risky. Choose Everything to see every call.' : 'No calls match.')); return; }
   const list = h('div', { style: { display: 'grid', gap: '6px' }, dataset: { auditList: '1' } });
   for (const r of rows) {
@@ -45,6 +46,30 @@ async function viewAudit() {
     list.append(d);
   }
   box.append(list);
+}
+
+// what has been saved to a file
+async function exportAudit(format) {
+  try {
+    const r = await api('audit:export', { filter: AUDIT.filter === 'rules' ? 'all' : AUDIT.filter, q: AUDIT.q, format });
+    if (r) toast(`Saved ${r.count} calls to ${r.path}`);
+  } catch (e) { toast(cleanErr(e), 'err'); }
+}
+// what each chat may do without asking, with a way to take it back
+async function auditRules(box) {
+  const list = await api('rules:list');
+  if (!list.length) { box.append(emptyState('Nothing is allowed without asking', 'No chat has been given standing permission. Every tool call that changes something still asks you first.')); return; }
+  box.append(h('p', { class: 'faint', style: { margin: '0 0 10px' } }, 'These chats can use these tools without asking you each time. Allowed tools reset when A. I. Studio closes; shell limits stay until you change them.'));
+  const wrap = h('div', { style: { display: 'grid', gap: '8px' }, dataset: { rulesList: '1' } });
+  for (const c of list) {
+    const card = h('div', { class: 'card', dataset: { ruleChat: c.chatId }, style: { padding: '10px 12px' } },
+      h('div', { class: 'row' }, h('b', { style: { flex: 1 } }, c.chat), c.project ? h('span', { class: 'faint', style: { fontSize: '12px' } }, c.project) : null,
+        h('button', { class: 'btn sm', dataset: { ruleResetAll: c.chatId }, onclick: async () => { await api('rules:revokeAll', { chatId: c.chatId }); viewAudit(); } }, 'Ask every time again')),
+      c.shell ? h('div', { style: { marginTop: '6px', fontSize: '13px' } }, 'Shell: ', c.shell.mode === 'project' ? 'runs plain commands inside the project folder without asking' : `runs ${c.shell.allow.length} listed command start(s) without asking`) : null,
+      ...c.rules.map((r) => h('div', { class: 'row', style: { padding: '3px 0', fontSize: '13px' } }, h('span', { style: { flex: 1 } }, h('b', {}, r.label), h('span', { class: 'faint' }, ' · ' + r.connector)), h('button', { class: 'btn sm ghost', dataset: { ruleRevoke: r.key }, onclick: async () => { await api('rules:revoke', { chatId: c.chatId, key: r.key }); viewAudit(); } }, 'Revoke'))));
+    wrap.append(card);
+  }
+  box.append(wrap);
 }
 
 // ---------- undo ----------
@@ -141,12 +166,25 @@ async function gpuPanel(anchor, refresh) {
   // background jobs
   body.append(h('div', { class: 'field-l', style: { margin: '10px 0 4px' } }, 'Background GPU jobs'));
   if (!st.jobs.length) body.append(h('div', { class: 'faint', style: { fontSize: '12.5px' } }, 'None yet. When a model starts one, it shows here with a Stop button, and you get a message when it finishes.'));
-  for (const j of st.jobs) {
+  // running first, then the queue in the order it will run, then what has finished (newest first)
+  const ordered = [...st.jobs.filter((j) => j.status === 'running'), ...st.jobs.filter((j) => j.movable).reverse(), ...st.jobs.filter((j) => j.status !== 'running' && !j.movable)];
+  const queue = ordered.filter((j) => j.movable);
+  for (const j of ordered) {
     const live = ['waiting', 'queued', 'running'].includes(j.status);
+    const qi = queue.indexOf(j);
     body.append(h('div', { class: 'card', dataset: { job: j.id }, style: { padding: '8px 10px', marginBottom: '6px' } },
       h('div', { class: 'row' }, h('b', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, j.title),
         h('span', { class: 'pill ' + ({ done: 'ok', failed: 'err', running: 'acc' }[j.status] || 'warn') }, j.status),
         live ? h('button', { class: 'btn sm danger', onclick: async () => { await api('jobs:stop', { id: j.id }); gpuPanel(anchor, true); } }, 'Stop') : null),
+      j.movable ? h('div', { class: 'row', style: { gap: '6px', margin: '4px 0', flexWrap: 'wrap' } },
+        h('span', { class: 'faint', style: { fontSize: '12px' } }, `#${qi + 1} in line`),
+        h('button', { class: 'btn sm ghost', dataset: { jobUp: j.id }, disabled: qi === 0, title: 'Run earlier', onclick: async () => { await api('jobs:move', { id: j.id, dir: -1 }); gpuPanel(anchor, true); } }, '↑'),
+        h('button', { class: 'btn sm ghost', dataset: { jobDown: j.id }, disabled: qi === queue.length - 1, title: 'Run later', onclick: async () => { await api('jobs:move', { id: j.id, dir: 1 }); gpuPanel(anchor, true); } }, '↓'),
+        j.runAt ? h('button', { class: 'btn sm', dataset: { jobNow: j.id }, onclick: async () => { await api('jobs:schedule', { id: j.id, at: 0 }); gpuPanel(anchor, true); } }, 'Run now')
+          : h('button', { class: 'btn sm', dataset: { jobTonight: j.id }, title: `Hold it until ${st.nightHour}:00`, onclick: async () => { await api('jobs:schedule', { id: j.id, night: true }); gpuPanel(anchor, true); } }, 'Run tonight')) : null,
+      !live && j.status !== 'done' ? h('div', { class: 'row', style: { gap: '6px', margin: '4px 0' } },
+        h('button', { class: 'btn sm', dataset: { jobRetry: j.id }, onclick: async () => { await api('jobs:retry', { id: j.id, resume: j.status === 'interrupted' }); gpuPanel(anchor, true); } }, j.status === 'interrupted' ? 'Resume' : 'Retry'),
+        j.status === 'failed' || j.status === 'stopped' ? h('button', { class: 'btn sm ghost', dataset: { jobResume: j.id }, title: 'Run it again with LS_JOB_RESUME=1 set, for scripts that skip finished work', onclick: async () => { await api('jobs:retry', { id: j.id, resume: true }); gpuPanel(anchor, true); } }, 'Resume where it stopped') : null) : null,
       j.status === 'running' && j.progress != null ? h('div', { class: 'bar', dataset: { jobBar: j.id }, style: { height: '6px', margin: '6px 0 2px' } }, h('i', { style: { width: j.progress + '%' } })) : null,
       h('div', { class: 'faint', style: { fontSize: '12px' } }, `${j.status === 'running' && j.progress != null ? j.progress + '%' + (j.eta ? ' · about ' + (j.eta >= 90 ? Math.round(j.eta / 60) + ' min' : j.eta + ' s') + ' left' : '') + ' · ' : ''}${j.note} ${j.ended ? ago(j.ended) : j.begun ? 'running ' + Math.max(1, Math.round((Date.now() - j.begun) / 60000)) + ' min' : ''}`.trim()),
       !live && j.tail ? h('details', {}, h('summary', { class: 'faint', style: { fontSize: '12px', cursor: 'pointer' } }, 'End of its output'), h('pre', { style: { maxHeight: '140px', overflow: 'auto', fontSize: '11.5px' } }, j.tail.slice(-1200))) : null,
@@ -158,6 +196,9 @@ async function gpuPanel(anchor, refresh) {
     h('div', { class: 'row', style: { padding: '3px 0' } }, h('span', { style: { flex: 1 } }, 'Switch Colibri and ComfyUI for me'), toggle(st.handoff, async (v) => { await api('gpu:set', { handoff: v }); refreshGpuChip(); })),
     h('div', { class: 'row', style: { padding: '3px 0' } }, h('span', { style: { flex: 1 } }, 'Unload Colibri when idle for'),
       (() => { const sel = h('select', { dataset: { idleSel: '1' }, onchange: async () => { await api('gpu:set', { idleMin: +sel.value }); toast(+sel.value ? `Colibri will unload after ${sel.value} idle minutes. It starts again when you use it.` : 'Colibri stays loaded'); } }); [[0, 'Never'], [5, '5 minutes'], [10, '10 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, '1 hour']].forEach(([v, l]) => sel.append(h('option', { value: v, selected: v === st.idleMin }, l))); return sel; })()));
+  body.append(h('div', { class: 'row', style: { padding: '3px 0' } }, h('span', { style: { flex: 1 } }, 'Resume jobs that were running when the app closed'), toggle(st.autoResume, async (v) => { await api('jobs:set', { autoResume: v }); })),
+    h('div', { class: 'row', style: { padding: '3px 0' } }, h('span', { style: { flex: 1 } }, '“Run tonight” starts at'),
+      (() => { const sel = h('select', { dataset: { nightSel: '1' }, onchange: async () => { await api('jobs:set', { nightHour: +sel.value }); gpuPanel(anchor, true); } }); for (let hr = 0; hr < 24; hr++) sel.append(h('option', { value: hr, selected: hr === st.nightHour }, hr === 0 ? '12 AM' : hr < 12 ? hr + ' AM' : hr === 12 ? '12 PM' : (hr - 12) + ' PM')); return sel; })()));
   if (refresh && $('[data-gpu-panel]')) { const old = $('[data-gpu-panel]'); old.replaceWith(body); return; }
   popover(anchor, body, { align: 'left', up: true });
 }
@@ -180,6 +221,18 @@ function presetSection(chat) {
         cur ? h('button', { class: 'btn sm ghost', dataset: { presetForget: '1' }, onclick: async () => { await api('presets:forget', { project: chat.project }); draw(); } }, 'Forget it') : null));
   };
   draw();
+  return wrap;
+}
+
+// the tools this chat was allowed to use without asking, in the Connectors popover
+function rulesSection(chat) {
+  const wrap = h('div', { dataset: { rulesBox: '1' } });
+  (async () => {
+    const mine = (await api('rules:list')).find((c) => c.chatId === chat.id);
+    if (!mine || !mine.rules.length) return;
+    wrap.append(h('div', { style: { marginTop: '12px', paddingTop: '10px', borderTop: '1px solid var(--border)' } }, h('div', { class: 'field-l', style: { marginBottom: '4px' } }, 'Allowed without asking in this chat'),
+      ...mine.rules.map((r) => h('div', { class: 'row', style: { padding: '2px 0', fontSize: '13px' } }, h('span', { style: { flex: 1 } }, r.label, h('span', { class: 'faint' }, ' · ' + r.connector)), h('button', { class: 'btn sm ghost', dataset: { ruleRevoke: r.key }, onclick: async (e) => { await api('rules:revoke', { chatId: chat.id, key: r.key }); e.currentTarget.closest('.row').remove(); } }, 'Revoke')))));
+  })();
   return wrap;
 }
 
