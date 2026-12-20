@@ -3,7 +3,20 @@
 
 const KEY = 'ls-token';
 const P_SYNC_MS = 12000;
-const P = { token: localStorage.getItem(KEY) || '', tab: 'chats', sub: 'connectors', chatId: null, chat: null, state: { running: [], approvals: [], live: {} }, models: [], attach: [], docs: [], draft: {}, stream: null, post: { targets: {}, about: '', uploadId: '', name: '', when: '' } };
+// half-written messages are kept on this phone, so a reload or a killed tab does not lose them
+const DKEY = 'ls-drafts';
+function loadDrafts() {
+  let o = {}; try { o = JSON.parse(localStorage.getItem(DKEY) || '{}'); } catch {}
+  if (!o || typeof o !== 'object' || Array.isArray(o)) o = {};
+  let timer = 0;
+  const flush = () => { clearTimeout(timer); timer = 0; try {
+    const keep = Object.entries(o).filter(([, v]) => typeof v === 'string' && v.trim()).slice(-30).map(([k, v]) => [k, v.slice(0, 20000)]);
+    if (keep.length) localStorage.setItem(DKEY, JSON.stringify(Object.fromEntries(keep))); else localStorage.removeItem(DKEY);
+  } catch {} };
+  addEventListener('pagehide', flush); document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
+  return new Proxy(o, { set(t, k, v) { t[k] = v; if (!timer) timer = setTimeout(flush, 300); return true; } });
+}
+const P = { token: localStorage.getItem(KEY) || '', tab: 'chats', sub: 'connectors', chatId: null, chat: null, state: { running: [], approvals: [], live: {} }, models: [], attach: [], docs: [], draft: loadDrafts(), stream: null, post: { targets: {}, about: '', uploadId: '', name: '', when: '' } };
 
 async function call(name, body) {
   let r;
@@ -16,7 +29,7 @@ async function call(name, body) {
 }
 const attempt = async (fn) => { try { return await fn(); } catch (e) { toast(e.message, 'err'); } };
 const put = (el, ...kids) => el.append(...kids.filter(Boolean)); // append() would print a missing one as “null”
-function forget() { P.token = ''; localStorage.removeItem(KEY); P.stream?.abort(); showPair(); }
+function forget() { P.token = ''; localStorage.removeItem(KEY); localStorage.removeItem(DKEY); for (const k of Object.keys(P.draft)) delete P.draft[k]; P.stream?.abort(); showPair(); }
 
 // ---------------- live updates ----------------
 async function listen() {
@@ -307,7 +320,7 @@ function drawStatus(card, s) {
     line('Posts waiting', w.posts ? `${w.posts}${w.nextPost ? ' · next ' + whenIn(w.nextPost) : ''}` : 'None'),
     line('Disk space', s.disk?.drives?.length ? s.disk.drives.map((d) => `${d.drive} ${d.freeGb} GB free${d.low ? ' · low' : ''}`).join(', ') : null),
     line('Tailscale sign-in', s.tailscale ? (s.tailscale.expires ? (s.tailscale.days <= 0 ? 'Ended' : 'Ends in ' + s.tailscale.days + ' day' + (s.tailscale.days === 1 ? '' : 's')) + (s.tailscale.days <= 7 ? ' · sign in again soon' : '') : 'Does not end') : null),
-    s.backupHealth && ['failed', 'old'].includes(s.backupHealth.state) ? h('div', { class: 'row', dataset: { backupWarn: '1' } }, h('span', { class: 'pill warn' }, 'Backup problem'), h('span', { class: 'muted grow' }, s.backupHealth.state === 'failed' ? 'The last automatic backup failed.' : `No automatic backup for ${s.backupHealth.days == null ? 'a while' : s.backupHealth.days + ' days'}.`)) : null,
+    s.backupHealth && ['failed', 'old'].includes(s.backupHealth.state) ? h('div', { class: 'row', dataset: { backupWarn: '1' } }, h('span', { class: 'pill warn' }, 'Backup problem'), h('span', { class: 'muted grow' }, s.backupHealth.state === 'failed' ? 'The last automatic backup failed.' : `No automatic backup for ${s.backupHealth.days == null ? 'a while' : s.backupHealth.days + ' days'}.`), h('button', { class: 'btn sm', dataset: { backupFix: '1' }, onclick: (e) => { e.stopPropagation(); const b = e.currentTarget; attempt(async () => { b.disabled = true; b.textContent = 'Backing up…'; try { const r = await call('backupNow'); toast(`Backed up ${r.chats} chat${r.chats === 1 ? '' : 's'}.`); card._s = await call('status'); drawStatus(card, card._s); } finally { b.disabled = false; b.textContent = 'Back up now'; } }); } }, 'Back up now')) : null,
     line('Last backup', s.backup ? (s.backup.last ? when(s.backup.last) + (s.backup.error ? ' · last try failed' : '') : s.backup.auto ? 'Not yet' : 'Off') : null),
     line('A. I. Studio', 'Version ' + s.version),
     hold ? null : h('button', { class: 'btn', dataset: { pausehour: '1' }, style: { marginTop: '10px', marginRight: '8px' }, onclick: (e) => { e.stopPropagation(); attempt(async () => {
