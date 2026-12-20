@@ -204,6 +204,34 @@ document.addEventListener('click', (e) => {
   if (a) { e.preventDefault(); api('app:openExternal', { url: a.getAttribute('href') }); }
 });
 
+// the chat list: drag its edge to resize (remembered), hide it with the button or Ctrl+B
+(function sidebarControls() {
+  const side = $('#sidebar'), bar = $('#resizer'), KEY = 'ls-sidebar', DEFAULT = 280;
+  let st = {}; try { st = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch {}
+  let w = Number(st.w) || DEFAULT, closed = !!st.closed;
+  const clamp = (v) => Math.round(Math.max(200, Math.min(560, v, window.innerWidth - 380)));
+  const apply = () => { side.style.width = clamp(w) + 'px'; document.body.classList.toggle('side-closed', closed); };
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ w: clamp(w), closed })); } catch {} };
+  $('#sideToggle').append(icon('sidebar', 17)); $('#sideOpen').append(icon('sidebar', 17));
+  const setClosed = (v) => { closed = v; apply(); save(); };
+  $('#sideToggle').onclick = () => setClosed(true);
+  $('#sideOpen').onclick = () => setClosed(false);
+  bar.addEventListener('pointerdown', (e) => {
+    e.preventDefault(); try { bar.setPointerCapture(e.pointerId); } catch {} document.body.classList.add('resizing');
+    const move = (ev) => { w = ev.clientX - side.getBoundingClientRect().left; apply(); };
+    const up = () => { for (const [t, f] of [['pointermove', move], ['pointerup', up], ['pointercancel', up]]) window.removeEventListener(t, f); document.body.classList.remove('resizing'); save(); };
+    for (const [t, f] of [['pointermove', move], ['pointerup', up], ['pointercancel', up]]) window.addEventListener(t, f);
+  });
+  bar.addEventListener('dblclick', () => { w = DEFAULT; apply(); save(); });
+  bar.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); w = clamp(w) + (e.key === 'ArrowRight' ? 20 : -20); apply(); save(); }
+    else if (e.key === 'Home') { e.preventDefault(); w = DEFAULT; apply(); save(); }
+  });
+  document.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') { e.preventDefault(); setClosed(!closed); } });
+  window.addEventListener('resize', apply);
+  apply();
+})();
+
 document.addEventListener('keydown', (e) => {
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.key.toLowerCase() === 'n') { e.preventDefault(); newChat(); }
