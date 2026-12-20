@@ -465,7 +465,8 @@ async function pickFiles(kind) {
 }
 function takeFiles(r, folder) {
   const good = r.files.filter((f) => f.text), bad = r.files.filter((f) => f.error);
-  S.files.push(...good.map(({ name, text, chars, truncated }) => ({ name, text, chars, truncated })));
+  // a folder is shown as one chip; its files are still all sent to the model
+  S.files.push(...good.map(({ name, text, chars, truncated }) => ({ name, text, chars, truncated, group: (folder && r.folder) || (/\//.test(name) && !folder ? name.split('/')[0] : '') })));
   if (!r.files.length) toast(folder ? 'No readable text files in that folder.' : 'Nothing readable was dropped.', 'err');
   else if (bad.length) toast(`Couldn’t read ${bad.length} file(s): ${bad.slice(0, 2).map((f) => f.name + ' (' + f.error + ')').join(', ')}`, 'err');
   if (r.skipped) toast(`Added the first ${good.length} files; ${r.skipped} more were left out to keep the message a sensible size.`);
@@ -514,9 +515,16 @@ function renderAttachments() {
   if (!C.att) return;
   clear(C.att);
   S.attach.forEach((a, i) => C.att.append(h('div', { class: 'att' }, h('img', { src: a.url }), h('button', { onclick: () => { S.attach.splice(i, 1); renderAttachments(); }, title: 'Remove' }, '×'))));
-  S.files.forEach((f, i) => C.att.append(h('div', { class: 'att filechip', title: f.name + (f.truncated ? ' (truncated to fit)' : '') }, icon('file', 14),
+  const groups = new Map();
+  S.files.forEach((f) => { if (f.group) groups.set(f.group, [...(groups.get(f.group) || []), f]); });
+  for (const [g, fs] of groups) C.att.append(h('div', { class: 'att filechip', dataset: { folderchip: g }, title: fs.map((f) => f.name).slice(0, 25).join('\n') + (fs.length > 25 ? '\n…' : '') }, icon('folder', 14),
+    h('span', { class: 'fn' }, g), h('span', { class: 'faint' }, fs.length + (fs.length === 1 ? ' file' : ' files') + (fs.some((f) => f.truncated) ? ' · some trimmed' : '')),
+    h('button', { onclick: () => { S.files = S.files.filter((f) => f.group !== g); renderAttachments(); }, title: 'Remove this folder' }, '×')));
+  S.files.forEach((f, i) => f.group ? null : C.att.append(h('div', { class: 'att filechip', title: f.name + (f.truncated ? ' (truncated to fit)' : '') }, icon('file', 14),
     h('span', { class: 'fn' }, f.name), h('span', { class: 'faint' }, f.truncated ? 'truncated' : Math.max(1, Math.round(f.chars / 1000)) + 'k chars'),
     h('button', { onclick: () => { S.files.splice(i, 1); renderAttachments(); }, title: 'Remove' }, '×'))));
+  if (S.files.filter((f) => !f.group).length > 3) C.att.prepend(h('div', { class: 'att filechip', style: { padding: '0 10px', cursor: 'pointer' }, dataset: { clearfiles: '1' }, onclick: () => { S.files = []; renderAttachments(); }, title: 'Remove every attached file' },
+    h('b', {}, S.files.length + ' files'), h('span', { class: 'faint' }, 'Remove all')));
   C.att.style.display = S.attach.length || S.files.length ? 'flex' : 'none';
   if (S.chat && C.info) syncControls();
 }
