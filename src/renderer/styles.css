@@ -58,7 +58,13 @@ body.side-closed #rail { display: flex; }
 .chat-item:hover .badge-run { display: none; }
 .badge-run { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: pulse 1.2s infinite; flex: none; }
 @keyframes pulse { 50% { opacity: .3; } }
-#nav { border-top: 1px solid var(--border); padding-top: 8px; display: grid; gap: 2px; }
+#nav { padding-top: 2px; display: grid; gap: 2px; align-content: start; }
+#nav.sized { overflow-y: auto; flex: none; }
+#navSplit { flex: none; height: 11px; margin: -6px -10px -4px; cursor: row-resize; position: relative; z-index: 6; touch-action: none; }
+#navSplit::before { content: ''; position: absolute; left: 10px; right: 10px; top: 5px; height: 1px; background: var(--border); }
+#navSplit::after { content: ''; position: absolute; left: 10px; right: 10px; top: 4px; height: 3px; border-radius: 2px; background: transparent; transition: background .15s; }
+#navSplit:hover::after, #navSplit:focus-visible::after, body.resizing-v #navSplit::after { background: var(--accent); opacity: .55; }
+body.resizing-v, body.resizing-v * { cursor: row-resize !important; user-select: none; }
 .nav-btn { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 0; background: none; border-radius: 9px; text-align: left; color: var(--muted); }
 .nav-btn:hover { background: var(--hover); color: var(--text); }
 .nav-btn.active { background: var(--accent-soft); color: var(--text); }

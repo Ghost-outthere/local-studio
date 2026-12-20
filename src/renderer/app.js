@@ -230,6 +230,26 @@ document.addEventListener('click', (e) => {
   document.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') { e.preventDefault(); setClosed(!closed); } });
   window.addEventListener('resize', apply);
   apply();
+
+  // the line above Compare, Memory, Library...: drag it to give the chats or the menu more room
+  const nav = $('#nav'), split = $('#navSplit'), HKEY = 'ls-navh';
+  let nh = Number(localStorage.getItem(HKEY)) || 0;
+  const maxH = () => Math.max(80, side.clientHeight - 350);
+  const applyH = () => { if (!nh) { nav.classList.remove('sized'); nav.style.height = ''; } else { nav.classList.add('sized'); nav.style.height = Math.round(Math.max(60, Math.min(nh, maxH()))) + 'px'; } };
+  const saveH = () => { try { nh ? localStorage.setItem(HKEY, String(Math.round(nh))) : localStorage.removeItem(HKEY); } catch {} };
+  split.addEventListener('pointerdown', (e) => {
+    e.preventDefault(); try { split.setPointerCapture(e.pointerId); } catch {} document.body.classList.add('resizing-v');
+    const move = (ev) => { nh = nav.getBoundingClientRect().bottom - ev.clientY; applyH(); };
+    const up = () => { for (const [t, f] of [['pointermove', move], ['pointerup', up], ['pointercancel', up]]) window.removeEventListener(t, f); document.body.classList.remove('resizing-v'); saveH(); };
+    for (const [t, f] of [['pointermove', move], ['pointerup', up], ['pointercancel', up]]) window.addEventListener(t, f);
+  });
+  split.addEventListener('dblclick', () => { nh = 0; applyH(); saveH(); });
+  split.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); nh = Math.round(nav.getBoundingClientRect().height) + (e.key === 'ArrowUp' ? 30 : -30); applyH(); saveH(); }
+    else if (e.key === 'Home') { e.preventDefault(); nh = 0; applyH(); saveH(); }
+  });
+  window.addEventListener('resize', applyH);
+  applyH();
 })();
 
 document.addEventListener('keydown', (e) => {
