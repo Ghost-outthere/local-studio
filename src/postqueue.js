@@ -85,6 +85,21 @@ function runNow(id) {
   return true;
 }
 
+// "Retry failed": every post whose accounts all failed goes out again. A post that also has something waiting for later, or
+// something that may already be up (check account), is left for you, so nothing is posted twice or early.
+function retryFailed() {
+  let retried = 0, skipped = 0; const ids = [];
+  for (const it of items) {
+    const rest = it.targets.filter((t) => t.status !== 'posted'), failed = rest.filter((t) => t.status === 'failed');
+    if (!failed.length) continue;
+    if (rest.some((t) => t.status !== 'failed')) { skipped++; continue; }
+    for (const t of failed) { t.status = 'waiting'; t.result = ''; t.retryAt = 0; t.tries = 0; }
+    it.when = Date.now(); ids.push(it.id); retried++;
+  }
+  if (ids.length) { save(); for (const id of ids) tick(Date.now(), id).catch(() => {}); }
+  return { retried, skipped };
+}
+
 async function postTarget(it, t, sent) {
   const st = fs.statSync(it.path, { throwIfNoEntry: false });
   if (!st) throw new Error('The video file is no longer there: ' + it.path);
@@ -183,4 +198,4 @@ function start(dir, opts = {}) {
 }
 const stop = () => clearInterval(timer);
 
-module.exports = { start, stop, load, tick, list, pending, add, remove, runNow, verifyDue, checkNow, setVerify: (fn) => { verify = fn; } };
+module.exports = { start, stop, load, tick, list, pending, add, remove, runNow, retryFailed, verifyDue, checkNow, setVerify: (fn) => { verify = fn; } };

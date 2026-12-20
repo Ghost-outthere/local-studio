@@ -29,6 +29,13 @@ button { cursor: pointer; }
 #main { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--bg); }
 
 /* sidebar */
+.group-label.clickable { cursor: pointer; display: flex; align-items: center; gap: 5px; user-select: none; }
+.group-label.clickable:hover { color: var(--text); }
+.group-label .gcount { margin-left: auto; font-size: 11px; opacity: .7; }
+.navrow { display: flex; align-items: center; gap: 8px; padding: 6px 4px; border-bottom: 1px solid var(--border); }
+.navrow:last-child { border-bottom: 0; }
+.navrow .nm { flex: 1; }
+.navrow.off .nm { opacity: .5; }
 .brand .grow { flex: 1; }
 #resizer { width: 7px; flex: none; margin: 0 -4px 0 -3px; cursor: col-resize; position: relative; z-index: 6; touch-action: none; }
 #resizer::after { content: ''; position: absolute; inset: 0 2px; background: transparent; border-radius: 2px; transition: background .15s; }

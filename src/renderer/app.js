@@ -50,6 +50,10 @@ function bucket(ts) {
   return diff < 1 ? 'Today' : diff < 2 ? 'Yesterday' : diff < 8 ? 'Previous 7 days' : 'Older';
 }
 
+// chat groups you folded away stay folded
+const foldedGroups = () => { try { return new Set(JSON.parse(localStorage.getItem('ls-folded') || '[]')); } catch { return new Set(); } };
+const saveFolded = (s) => { try { s.size ? localStorage.setItem('ls-folded', JSON.stringify([...s])) : localStorage.removeItem('ls-folded'); } catch {} };
+
 function renderSidebar() {
   const list = clear($('#chatList'));
   const q = S.search.trim().toLowerCase();
@@ -69,9 +73,12 @@ function renderSidebar() {
     groups.get(g).push(c);
   }
   const order = ['Pinned', 'Today', 'Yesterday', 'Previous 7 days', 'Older'];
+  const folded = foldedGroups();
   for (const g of order) {
     if (!groups.has(g)) continue;
-    list.append(h('div', { class: 'group-label' }, g));
+    const shut = !q && folded.has(g);
+    list.append(h('div', { class: 'group-label clickable', dataset: { group: g, shut: shut ? '1' : '' }, role: 'button', tabindex: '0', title: shut ? 'Show these chats' : 'Fold these chats away', onclick: () => { const f = foldedGroups(); f.has(g) ? f.delete(g) : f.add(g); saveFolded(f); renderSidebar(); }, onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click(); } } }, icon(shut ? 'right' : 'down', 11), g, shut ? h('span', { class: 'gcount' }, String(groups.get(g).length)) : null));
+    if (shut) continue;
     for (const c of groups.get(g)) {
       const m = modelByName(c.model);
       const item = h('div', { class: 'chat-item' + (S.view === 'chat' && c.id === S.chatId ? ' active' : ''), onclick: () => openChat(c.id), title: c.title },
@@ -99,9 +106,33 @@ const NAV = [
   ['models', 'cpu', 'Models', () => chatModels().length || ''],
   ['settings', 'gear', 'Settings', () => ''],
 ];
+// which menu items show, and in what order (Settings always shows; hidden ones are still in Ctrl+K)
+const navPrefs = () => { try { const o = JSON.parse(localStorage.getItem('ls-nav') || '{}') || {}; return { order: Array.isArray(o.order) ? o.order : [], hidden: Array.isArray(o.hidden) ? o.hidden : [] }; } catch { return { order: [], hidden: [] }; } };
+function navOrdered() {
+  const p = navPrefs(), by = new Map(NAV.map((x) => [x[0], x]));
+  return [...p.order.filter((i) => by.has(i)).filter((i, k, a) => a.indexOf(i) === k), ...NAV.map((x) => x[0]).filter((i) => !p.order.includes(i))].map((i) => by.get(i));
+}
+const flip = (svg) => { svg.style.transform = 'rotate(180deg)'; return svg; };
+function customizeNav() {
+  let rows = navOrdered().map((x) => ({ id: x[0], icon: x[1], label: x[2] })), hidden = new Set(navPrefs().hidden);
+  const list = h('div', { dataset: { navEditor: '1' } });
+  const draw = () => {
+    clear(list);
+    rows.forEach((r, i) => list.append(h('div', { class: 'navrow' + (hidden.has(r.id) ? ' off' : ''), dataset: { navrow: r.id } },
+      r.id === 'settings' ? h('span', { style: { width: '20px' } }) : toggle(!hidden.has(r.id), (on) => { on ? hidden.delete(r.id) : hidden.add(r.id); draw(); }),
+      icon(r.icon, 16), h('span', { class: 'nm' }, r.label),
+      h('button', { class: 'icon-btn', title: 'Move up', disabled: i === 0, dataset: { up: r.id }, onclick: () => { [rows[i - 1], rows[i]] = [rows[i], rows[i - 1]]; draw(); } }, flip(icon('down', 14))),
+      h('button', { class: 'icon-btn', title: 'Move down', disabled: i === rows.length - 1, dataset: { down: r.id }, onclick: () => { [rows[i + 1], rows[i]] = [rows[i], rows[i + 1]]; draw(); } }, icon('down', 14)))));
+  };
+  draw();
+  modal({ title: 'Customize the menu', body: h('div', {}, h('div', { class: 'faint', style: { marginBottom: '8px', fontSize: '13px' } }, 'Switch items off to hide them from the side menu and move the rest into the order you like. Hidden pages are still in the Ctrl+K search.'), list),
+    buttons: [{ label: 'Reset', onclick: () => { localStorage.removeItem('ls-nav'); renderNav(); } }, { label: 'Cancel' }, { label: 'Save', primary: true, onclick: () => { hidden.delete('settings'); localStorage.setItem('ls-nav', JSON.stringify({ order: rows.map((r) => r.id), hidden: [...hidden] })); renderNav(); } }] });
+}
 function renderNav() {
   const nav = clear($('#nav'));
-  for (const [id, ic, label, count] of NAV) {
+  const hide = new Set(navPrefs().hidden);
+  for (const [id, ic, label, count] of navOrdered()) {
+    if (hide.has(id) && S.view !== id) continue;
     const n = count();
     nav.append(h('button', { class: 'nav-btn' + (S.view === id ? ' active' : ''), onclick: () => (S.view === id ? openChat(S.chatId) : go(id)) },
       icon(ic, 17), label, n ? h('span', { class: 'n' }, n) : null));
@@ -213,6 +244,7 @@ document.addEventListener('click', (e) => {
   const apply = () => { side.style.width = clamp(w) + 'px'; document.body.classList.toggle('side-closed', closed); };
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ w: clamp(w), closed })); } catch {} };
   $('#sideToggle').append(icon('sidebar', 17)); $('#sideOpen').append(icon('sidebar', 17));
+  $('#navEdit').append(icon('sliders', 16)); $('#navEdit').onclick = () => customizeNav(); $('#nav').addEventListener('contextmenu', (e) => { e.preventDefault(); customizeNav(); });
   const setClosed = (v) => { closed = v; apply(); save(); };
   $('#sideToggle').onclick = () => setClosed(true);
   $('#sideOpen').onclick = () => setClosed(false);
@@ -305,6 +337,7 @@ async function openPalette() {
   add('Action', 'New chat', 'Start a fresh conversation', () => newChat());
   add('Action', 'Search inside chats', 'Focus the sidebar search box', () => $('#chatSearch').focus());
   add('Action', 'Find in this chat', 'Ctrl+F', () => { if (S.view !== 'chat') return toast('Open a chat first.'); openFind(); });
+  add('Action', 'Customize the menu', 'Choose which side menu items show, and their order', () => customizeNav());
   add('Action', 'Toggle light / dark theme', '', async () => { S.settings = await api('settings:set', { patch: { theme: S.settings.theme === 'dark' ? 'light' : 'dark' } }); applyTheme(); });
   for (const [id, , label] of NAV) add('Go to', label, '', () => go(id));
   for (const m of chatModels()) add('Model', m.display, m.provider ? 'Colibri' : [m.params, m.quant].filter(Boolean).join(' · '), async () => {

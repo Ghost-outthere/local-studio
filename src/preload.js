@@ -4,7 +4,7 @@ const INVOKE = new Set([
   'app:info', 'app:openPath', 'app:openExternal', 'pick:folder',
   'settings:get', 'settings:set',
   'models:list', 'models:ps', 'models:unload', 'models:delete', 'models:ping', 'models:pull', 'models:pullCancel',
-  'queue:check', 'disk:state', 'disk:use', 'social:bestTimes', 'social:videoStats', 'backup:health', 'backup:files', 'backup:pick', 'backup:chats', 'backup:restoreChat', 'chats:list', 'chats:get', 'chats:create', 'chats:update', 'chats:delete', 'chats:export',
+  'queue:check', 'disk:state', 'disk:use', 'queue:retryFailed', 'social:bestTimes', 'social:videoStats', 'backup:health', 'backup:files', 'backup:pick', 'backup:chats', 'backup:restoreChat', 'chats:list', 'chats:get', 'chats:create', 'chats:update', 'chats:delete', 'chats:export',
   'chat:send', 'chat:stop', 'chat:regenerate', 'chat:truncate', 'chat:running', 'tool:answer',
   'connectors:list', 'connectors:signin', 'connectors:cancelsignin', 'connectors:signout', 'connectors:save', 'connectors:delete', 'connectors:test', 'connectors:check', 'connectors:catalog', 'connectors:addFromCatalog', 'connectors:parse', 'connectors:addMany',
   'skills:list', 'skills:get', 'skills:save', 'skills:create', 'skills:delete', 'skills:toggle', 'skills:scan', 'skills:import',

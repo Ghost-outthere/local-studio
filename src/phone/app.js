@@ -168,10 +168,13 @@ async function drawAlerts(box) {
     const q = await attempt(() => call('quietGet'));
     if (q) {
       const t1 = h('input', { type: 'time', value: q.from, dataset: { quietFrom: '1' } }), t2 = h('input', { type: 'time', value: q.to, dataset: { quietTo: '1' } });
-      const save = (on) => attempt(async () => { await call('quietSet', { on, from: t1.value, to: t2.value }); toast(on ? `Quiet from ${t1.value} to ${t2.value} (PC time).` : 'Quiet hours are off.'); await redraw(); });
+      const through = new Set(q.through || []);
+      const save = (on) => attempt(async () => { await call('quietSet', { on, from: t1.value, to: t2.value, through: [...through] }); toast(on ? `Quiet from ${t1.value} to ${t2.value} (PC time).` : 'Quiet hours are off.'); await redraw(); });
       put(box, h('div', { class: 'row', dataset: { quiet: '1' } }, h('div', { class: 'grow' }, h('div', {}, 'Quiet hours'), h('div', { class: 'muted' }, 'No buzzing between these times (PC clock). Everything still shows in Recent activity.' + (q.now ? ' Quiet right now.' : ''))),
         h('button', { class: 'btn sm' + (q.on ? ' primary' : ''), dataset: { quietToggle: '1' }, onclick: () => save(!q.on) }, q.on ? 'On' : 'Off')),
-        h('div', { class: 'row' }, t1, h('span', { class: 'muted' }, 'to'), t2, h('button', { class: 'btn sm', dataset: { quietSave: '1' }, onclick: () => save(q.on) }, 'Save times')));
+        h('div', { class: 'row' }, t1, h('span', { class: 'muted' }, 'to'), t2, h('button', { class: 'btn sm', dataset: { quietSave: '1' }, onclick: () => save(q.on) }, 'Save times')),
+        h('div', { class: 'muted' }, 'Still ring during quiet hours:'),
+        h('div', { class: 'row', style: { flexWrap: 'wrap' }, dataset: { quietThrough: '1' } }, ...KIND_LABELS.map(([id, label]) => h('button', { class: 'btn sm' + (through.has(id) ? ' primary' : ''), dataset: { through: id }, onclick: (e) => { through.has(id) ? through.delete(id) : through.add(id); e.currentTarget.classList.toggle('primary'); attempt(async () => { await call('quietSet', { on: q.on, from: t1.value, to: t2.value, through: [...through] }); }); } }, label))));
     }
   }
   if (st.on) for (const [id, label, about] of KIND_LABELS) {
@@ -208,9 +211,26 @@ async function showActivity() {
     const mine = ++seq, got = await call('activity', { q: q.value.trim() });
     if (mine !== seq) return;
     const rows = activityRows(got.items);
+    shown = got.items;
     clear(list).append(...(rows.length ? rows : [h('div', { class: 'muted' }, q.value.trim() ? `Nothing matches “${q.value.trim()}”.` : 'Nothing yet.')]));
   }), 250); });
-  return modal({ title: 'Recent activity', body: h('div', { class: 'stack' }, q, h('div', { style: { maxHeight: '55vh', overflowY: 'auto' } }, list)), buttons: [{ label: 'Close', onclick: () => {} }] });
+  let shown = r.items;
+  const asText = () => {
+    const lines = []; let day = '';
+    for (const it of shown) {
+      const d = new Date(it.t).toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric', year: 'numeric' });
+      if (d !== day) { day = d; if (lines.length) lines.push(''); lines.push(d); }
+      lines.push(`  ${new Date(it.t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}  ${it.text}`);
+    }
+    return `A. I. Studio activity${q.value.trim() ? ` matching “${q.value.trim()}”` : ''}\n\n` + lines.join('\n') + '\n';
+  };
+  return modal({ title: 'Recent activity', body: h('div', { class: 'stack' }, q, h('div', { style: { maxHeight: '55vh', overflowY: 'auto' } }, list)), buttons: [
+    { label: 'Copy', onclick: async () => { try { await navigator.clipboard.writeText(asText()); toast('Copied.'); } catch { toast('This browser would not copy. Use Save as text.', 'err'); } return false; } },
+    { label: 'Save as text', onclick: () => {
+      const url = URL.createObjectURL(new Blob([asText()], { type: 'text/plain' })), a = h('a', { href: url, download: 'a-i-studio-activity.txt' });
+      document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 4000); toast('Saved to your downloads.'); return false;
+    } },
+    { label: 'Close', onclick: () => {} }] });
 }
 // the last day in a few lines, the same text the morning alert carries
 const TONE = { ok: '✓', warn: '⚠', bad: '✗' };
@@ -523,6 +543,8 @@ function composer(running) {
     const r = await upload(f, () => {}, 'sendFile', 'file');
     P.docs.push({ fileId: r.fileId, name: r.name }); showDocs(); toast(f.name + ' is on your PC and will go with your message.');
   }) });
+  const chips = !P.chat?.taskId || running ? null : h('div', { class: 'row', style: { flexWrap: 'wrap' }, dataset: { continueChips: '1' } }, h('span', { class: 'muted' }, 'Continue:'),
+    ...['Shorter', 'More detail', 'Summarize in 3 bullets', 'Run it again with fresh results'].map((t) => h('button', { class: 'btn sm', dataset: { chip: t }, onclick: () => { say.value = t; P.draft[id] = t; say.focus(); } }, t)));
   const photoMenu = h('div', { class: 'row' });
   const main = running
     ? h('button', { class: 'btn danger', onclick: () => attempt(() => call('stop', { chatId: id })) }, 'Stop')
@@ -556,7 +578,7 @@ function composer(running) {
     mic.classList.add('listening'); mic.textContent = '⏹';
     try { rec.start(); } catch { rec = null; mic.classList.remove('listening'); mic.textContent = '🎤'; }
   } }, '🎤');
-  clear($('#foot')).append(panel, photoMenu, docsRow, thumbs, note, h('div', { class: 'row' }, h('button', { class: 'btn', title: 'Add a photo', onclick: () => { if (photoMenu.children.length) return clear(photoMenu); put(photoMenu, h('button', { class: 'btn sm', onclick: () => { clear(photoMenu); camera.click(); } }, '📷 Take a photo'), h('button', { class: 'btn sm', onclick: () => { clear(photoMenu); pick.click(); } }, '🖼 Choose photos'), h('button', { class: 'btn sm', dataset: { sendfile: '1' }, onclick: () => { clear(photoMenu); docPick.click(); } }, '📄 Send a file')); } }, '+'), tools, mic, h('div', { class: 'grow' }, say), main), pick, camera, docPick);
+  clear($('#foot')).append(panel, ...(chips ? [chips] : []), photoMenu, docsRow, thumbs, note, h('div', { class: 'row' }, h('button', { class: 'btn', title: 'Add a photo', onclick: () => { if (photoMenu.children.length) return clear(photoMenu); put(photoMenu, h('button', { class: 'btn sm', onclick: () => { clear(photoMenu); camera.click(); } }, '📷 Take a photo'), h('button', { class: 'btn sm', onclick: () => { clear(photoMenu); pick.click(); } }, '🖼 Choose photos'), h('button', { class: 'btn sm', dataset: { sendfile: '1' }, onclick: () => { clear(photoMenu); docPick.click(); } }, '📄 Send a file')); } }, '+'), tools, mic, h('div', { class: 'grow' }, say), main), pick, camera, docPick);
   showThumbs(); showDocs();
 }
 
@@ -585,6 +607,12 @@ async function viewQueue() {
       h('button', { class: 'btn sm' + (q.paused ? ' primary' : ''), onclick: () => attempt(async () => { await call('setPause', { queue: !q.paused }); await viewQueue(); }) }, q.paused ? 'Resume posting' : 'Pause posting'),
       q.paused ? null : h('button', { class: 'btn sm', dataset: { pausefor: '1' }, onclick: () => attempt(async () => { const r = await call('pauseFor', { minutes: 60 }); toast(`Posting and tasks are paused until ${clockOf(r.until)}.`); await viewQueue(); }) }, 'Pause for an hour')),
     h('div', { class: 'muted' }, q.paused ? (q.until ? `Resumes by itself at ${clockOf(q.until)}. ` : '') + 'Nothing goes out until you resume. A post that came due meanwhile goes out when you resume, unless then more than hour late. Then it is held for you. “Post now” on one video still works.' : 'Waiting posts go out at their time. Pause holds them all without removing any.')) : null);
+  const failedN = q.items.filter((it) => it.targets.some((t) => t.status === 'failed')).length;
+  if (failedN) main.append(h('div', { class: 'card ask' }, h('div', { class: 'row' }, h('b', { class: 'grow' }, `${failedN} post${failedN === 1 ? '' : 's'} failed`),
+    h('button', { class: 'btn sm primary', dataset: { retryfailed: '1' }, onclick: () => attempt(async () => {
+      if (!(await confirmBox('Retry every failed post?', `${failedN} post${failedN === 1 ? '' : 's'} with a failed account will be uploaded again now. A post that also has something waiting, or that may already be up, is left alone.`, 'Retry failed', false))) return;
+      const r = await call('queueRetryFailed'); toast(r.retried ? `Retrying ${r.retried} post${r.retried === 1 ? '' : 's'}.` + (r.skipped ? ` ${r.skipped} left for you to look at.` : '') : `Nothing was retried. ${r.skipped} need a look first.`); await viewQueue();
+    }) }, 'Retry failed'))));
   if (!q.accounts.length) main.append(h('div', { class: 'muted' }, 'Connect social accounts on your PC first.'));
   if (!q.items.length) main.append(h('div', { class: 'muted' }, 'Nothing in the queue.'));
   for (const it of q.items) {

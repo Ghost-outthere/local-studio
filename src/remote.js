@@ -235,13 +235,15 @@ const routes = {
     if (t.status !== 'posted') throw new Refused(409, 'It has not been posted yet.');
     return deps.call('social:videoStats', { accountId: t.accountId, result: t.result });
   },
-  quietGet: async () => { const q = deps.settings().quietHours || {}; return { on: !!q.on, from: q.from || '23:00', to: q.to || '07:00', now: isQuiet() }; },
-  quietSet: async ({ on, from, to }) => {
+  quietGet: async () => { const q = deps.settings().quietHours || {}; return { on: !!q.on, from: q.from || '23:00', to: q.to || '07:00', through: (q.through || []).filter((k) => KINDS.includes(k)), now: isQuiet() }; },
+  quietSet: async ({ on, from, to, through }) => {
     if (hm(from) < 0 || hm(to) < 0) throw new Refused(400, 'Times look like 23:00 and 07:00.');
     if (hm(from) === hm(to)) throw new Refused(400, 'The two times must be different.');
-    await deps.call('settings:set', { patch: { quietHours: { on: !!on, from: String(from), to: String(to) } } });
-    return { on: !!on, from: String(from), to: String(to), now: isQuiet() };
+    const th = [...new Set((Array.isArray(through) ? through : (deps.settings().quietHours?.through || [])).map(String).filter((k) => KINDS.includes(k)))];
+    await deps.call('settings:set', { patch: { quietHours: { on: !!on, from: String(from), to: String(to), through: th } } });
+    return { on: !!on, from: String(from), to: String(to), through: th, now: isQuiet() };
   },
+  queueRetryFailed: async () => deps.call('queue:retryFailed'),
   runTask: async ({ id }) => { await deps.call('schedules:run', { id: need(id, 'The task') }); return true; },
   toggleTask: async ({ id, enabled }) => { await deps.call('schedules:toggle', { id: need(id, 'The task'), enabled: !!enabled }); return true; },
   queue: async () => ({
@@ -408,7 +410,7 @@ function isQuiet(now = new Date()) {
 }
 const wants = (kind) => devices().filter((d) => d.push && wantsKind(d.push.prefs, kind)).length;
 function alert(kind, title, body, data = {}, urgency = 'normal') {
-  if (!server || !deps || isQuiet()) return 0;
+  if (!server || !deps || (isQuiet() && !(deps.settings().quietHours?.through || []).includes(kind))) return 0;
   let sent = 0;
   for (const d of devices()) if (d.push && wantsKind(d.push.prefs, kind)) { sent++; deliver(d, { title: clip(title, 80), body: clip(body, 120), tag: kind + (data.chatId || ''), data: { kind, ...data } }, urgency).catch(() => {}); }
   return sent;
