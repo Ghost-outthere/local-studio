@@ -758,6 +758,29 @@ async function phoneOutput(id) {
   back.querySelector('pre').scrollTop = 1e9;
 }
 
+// the files a finished job made: keep or discard each (discard goes to the PC's Recycle Bin)
+async function phoneReview(id) {
+  const back = h('div', { dataset: { phoneReview: '1' }, style: { position: 'fixed', inset: 0, background: 'var(--bg, #111)', zIndex: 50, display: 'flex', flexDirection: 'column', padding: '12px', gap: '8px' } });
+  const list = h('div', { class: 'stack', style: { flex: 1, overflow: 'auto' } });
+  const draw = async () => {
+    const r = await attempt(() => call('reviewGet', { id })); if (!r) return back.remove();
+    clear(list);
+    list.append(h('div', { class: 'muted', dataset: { reviewSummary: '1' } }, r.files.length ? `${r.files.length} file(s). ${r.undecided} not decided yet.` : 'Nothing new to look at.'));
+    for (const f of r.files) {
+      const decide = (verdict) => attempt(async () => { await call('reviewDecide', { id, file: f.file, verdict }); await draw(); });
+      list.append(h('div', { class: 'card stack', dataset: { reviewFile: f.name, verdict: f.verdict }, style: { opacity: f.verdict === 'discard' ? 0.55 : 1 } },
+        f.thumb ? h('img', { src: f.thumb, style: { width: '100%', borderRadius: '6px' } }) : null,
+        h('div', { class: 'row' }, h('span', { class: 'grow one' }, f.name), h('span', { class: 'muted' }, f.gone ? 'discarded' : f.verdict === 'keep' ? 'kept' : f.kind)),
+        f.gone ? null : h('div', { class: 'row' },
+          f.verdict !== 'keep' ? h('button', { class: 'btn sm', dataset: { rvKeep: f.name }, onclick: () => decide('keep') }, 'Keep') : null,
+          f.verdict !== 'discard' ? h('button', { class: 'btn sm danger', dataset: { rvDiscard: f.name }, onclick: async () => { if (await confirmBox('Discard this file?', f.name + ' moves to the PC’s Recycle Bin.', 'Discard', true)) decide('discard'); } }, 'Discard') : null,
+          f.verdict ? h('button', { class: 'btn sm ghost', onclick: () => decide('clear') }, 'Undo') : null)));
+    }
+  };
+  back.append(h('div', { class: 'row' }, h('b', { class: 'grow one' }, 'Review outputs'), h('button', { class: 'btn sm', onclick: () => back.remove() }, 'Close')), list);
+  document.body.append(back); await draw();
+}
+
 // look through chats, tool results, the audit log and GPU jobs
 async function phoneSearch(main) {
   const input = h('input', { placeholder: 'Search everything on the PC', value: P.q || '', dataset: { phoneSearch: '1' }, style: { width: '100%' } }), out = h('div', { class: 'stack' });
@@ -867,7 +890,8 @@ async function viewModels() {
       gpu.budget && gpu.budget.cap ? h('div', { class: 'muted', dataset: { budgetLine: '1' } }, `Card time today: ${gpu.budget.used} of ${gpu.budget.cap} min${gpu.budget.left <= 0 ? '. New jobs wait.' : ''}`) : null,
       h('div', { class: 'muted' }, `${gpu.vram ? `${(gpu.vram.usedMB / 1024).toFixed(1)} of ${(gpu.vram.totalMB / 1024).toFixed(0)} GB in use. ` : ''}${gpu.busy ? gpu.holder + ' is using it.' : gpu.colibri.running ? 'Colibri has it.' : gpu.comfy.running ? 'ComfyUI has it.' : 'Nothing is using it.'}`),
       ...live.map((j) => h('div', { class: 'row' }, h('span', { class: 'grow one' }, `${j.title} · ${j.status === 'waiting' && j.runAt ? 'at ' + new Date(j.runAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : j.status === 'running' && j.progress != null ? j.progress + '%' + (j.eta ? ', ' + (j.eta >= 90 ? Math.round(j.eta / 60) + ' min' : j.eta + ' s') + ' left' : '') : j.status}`), h('button', { class: 'btn sm danger', onclick: () => attempt(async () => { await call('jobStop', { id: j.id }); await viewModels(); }) }, 'Stop'))),
-      ...done.map((j) => h('div', { class: 'row' }, h('span', { class: 'grow one muted', dataset: { jobWhy: j.id } }, `${j.title} · ${j.status}${j.why ? ' · ' + j.why.reason : ''}${j.memo && j.memo.text ? ' · “' + j.memo.text + '”' : ''}`), h('button', { class: 'btn sm ghost', dataset: { jobNote: j.id }, onclick: () => attempt(async () => { const t = window.prompt('Note for this run', j.memo?.text || ''); if (t === null) return; const g = window.prompt('Tags, separated by commas', (j.memo?.tags || []).join(', ')); await call('jobNote', { id: j.id, text: t, tags: g || '' }); toast('Note saved'); await viewModels(); }) }, 'Note'), j.hasLog ? h('button', { class: 'btn sm ghost', dataset: { jobOut: j.id }, onclick: () => phoneOutput(j.id) }, 'Output') : null, j.status === 'done' ? null : h('button', { class: 'btn sm', dataset: { jobRetry: j.id }, onclick: () => attempt(async () => { await call('jobRetry', { id: j.id, resume: j.status === 'interrupted' }); toast(j.status === 'interrupted' ? 'Resuming the job' : 'Running it again'); await viewModels(); }) }, j.status === 'interrupted' ? 'Resume' : 'Retry'))),
+      ...done.map((j) => h('div', { class: 'row' }, h('span', { class: 'grow one muted', dataset: { jobWhy: j.id } }, `${j.title} · ${j.status}${j.why ? ' · ' + j.why.reason : ''}${j.memo && j.memo.text ? ' · “' + j.memo.text + '”' : ''}`), h('button', { class: 'btn sm ghost', dataset: { jobNote: j.id }, onclick: () => attempt(async () => { const t = window.prompt('Note for this run', j.memo?.text || ''); if (t === null) return; const g = window.prompt('Tags, separated by commas', (j.memo?.tags || []).join(', ')); await call('jobNote', { id: j.id, text: t, tags: g || '' }); toast('Note saved'); await viewModels(); }) }, 'Note'), j.hasLog ? h('button', { class: 'btn sm ghost', dataset: { jobOut: j.id }, onclick: () => phoneOutput(j.id) }, 'Output') : null, j.outDir && ['done', 'failed', 'stopped'].includes(j.status) ? h('button', { class: 'btn sm', dataset: { jobReview: j.id }, onclick: () => phoneReview(j.id) }, 'Review') : null, j.status === 'done' ? null : h('button', { class: 'btn sm', dataset: { jobRetry: j.id }, onclick: () => attempt(async () => { await call('jobRetry', { id: j.id, resume: j.status === 'interrupted' }); toast(j.status === 'interrupted' ? 'Resuming the job' : 'Running it again'); await viewModels(); }) }, j.status === 'interrupted' ? 'Resume' : 'Retry'))),
+      h('button', { class: 'btn sm', dataset: { statsOpen: '1' }, onclick: () => attempt(async () => { P.stats = !P.stats; await viewModels(); }) }, P.stats ? 'Hide stats' : 'GPU stats'),
       live.length ? h('button', { class: 'btn sm', dataset: { tlOpen: '1' }, onclick: () => attempt(async () => { P.tl = !P.tl; await viewModels(); }) }, P.tl ? 'Hide timeline' : 'Queue timeline') : null,
       h('button', { class: 'btn sm', onclick: () => attempt(async () => { const r = await call('gpuFree'); toast(r.ok ? (r.did.length ? r.did.join(', ') : 'Nothing was loaded') : r.error); await viewModels(); }) }, 'Free the GPU now')));
   }
@@ -883,6 +907,22 @@ async function viewModels() {
           x.movable ? h('button', { class: 'btn sm ghost', dataset: { tlDown: x.id }, disabled: mi === movers.length - 1, onclick: () => attempt(async () => { await call('jobMove', { id: x.id, dir: 1 }); await viewModels(); }) }, '↓') : null); })));
     }
   }
+  if (P.stats && P.tab === 'models') {
+    const s = await attempt(() => call('jobStats', { days: P.statsDays || 7 }));
+    if (s) main.append(h('div', { class: 'card stack', dataset: { phoneStats: '1' } }, h('b', {}, 'GPU stats'),
+      h('div', { class: 'row' }, ...[7, 30].map((d) => h('button', { class: 'btn sm' + ((P.statsDays || 7) === d ? ' primary' : ''), dataset: { statsDays: d }, onclick: () => attempt(async () => { P.statsDays = d; await viewModels(); }) }, `${d} days`))),
+      s.runs ? h('div', { class: 'muted', dataset: { statsSummary: '1' } }, `${s.totalMins < 60 ? s.totalMins + ' min' : s.hours + ' h'} of card time, ${s.runs} job(s)${s.change === null ? '' : ` (${s.change >= 0 ? '+' : ''}${s.change}% vs before)`}${s.rate === null ? '' : `, ${s.rate}% finished without failing`}.`) : h('div', { class: 'muted' }, 'No finished jobs in this time yet.'),
+      s.runs ? h('div', { style: { display: 'flex', alignItems: 'flex-end', gap: '3px', height: '60px' } }, ...s.perDay.map((d) => h('div', { dataset: { bar: d.date }, title: `${d.date}: ${d.mins} min`, style: { flex: 1, height: Math.max(2, Math.round((d.mins / Math.max(1, ...s.perDay.map((x) => x.mins))) * 56)) + 'px', background: d.failed ? 'var(--danger, #e5534b)' : 'var(--accent, #6aa3ff)', borderRadius: '2px 2px 0 0' } }))) : null,
+      ...s.failing.slice(0, 3).map((t) => h('div', { class: 'muted', dataset: { statsFail: t.key } }, `${t.title}: ${t.failed} failed of ${t.runs}`)),
+      ...s.slowest.slice(0, 3).map((t) => h('div', { class: 'muted' }, `Slowest: ${t.title} · ${t.mins} min`))));
+  }
+  const wl = await attempt(() => call('watchList'));
+  if (wl?.length && P.tab === 'models') main.append(h('div', { class: 'card stack', dataset: { phoneWatch: '1' } }, h('b', {}, 'Watch folders'),
+    ...wl.map((r) => h('div', { class: 'stack' }, h('div', { class: 'row' }, h('span', { class: 'grow one' }, `${r.tplName} · ${r.dir.split(/[\\/]/).pop() || r.dir}`), h('button', { class: 'btn sm', dataset: { watchOn: r.id }, onclick: () => attempt(async () => { await call('watchToggle', { id: r.id, on: !r.on }); await viewModels(); }) }, r.on ? 'Turn off' : 'Turn on')), r.error ? h('div', { class: 'err', dataset: { watchErr: r.id } }, r.error) : null))));
+  const gd = await attempt(() => call('guardGet'));
+  if (gd && P.tab === 'models') main.append(h('div', { class: 'card stack', dataset: { phoneGuard: '1' } }, h('b', {}, 'GPU guard'),
+    h('div', { class: 'muted' }, `${gd.on ? `On: pauses a running job above ${gd.maxTemp} °C` : 'Off'}${gd.temp ? ` · card is ${gd.temp} °C` : ''}.${gd.paused.length ? ' Paused now: ' + gd.paused.map((p) => p.title).join(', ') + '.' : ''}`),
+    h('button', { class: 'btn sm', dataset: { guardToggle: '1' }, onclick: () => attempt(async () => { await call('guardSet', { on: !gd.on }); await viewModels(); }) }, gd.on ? 'Turn off' : 'Turn on')));
   const pipes = await attempt(() => call('pipelines'));
   if (pipes?.length && P.tab === 'models') main.append(h('div', { class: 'card stack', dataset: { phonePipes: '1' } }, h('b', {}, 'Pipelines'),
     ...pipes.map((p) => h('div', { class: 'stack' }, h('div', { class: 'muted' }, `${p.name}: ${p.names.join(' → ')}`), h('div', { class: 'row' }, h('button', { class: 'btn sm', dataset: { pipeRun: p.id }, onclick: () => attempt(async () => { const r = await call('pipelineRun', { id: p.id }); toast(`Started ${r.steps} steps`); await viewModels(); }) }, 'Run'), h('button', { class: 'btn sm', onclick: () => attempt(async () => { const r = await call('pipelineRun', { id: p.id, night: true }); toast(`${r.steps} steps held until tonight`); await viewModels(); }) }, 'Tonight'))))));

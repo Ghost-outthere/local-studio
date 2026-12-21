@@ -82,7 +82,7 @@ function summary(did) {
 function killTree(pid) { try { execFile('taskkill', ['/PID', String(pid), '/T', '/F'], () => {}); } catch {} }
 
 // Run a PowerShell command that may take a long time (a whole batch of pictures or clips).
-function runCommand({ command, cwd, minutes = 60, signal, onOutput, onChunk, env }) {
+function runCommand({ command, cwd, minutes = 60, signal, onOutput, onChunk, onSpawn, env }) {
   return new Promise((resolve) => {
     const mins = Math.max(1, Math.min(240, Math.round(+minutes || 60)));
     if (signal?.aborted) return resolve({ out: 'Stopped before the job started.', code: -1, timedOut: false, mins });
@@ -91,9 +91,12 @@ function runCommand({ command, cwd, minutes = 60, signal, onOutput, onChunk, env
     const add = (d) => { try { onChunk?.(d.toString()); } catch {} out += d.toString(); if (out.length > 60000) out = out.slice(-60000); try { onOutput?.(out); } catch {} };
     ps.stdout.on('data', add); ps.stderr.on('data', add);
     const kill = () => killTree(ps.pid);
-    const t = setTimeout(() => { over = true; kill(); }, mins * 60000);
+    let endAt = Date.now() + mins * 60000, t = setTimeout(() => { over = true; kill(); }, mins * 60000);
+    // time spent frozen by the GPU guard does not count against the job's time limit
+    const extend = (ms) => { endAt += ms; clearTimeout(t); t = setTimeout(() => { over = true; kill(); }, Math.max(1000, endAt - Date.now())); };
+    try { onSpawn?.({ pid: ps.pid, extend }); } catch {}
     signal?.addEventListener('abort', kill, { once: true });
-    ps.on('close', (code) => { clearTimeout(t); resolve({ out, code, timedOut: over, mins }); });
+    ps.on('close', (code) => { clearTimeout(t); try { onSpawn?.(null); } catch {} resolve({ out, code, timedOut: over, mins }); });
     ps.on('error', (e) => { clearTimeout(t); resolve({ out: 'Error: ' + e.message, code: -1, timedOut: false, mins }); });
   });
 }

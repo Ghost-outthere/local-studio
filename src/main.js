@@ -1243,14 +1243,14 @@ handle('jobtpl:save', ({ id, name, command, cwd, minutes, comfy, retries, retryW
   return t;
 });
 handle('jobtpl:delete', ({ id }) => { store.setSettings({ jobTemplates: tplList().filter((x) => x.id !== id) }); send('gpu:changed'); return true; });
-handle('jobtpl:run', ({ id, night, values }) => {
+handle('jobtpl:run', ({ id, night, values, show }) => {
   const t = tplList().find((x) => x.id === id); if (!t) throw new Error('That template is gone.');
   const P = require('./params'), blanks = P.names(t.command);
   let command = t.command, title = t.name, used = {};
   if (blanks.length) {
     const vals = { ...(t.last || {}), ...(values || {}) };
     command = P.fill(t.command, vals); used = P.clean(t.command, vals);
-    const sfx = P.suffix(used), room = 70 - t.name.length - 3;
+    const sfx = P.suffix(show ? { ...used, ...show } : used), room = 70 - t.name.length - 3;
     if (room >= 8) title = `${t.name} (${sfx.length > room ? sfx.slice(0, room - 1) + '…' : sfx})`;
   }
   const typ = require('./jobhistory').typical(t.name), at = night ? jobs.tonight() : 0;
@@ -1287,6 +1287,103 @@ handle('pipe:run', ({ id, night }) => {
   return { jobs: made.map((j) => j.id), steps: made.length };
 });
 handle('jobs:note', ({ id, text, tags }) => jobs.annotate(id, { text, tags }));
+handle('jobs:stats', ({ days } = {}) => require('./stats').build({ history: require('./jobhistory').list(300), days: +days || 7 }));
+
+// ---- watch folders: a new file in a folder queues a template with {file} filled in ----
+const watchMod = require('./watch'), paramsMod = require('./params');
+const watchList = () => store.getSettings().watchRules || [];
+handle('watch:list', () => watchList().map((r) => { const t = tplList().find((x) => x.id === r.tpl); return { ...r, tplName: t ? t.name : '(deleted template)', ok: !!t }; }));
+handle('watch:pickDir', async () => { const r = await dialog.showOpenDialog(win, { title: 'Choose the folder to watch', properties: ['openDirectory'] }); return r.canceled ? null : r.filePaths[0]; });
+handle('watch:save', ({ id, tpl, dir, exts, settle, on }) => {
+  const t = tplList().find((x) => x.id === tpl); if (!t) throw new Error('Choose a job template.');
+  const blanks = paramsMod.names(t.command);
+  if (!blanks.includes('file')) throw new Error(`“${t.name}” has no {file} blank. Put {file} in its command where the file goes, for example python clip.py --in "{file}".`);
+  const other = blanks.filter((n) => n !== 'file' && !(t.last || {})[n]);
+  if (other.length) throw new Error(`“${t.name}” also needs ${other.map((n) => '{' + n + '}').join(', ')}. Run it once from Job templates so it remembers the value.`);
+  dir = String(dir || '').trim(); let st; try { st = fs.statSync(dir); } catch {}
+  if (!st || !st.isDirectory()) throw new Error('That folder does not exist.');
+  const before = watchList().find((x) => x.id === id), r = watchMod.clean({ id, tpl, dir, exts, settle, on });
+  store.setSettings({ watchRules: [...watchList().filter((x) => x.id !== r.id), r] });
+  if (!before || before.dir !== r.dir || (!before.on && r.on)) watchMod.baseline(r);
+  send('gpu:changed'); return r;
+});
+handle('watch:delete', ({ id }) => { watchMod.forget(id); store.setSettings({ watchRules: watchList().filter((x) => x.id !== id) }); send('gpu:changed'); return true; });
+handle('watch:toggle', ({ id, on }) => {
+  const r = watchList().find((x) => x.id === id); if (!r) throw new Error('That watch rule is gone.');
+  if (on && !r.dir) throw new Error('Choose the folder to watch first.');
+  const next = { ...r, on: !!on }; delete next.error;
+  store.setSettings({ watchRules: watchList().map((x) => (x.id === id ? next : x)) });
+  if (on && !r.on) watchMod.baseline(next); // files that arrived while it was off are not queued
+  send('gpu:changed'); return true;
+});
+// look at every watched folder once; returns what was queued
+function watchTick() {
+  if (safemode.active()) return { queued: [], problems: [], skipped: 'safe mode' };
+  const rules = watchList(); if (!rules.some((r) => r.on)) return { queued: [], problems: [] };
+  const { hits, problems } = watchMod.scan(rules), queued = [], errs = new Map();
+  for (const h of hits) {
+    const t = tplList().find((x) => x.id === h.rule.tpl);
+    if (!t) { errs.set(h.rule.id, 'Its job template was deleted.'); continue; }
+    try { handlers.get('jobtpl:run')({ id: t.id, values: { file: h.file }, show: { file: h.name } }); queued.push({ rule: h.rule.id, file: h.file, template: t.name }); activity.add('task', `Watch folder: queued “${t.name}” for ${h.name}`); log('INFO', `watch folder: queued "${t.name}" for ${h.file}`); }
+    catch (e) { errs.set(h.rule.id, `${h.name}: ${String(e.message || e).slice(0, 140)}`); log('WARN', 'watch folder: ' + (e.message || e)); }
+  }
+  for (const p of problems) errs.set(p.rule.id, p.error);
+  if (errs.size || rules.some((r) => r.error)) store.setSettings({ watchRules: watchList().map((r) => { const e = errs.get(r.id), { error, ...rest } = r; return e ? { ...rest, error: e } : rest; }) });
+  if (queued.length) send('gpu:changed');
+  return { queued, problems: [...errs.values()] };
+}
+handle('watch:scan', () => watchTick());
+
+// ---- review a finished job's outputs ----
+const reviewMod = require('./review');
+const jobRaw = (id) => jobs.raw(String(id || ''));
+const thumbOf = (f) => { try { const im = nativeImage.createFromPath(f); if (im.isEmpty()) return ''; const w = im.getSize().width; return 'data:image/jpeg;base64,' + (w > 220 ? im.resize({ width: 220 }) : im).toJPEG(70).toString('base64'); } catch { return ''; } };
+handle('review:get', ({ id }) => { const r = reviewMod.get(jobRaw(id)); let n = 0; return { ...r, files: r.files.map((f) => ({ ...f, thumb: f.kind === 'image' && !f.gone && n++ < 30 ? thumbOf(f.file) : '' })) }; });
+handle('review:decide', async ({ id, file, verdict }) => { const r = await reviewMod.decide(jobRaw(id), file, verdict, (f) => shell.trashItem(f)); activity.add('task', `Review: ${verdict === 'discard' ? 'discarded' : verdict === 'keep' ? 'kept' : 'cleared'} ${path.basename(r.file)}`); return r; });
+handle('review:open', async ({ id, file }) => { const j = jobRaw(id); if (!j || !j.outDir || !reviewMod.inside(j.outDir, path.resolve(String(file || ''))) || !reviewMod.kindOf(String(file))) throw new Error('That file is not one of this job’s outputs.'); const e = await shell.openPath(path.resolve(file)); if (e) throw new Error(e); return true; });
+handle('review:toQueue', ({ id, file }) => reviewMod.forQueue(jobRaw(id), file));
+
+// ---- GPU guard ----
+const guardMod = require('./guard');
+let guardControl = guardMod.control, guardBusy = false;
+const guardGet = () => guardMod.clean(store.getSettings().gpuGuard);
+handle('guard:get', async () => ({ ...guardGet(), temp: await guardMod.temp(), paused: jobs.list().filter((j) => j.paused).map((j) => ({ id: j.id, title: j.title, why: j.pausedWhy })) }));
+handle('guard:set', (p = {}) => { const v = guardMod.clean({ ...guardGet(), ...p }); store.setSettings({ gpuGuard: v }); send('gpu:changed'); return v; });
+function guardEvent(e) {
+  const word = e.kind === 'paused' ? 'paused' : 'resumed', text = `“${e.job.title}” ${word}: ${e.reason}.`;
+  log('INFO', 'gpu guard: ' + text); activity.add('task', 'GPU guard: ' + text, e.job.chatId || undefined);
+  if (!quietHeld('tasks', `GPU job ${word}`, text, { urgent: !!e.forced })) remote.alert('tasks', `GPU job ${word}`, text, e.job.chatId ? { chatId: e.job.chatId } : {});
+}
+async function guardCheck(sample) {
+  const cfg = guardGet(); if (!cfg.on || guardBusy) return null;
+  if (!jobs.list().some((j) => j.status === 'running')) return null;
+  guardBusy = true;
+  try { return await jobs.guardTick({ cfg, sample: sample || { temp: await guardMod.temp(), apps: cfg.apps.length ? await guardMod.running() : [] }, guard: guardMod, control: guardControl, onEvent: guardEvent }); }
+  catch (e) { log('WARN', 'gpu guard: ' + (e.message || e)); return null; }
+  finally { guardBusy = false; }
+}
+
+// ---- setup files: templates, pipelines, watch folders and job settings, to keep or move ----
+const bundleMod = require('./bundle');
+const clampN = (lo, hi) => (v) => Math.max(lo, Math.min(hi, Math.round(+v || 0)));
+const setupCleaners = () => ({ safeSchedule: safemode.clean, morningReport: morningClean, gpuGuard: guardMod.clean, watch: watchMod.clean,
+  quietHours: (v) => { const Q = require('./quiet'); return { on: !!v.on, from: Q.hm(v.from) >= 0 ? v.from : '23:00', to: Q.hm(v.to) >= 0 ? v.to : '07:00', urgent: v.urgent !== false, through: (Array.isArray(v.through) ? v.through : []).map(String).slice(0, 12) }; },
+  jobBudgetMin: clampN(0, 1440), jobStallMin: clampN(0, 600), jobsNightHour: clampN(0, 23), jobAlertDone: (v) => (['all', 'failed', 'off'].includes(v) ? v : 'all'), jobsAutoResume: (v) => !!v });
+const setupNow = () => { const s = store.getSettings(); return { jobTemplates: s.jobTemplates || [], pipelines: s.pipelines || [], watchRules: s.watchRules || [] }; };
+handle('setup:export', async ({ path: file, portable } = {}) => {
+  if (!file) { const r = await dialog.showSaveDialog(win, { defaultPath: `ai-studio-setup${portable ? '-portable' : ''}-${new Date().toISOString().slice(0, 10)}.json`, filters: [{ name: 'A. I. Studio setup', extensions: ['json'] }] }); if (r.canceled || !r.filePath) return null; file = r.filePath; }
+  const b = bundleMod.exportBundle(store.getSettings(), { portable: !!portable });
+  fs.writeFileSync(file, JSON.stringify(b.file, null, 2));
+  return { file, portable: !!portable, counts: b.counts, warnings: b.warnings };
+});
+handle('setup:pick', async () => { const r = await dialog.showOpenDialog(win, { title: 'Choose a setup file', properties: ['openFile'], filters: [{ name: 'A. I. Studio setup', extensions: ['json'] }] }); return r.canceled ? null : r.filePaths[0]; });
+const setupRead = (file) => { let d; try { d = JSON.parse(fs.readFileSync(String(file), 'utf8')); } catch { throw new Error('That file is not a setup file.'); } return bundleMod.read(d); };
+handle('setup:preview', ({ path: file }) => ({ file, ...bundleMod.plan(setupNow(), setupRead(file)) }));
+handle('setup:import', ({ path: file, only } = {}) => {
+  const d = setupRead(file), r = bundleMod.apply(setupNow(), d, only || {}, { uid: store.uid, cleaners: setupCleaners() });
+  store.setSettings(r.patch); send('gpu:changed'); activity.add('task', `Setup file imported: ${r.added.templates} template(s), ${r.added.pipelines} pipeline(s), ${r.added.watch} watch folder(s), ${r.added.settings} setting(s)`);
+  return r.added;
+});
 handle('cleanup:selftest', async () => { const r = await cleanup.selfTest((f) => shell.trashItem(f)); activity.add('task', 'Recycle Bin test for cleanup rules: ' + (r.ok ? 'worked' : 'FAILED')); return r; });
 // ---- job output, disk cleanup, morning report ----
 const cleanup = require('./cleanup');
@@ -1590,7 +1687,7 @@ app.whenReady().then(() => {
   app.on('will-quit', () => globalShortcut.unregisterAll());
   if (process.argv.includes('--hidden')) win.once('ready-to-show', () => win.hide());
   jobs.init({ chatRunning: (id) => runs.has(id), onChange: () => send('gpu:changed'), onFinish: jobFinished, onStall: jobStalled });
-  if (!process.env.LS_TEST) { setInterval(idleCheck, 30000); setInterval(() => jobs.tick(), 30000); }
+  if (!process.env.LS_TEST) { setInterval(idleCheck, 30000); setInterval(() => jobs.tick(), 30000); setInterval(() => guardCheck().catch(() => {}), 15000); setInterval(() => { try { watchTick(); } catch (e) { log('WARN', 'watch: ' + (e.message || e)); } }, 30000); }
   try { jobs.tick(); jobs.resumeInterrupted(); } catch (e) { log('WARN', 'jobs: ' + (e.message || e)); }
   if (app.isPackaged || process.env.LS_BOOT_TEST) {
     try {
@@ -1608,7 +1705,7 @@ app.whenReady().then(() => {
   });
   startPhoneAccess();
   if (!process.env.LS_TEST) { setTimeout(backupCheck, 60000); setInterval(backupCheck, 3600000); setTimeout(backupWatch, 120000); setInterval(backupWatch, 3600000); setInterval(summaryCheck, 60000); setInterval(morningCheck, 60000); setTimeout(diskCheck, 30000); setInterval(diskCheck, 10 * 60000); setTimeout(tsCheck, 45000); setInterval(tsCheck, 30 * 60000); setTimeout(pauseCheck, 5000); setInterval(pauseCheck, 30000); }
-  if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs, allowed, backupNow, backupCheck, summaryCheck, morningCheck, diskCheck, diskState, tsCheck, pauseCheck, backupWatch, backupHealth, safety, safetyTest: T_SAFE, offerRollback, diagBuild });
+  if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs, allowed, backupNow, backupCheck, summaryCheck, morningCheck, diskCheck, diskState, tsCheck, pauseCheck, backupWatch, backupHealth, watchTick, guardCheck, setGuardControl: (f) => { guardControl = f; }, safety, safetyTest: T_SAFE, offerRollback, diagBuild });
 });
-app.on('before-quit', () => { quitting = true; try { safety.bootHealthy(); } catch {} activity.flush(); scheduler.stop(); postqueue.stop(); mcp.closeAll(); for (const r of runs.values()) r.ac.abort(); });
+app.on('before-quit', () => { quitting = true; try { for (const p of jobs.pausedList()) if (p.pid) guardMod.controlSync('resume', p.pid); } catch {} try { safety.bootHealthy(); } catch {} activity.flush(); scheduler.stop(); postqueue.stop(); mcp.closeAll(); for (const r of runs.values()) r.ac.abort(); });
 app.on('window-all-closed', () => { if (quitting || (scheduler.activeCount() === 0 && postqueue.pending() === 0 && !remote.on()) || !store.getSettings().trayMode) app.quit(); });

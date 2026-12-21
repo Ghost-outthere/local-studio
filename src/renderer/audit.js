@@ -165,6 +165,7 @@ async function gpuPanel(anchor, refresh) {
   }
   // background jobs
   body.append(h('div', { class: 'row', style: { margin: '10px 0 4px' } }, h('div', { class: 'field-l', style: { flex: 1, margin: 0 } }, 'Background GPU jobs'),
+    h('button', { class: 'btn sm ghost', dataset: { statsOpen: '1' }, title: 'Card time, success rate and slow or failing templates', onclick: () => showStats() }, 'Stats'),
     st.jobs.some((j) => ['waiting', 'queued', 'running'].includes(j.status)) ? h('button', { class: 'btn sm', dataset: { tlOpen: '1' }, title: 'When each job should start and finish', onclick: () => showTimeline(anchor) }, 'Queue timeline') : null));
   if (!st.jobs.length) body.append(h('div', { class: 'faint', style: { fontSize: '12.5px' } }, 'None yet. When a model starts one, it shows here with a Stop button, and you get a message when it finishes.'));
   // running first, then the queue in the order it will run, then what has finished (newest first)
@@ -187,6 +188,7 @@ async function gpuPanel(anchor, refresh) {
         h('button', { class: 'btn sm', dataset: { jobRetry: j.id }, onclick: async () => { await api('jobs:retry', { id: j.id, resume: j.status === 'interrupted' }); gpuPanel(anchor, true); } }, j.status === 'interrupted' ? 'Resume' : 'Retry'),
         j.status === 'failed' || j.status === 'stopped' ? h('button', { class: 'btn sm ghost', dataset: { jobResume: j.id }, title: 'Run it again with LS_JOB_RESUME=1 set, for scripts that skip finished work', onclick: async () => { await api('jobs:retry', { id: j.id, resume: true }); gpuPanel(anchor, true); } }, 'Resume where it stopped') : null) : null,
       (j.warnings || []).length ? h('div', { class: 'notice', dataset: { jobWarn: j.id }, style: { margin: '4px 0', fontSize: '12px' } }, j.warnings.join(' ')) : null,
+      j.paused ? h('div', { class: 'notice', dataset: { jobPaused: j.id }, style: { margin: '4px 0', fontSize: '12px' } }, `Paused: ${j.pausedWhy}. It carries on by itself.`) : null,
       j.stalled ? h('div', { class: 'errbox', dataset: { jobStalled: j.id }, style: { margin: '4px 0', fontSize: '12px' } }, `Nothing printed for ${j.quiet} minutes. It may be stuck.`) : null,
       j.why ? h('div', { class: 'errbox', dataset: { jobWhy: j.id }, style: { margin: '4px 0', fontSize: '12px' } }, h('b', {}, j.why.reason), h('div', {}, j.why.fix)) : null,
       j.bytes ? h('div', { class: 'faint', dataset: { jobBytes: j.id }, style: { fontSize: '12px' } }, `Wrote ${fmtBytes(j.bytes)}`) : null,
@@ -198,6 +200,7 @@ async function gpuPanel(anchor, refresh) {
         j.chatId ? h('button', { class: 'btn sm ghost', onclick: () => { closePopover(); openChat(j.chatId); } }, 'Open the chat') : null,
         h('button', { class: 'btn sm ghost', dataset: { jobNote: j.id }, title: 'Add a note or tags to this run', onclick: () => noteForm(j) }, j.memo ? 'Edit note' : 'Note'),
         j.hasLog ? h('button', { class: 'btn sm ghost', dataset: { jobOut: j.id }, title: 'Read everything the job printed', onclick: () => showJobOutput(j.id) }, 'Output') : null,
+        j.outDir && !live ? h('button', { class: 'btn sm', dataset: { jobReview: j.id }, title: 'Look at the files it made: keep, discard or send a video to the post queue', onclick: () => showReview(j.id) }, 'Review outputs') : null,
         h('button', { class: 'btn sm ghost', dataset: { jobTpl: j.id }, title: 'Keep this command as a template you can start with one click', onclick: async () => { await api('jobtpl:fromJob', { jobId: j.id }); toast('Saved as a template'); gpuPanel(anchor, true); } }, 'Save as template'))));
   }
   if (st.jobs.some((j) => !['waiting', 'queued', 'running'].includes(j.status))) body.append(h('button', { class: 'btn sm ghost', onclick: async () => { await api('jobs:clear'); gpuPanel(anchor, true); } }, 'Clear finished'));
@@ -208,8 +211,9 @@ async function gpuPanel(anchor, refresh) {
       (() => { const sel = h('select', { dataset: { idleSel: '1' }, onchange: async () => { await api('gpu:set', { idleMin: +sel.value }); toast(+sel.value ? `Colibri will unload after ${sel.value} idle minutes. It starts again when you use it.` : 'Colibri stays loaded'); } }); [[0, 'Never'], [5, '5 minutes'], [10, '10 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, '1 hour']].forEach(([v, l]) => sel.append(h('option', { value: v, selected: v === st.idleMin }, l))); return sel; })()));
   body.append(await templatesSection(anchor, st));
   body.append(await pipelinesSection(anchor));
+  body.append(await watchSection(anchor));
   body.append(await historySection());
-  body.append(safeScheduleRow(st.safeState), budgetRow(st.budget), await morningRow(), await quietRow(), await cleanupSection());
+  body.append(safeScheduleRow(st.safeState), budgetRow(st.budget), await morningRow(), await quietRow(), await guardRow(), await cleanupSection());
   body.append(h('div', { class: 'row', style: { padding: '3px 0' } }, h('span', { style: { flex: 1 } }, 'Tell me about a job that'),
       (() => { const sel = h('select', { dataset: { alertSel: '1' }, onchange: async () => { await api('jobs:set', { alertDone: sel.value }); } }); [['all', 'finishes or fails'], ['failed', 'fails or stops'], ['off', 'never']].forEach(([v, l]) => sel.append(h('option', { value: v, selected: v === st.alertDone }, l))); return sel; })()),
     h('div', { class: 'row', style: { padding: '3px 0' } }, h('span', { style: { flex: 1 } }, 'Warn when a job prints nothing for'),
@@ -570,4 +574,124 @@ function shellLimitsSection(chat) {
 // the menu number: calls flagged in the last day
 async function refreshAuditCount() {
   try { const st = await api('audit:stats'); S.auditFlagged = st.flagged || 0; if (typeof renderNav === 'function') renderNav(); } catch {}
+}
+
+// ---------- watch folders ----------
+async function watchSection(anchor) {
+  const [rules, tpls] = await Promise.all([api('watch:list'), api('jobtpl:list')]);
+  const box = h('div', { dataset: { watchSection: '1' }, style: { margin: '10px 0' } });
+  const eligible = tpls.filter((t) => (t.params || []).includes('file'));
+  box.append(h('div', { class: 'row' }, h('div', { class: 'field-l', style: { flex: 1, margin: 0 } }, 'Watch folders'),
+    h('button', { class: 'btn sm', dataset: { watchAdd: '1' }, onclick: () => watchForm(anchor, eligible) }, 'Add')));
+  if (!rules.length) box.append(h('div', { class: 'faint', style: { fontSize: '12.5px' } }, 'A new file in a folder starts a job template by itself. Put {file} in the template’s command where the file goes.'));
+  for (const r of rules) {
+    box.append(h('div', { class: 'card', dataset: { watchRule: r.id }, style: { padding: '6px 10px', margin: '4px 0' } },
+      h('div', { class: 'row' }, h('b', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, r.tplName),
+        (() => { const t = toggle(!!r.on, async (v) => { try { await api('watch:toggle', { id: r.id, on: v }); } catch (e) { toast(cleanErr(e), 'err'); } gpuPanel(anchor, true); }); t.dataset.watchOn = r.id; return t; })(),
+        h('button', { class: 'btn sm ghost', dataset: { watchDel: r.id }, onclick: async () => { await api('watch:delete', { id: r.id }); gpuPanel(anchor, true); } }, 'Remove')),
+      h('div', { class: 'faint', style: { fontSize: '12px', overflowWrap: 'anywhere' } }, `${r.dir || '(no folder chosen)'}${r.exts && r.exts.length ? ' · ' + r.exts.map((e) => '.' + e).join(' ') : ' · any file'}`),
+      r.error ? h('div', { class: 'errbox', dataset: { watchErr: r.id }, style: { margin: '4px 0', fontSize: '12px' } }, r.error) : null));
+  }
+  return box;
+}
+function watchForm(anchor, eligible) {
+  if (!eligible.length) return toast('No template has a {file} blank yet. Edit a template and put {file} in its command.', 'err');
+  const sel = h('select', { dataset: { watchTpl: '1' } }, eligible.map((t) => h('option', { value: t.id }, t.name)));
+  const dir = h('input', { dataset: { watchDir: '1' }, placeholder: 'Folder to watch', style: { width: '100%' } });
+  const exts = h('input', { dataset: { watchExts: '1' }, placeholder: 'mp4, mov (empty = any file)', value: 'mp4, mov', style: { width: '100%' } });
+  const settle = h('input', { type: 'number', min: 5, max: 600, value: 20, dataset: { watchSettle: '1' }, style: { width: '80px' } });
+  const pick = h('button', { class: 'btn', onclick: async () => { const p = await api('watch:pickDir'); if (p) dir.value = p; } }, icon('folder', 13), 'Choose…');
+  modal({ title: 'Watch a folder', body: h('div', { style: { display: 'grid', gap: '8px' } },
+    h('label', {}, h('div', { class: 'field-l' }, 'Template to run'), sel), h('div', {}, h('div', { class: 'field-l' }, 'Folder'), h('div', { class: 'row' }, dir, pick)),
+    h('div', {}, h('div', { class: 'field-l' }, 'File types'), exts), h('label', { class: 'row' }, h('span', { style: { flex: 1 } }, 'Wait until a file has not changed for (seconds)'), settle),
+    h('div', { class: 'hint' }, 'Files already in the folder are ignored. A new file starts the template once, with its path in {file}. Up to 3 files per look and 30 a day.')),
+    buttons: [{ label: 'Cancel' }, { label: 'Watch it', primary: true, onclick: async () => { await api('watch:save', { tpl: sel.value, dir: dir.value, exts: exts.value, settle: +settle.value }); toast('Watching.'); gpuPanel(anchor, true); } }] });
+}
+
+// ---------- review a job's outputs ----------
+async function showReview(jobId) {
+  closePopover();
+  const box = h('div', { dataset: { review: '1' }, style: { display: 'grid', gap: '8px' } });
+  const draw = async () => {
+    const r = await api('review:get', { id: jobId }); box.replaceChildren();
+    box.append(h('div', { class: 'faint', dataset: { reviewSummary: '1' }, style: { fontSize: '13px' } }, r.files.length ? `${r.files.length} file${r.files.length === 1 ? '' : 's'} in ${r.outDir}. ${r.undecided ? r.undecided + ' not decided yet.' : 'All decided.'} Discard moves a file to the Recycle Bin.` : `Nothing new in ${r.outDir}.`));
+    const grid = h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: '8px' } });
+    for (const f of r.files) {
+      const decide = async (verdict) => { try { await api('review:decide', { id: jobId, file: f.file, verdict }); } catch (e) { toast(cleanErr(e), 'err'); } draw(); };
+      grid.append(h('div', { class: 'card', dataset: { reviewFile: f.name, verdict: f.verdict }, style: { padding: '8px', display: 'grid', gap: '6px', alignContent: 'start', opacity: f.verdict === 'discard' ? 0.55 : 1 } },
+        f.thumb ? h('img', { src: f.thumb, style: { width: '100%', borderRadius: '6px', background: 'var(--border)' } }) : h('div', { class: 'faint', style: { height: '70px', display: 'grid', placeItems: 'center', background: 'var(--border)', borderRadius: '6px' } }, f.kind),
+        h('div', { style: { fontSize: '12.5px', overflowWrap: 'anywhere' } }, f.name), h('div', { class: 'faint', style: { fontSize: '11.5px' } }, f.gone ? 'in the Recycle Bin' : fmtBytes(f.size)),
+        h('div', { class: 'row', style: { gap: '4px', flexWrap: 'wrap' } },
+          f.verdict ? h('span', { class: 'pill ' + (f.verdict === 'keep' ? 'ok' : 'warn') }, f.verdict === 'keep' ? 'kept' : 'discarded') : null,
+          !f.gone && f.verdict !== 'keep' ? h('button', { class: 'btn sm', dataset: { rvKeep: f.name }, onclick: () => decide('keep') }, 'Keep') : null,
+          !f.gone && f.verdict !== 'discard' ? h('button', { class: 'btn sm danger', dataset: { rvDiscard: f.name }, onclick: async () => { if (await confirmBox('Discard this file?', `${f.name} moves to the Recycle Bin. You can restore it from there.`, 'Discard', true)) decide('discard'); } }, 'Discard') : null,
+          f.verdict ? h('button', { class: 'btn sm ghost', onclick: () => decide('clear') }, 'Undo') : null,
+          !f.gone ? h('button', { class: 'btn sm ghost', dataset: { rvOpen: f.name }, onclick: async () => { try { await api('review:open', { id: jobId, file: f.file }); } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Open') : null,
+          !f.gone && f.kind === 'video' && f.verdict !== 'discard' ? h('button', { class: 'btn sm', dataset: { rvQueue: f.name }, title: 'Fill in the Post queue form with this video. Nothing is posted until you approve it there.', onclick: async () => { try { const p = await api('review:toQueue', { id: jobId, file: f.file }); QForm.path = p; QForm.open = true; document.querySelector('.backdrop')?.remove(); go('queue'); } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Post queue…') : null)));
+    }
+    box.append(grid);
+  };
+  await draw();
+  modal({ wide: true, title: 'Review outputs', body: box, buttons: [{ label: 'Close' }] });
+}
+
+// ---------- weekly numbers ----------
+async function showStats() {
+  closePopover();
+  const box = h('div', { dataset: { stats: '1' }, style: { display: 'grid', gap: '10px' } });
+  let days = 7;
+  const draw = async () => {
+    const s = await api('jobs:stats', { days }); box.replaceChildren();
+    box.append(h('div', { class: 'row', style: { gap: '6px' } }, ...[7, 30].map((d) => h('button', { class: 'btn sm' + (d === days ? ' primary' : ''), dataset: { statsDays: d }, onclick: () => { days = d; draw(); } }, `Last ${d} days`))));
+    if (!s.runs) { box.append(h('div', { class: 'faint', dataset: { statsEmpty: '1' } }, 'No finished jobs in this time yet.')); return; }
+    const vs = s.change === null ? '' : ` (${s.change >= 0 ? '+' : ''}${s.change}% against the ${days} days before)`;
+    box.append(h('div', { dataset: { statsSummary: '1' }, style: { fontSize: '13.5px' } }, `${s.totalMins < 60 ? s.totalMins + ' minutes' : s.hours + ' hours'} of card time over ${s.runs} job${s.runs === 1 ? '' : 's'}${vs}. ${s.rate === null ? '' : s.rate + '% finished without failing' + (s.prevRate === null ? '' : ` (before: ${s.prevRate}%)`) + '.'}${s.busiest ? ` Busiest day: ${s.busiest.day}, ${s.busiest.mins} min.` : ''}`));
+    const max = Math.max(1, ...s.perDay.map((d) => d.mins));
+    box.append(h('div', { dataset: { statsBars: '1' }, style: { display: 'flex', alignItems: 'flex-end', gap: days > 14 ? '2px' : '6px', height: '90px' } }, ...s.perDay.map((d) => h('div', { title: `${d.date}: ${d.mins} min, ${d.runs} job(s)${d.failed ? ', ' + d.failed + ' failed' : ''}`, style: { flex: 1, display: 'grid', alignItems: 'end', height: '100%' } }, h('div', { dataset: { bar: d.date }, style: { height: Math.max(2, Math.round((d.mins / max) * 80)) + 'px', background: d.failed ? 'var(--danger)' : 'var(--accent, #6aa3ff)', borderRadius: '3px 3px 0 0' } })))));
+    if (days <= 14) box.append(h('div', { class: 'row', style: { gap: '6px' } }, ...s.perDay.map((d) => h('div', { class: 'faint', style: { flex: 1, textAlign: 'center', fontSize: '11px' } }, d.day))));
+    const tbl = (title, rows, cols, key) => rows.length ? h('div', { dataset: { [key]: '1' } }, h('div', { class: 'field-l' }, title), ...rows.map((r) => h('div', { class: 'row', style: { fontSize: '12.5px', padding: '2px 0', gap: '8px' } }, h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, r.title), ...cols.map((c) => h('span', { class: 'faint', style: { whiteSpace: 'nowrap' } }, c(r)))))) : null;
+    const parts = [tbl('By template', s.templates, [(t) => `${t.runs} run${t.runs === 1 ? '' : 's'}`, (t) => `avg ${t.avg} min`, (t) => (t.rate === null ? '' : t.rate + '% ok')], 'statsTpl'),
+      tbl('Fail most', s.failing, [(t) => `${t.failed} failed`, (t) => (t.rate === null ? '' : t.rate + '% ok')], 'statsFail'),
+      tbl('Slowest runs', s.slowest, [(t) => `${t.mins} min`, (t) => t.status], 'statsSlow')];
+    box.append(...parts.filter(Boolean));
+  };
+  await draw();
+  modal({ wide: true, title: 'GPU stats', body: box, buttons: [{ label: 'Close' }] });
+}
+
+// ---------- GPU guard ----------
+async function guardRow() {
+  const g = await api('guard:get');
+  const max = h('input', { type: 'number', min: 60, max: 100, value: g.maxTemp, dataset: { guardMax: '1' }, style: { width: '64px' } });
+  const apps = h('input', { value: (g.apps || []).join(', '), placeholder: 'e.g. game.exe, obs64.exe', dataset: { guardApps: '1' }, style: { width: '100%' } });
+  let sw; const cur = () => sw.querySelector?.('input')?.checked ?? g.on;
+  const save = () => api('guard:set', { on: cur(), maxTemp: +max.value, apps: apps.value }).catch((e) => toast(cleanErr(e), 'err'));
+  sw = toggle(!!g.on, () => save()); sw.dataset.guardOn = '1';
+  max.onchange = apps.onchange = save;
+  return h('div', { dataset: { guardRow: '1' }, style: { padding: '3px 0' } },
+    h('div', { class: 'row', style: { gap: '6px', flexWrap: 'wrap' } }, h('span', { style: { flex: 1 } }, 'GPU guard: pause a job above'), max, h('span', {}, '°C'), sw),
+    h('div', { class: 'row', style: { gap: '6px' } }, h('span', { class: 'faint', style: { fontSize: '12px', whiteSpace: 'nowrap' } }, 'or while running'), apps),
+    h('div', { class: 'faint', dataset: { guardNote: '1' }, style: { fontSize: '12px' } }, `The running job is frozen, not stopped, and carries on when the card has cooled${g.temp ? ` (now ${g.temp} °C)` : ''} and those programs are closed. After ${g.maxPauseMin} minutes it carries on anyway.${(g.paused || []).length ? ' Paused now: ' + g.paused.map((p) => p.title).join(', ') + '.' : ''}`));
+}
+
+// ---------- share my setup ----------
+async function setupImport(file) {
+  if (!file) file = await api('setup:pick');
+  if (!file) return;
+  let pv; try { pv = await api('setup:preview', { path: file }); } catch (e) { return toast(cleanErr(e), 'err'); }
+  const want = { templates: true, pipelines: true, watch: true, settings: true };
+  const mark = (a) => ({ add: 'new', rename: 'renamed', same: 'already here', skip: 'skipped' }[a] || a);
+  const grp = (key, title, rows, label) => {
+    if (!rows.length) return null;
+    const cb = h('input', { type: 'checkbox', checked: true, dataset: { setupWant: key }, onchange: () => (want[key] = cb.checked) });
+    return h('div', { class: 'card', dataset: { setupGroup: key }, style: { padding: '8px 10px' } }, h('label', { class: 'row' }, cb, h('b', {}, title)),
+      ...rows.map((r) => h('div', { class: 'faint', style: { fontSize: '12.5px', marginLeft: '24px' } }, label(r))));
+  };
+  const body = h('div', { dataset: { setupPreview: '1' }, style: { display: 'grid', gap: '8px' } },
+    h('div', { class: 'faint', style: { fontSize: '13px' } }, `${pv.portable ? 'A portable file: folders were left out, so working folders and watched folders need choosing after.' : 'A full file: it includes folder paths from the PC it came from.'} Nothing is changed until you press Import. Anything you already have is kept.`),
+    grp('templates', `Job templates (${pv.counts.templates} to add)`, pv.templates, (t) => `${t.as && t.as !== t.name ? t.name + ' → ' + t.as : t.name} · ${mark(t.action)}`),
+    grp('pipelines', `Pipelines (${pv.counts.pipelines} to add)`, pv.pipelines, (p) => `${p.as && p.as !== p.name ? p.name + ' → ' + p.as : p.name} · ${mark(p.action)}${p.why ? ' (' + p.why + ')' : ''}`),
+    grp('watch', `Watch folders (${pv.counts.watch} to add, switched off)`, pv.watch, (w) => `${w.tpl} · ${mark(w.action)}${w.why ? ' (' + w.why + ')' : w.needsFolder ? ' · choose its folder after' : ''}`),
+    grp('settings', `Job settings (${pv.counts.settings})`, pv.settings.map((k) => ({ k })), (r) => r.k));
+  modal({ wide: true, title: 'Import a setup file', body, buttons: [{ label: 'Cancel' }, { label: 'Import', primary: true, onclick: async () => { const r = await api('setup:import', { path: file, only: want }); toast(`Added ${r.templates} template(s), ${r.pipelines} pipeline(s), ${r.watch} watch folder(s), ${r.settings} setting(s).`); } }] });
 }

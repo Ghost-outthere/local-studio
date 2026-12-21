@@ -51,8 +51,8 @@ const movable = (j) => j.status === 'waiting' || (j.status === 'queued' && !j.ac
 const view = (j) => ({
   progress: j.progress ?? null,
   eta: j.status === 'running' && j.progress > 2 && j.progress < 100 ? Math.round(((Date.now() - j.begun) * (100 - j.progress)) / j.progress / 1000) : 0,
-  warnings: j.warn || [], stalled: j.status === 'running' && stallMin() > 0 && Date.now() - (j.lastOutput || j.begun || Date.now()) > stallMin() * 60000, quiet: j.status === 'running' ? Math.round((Date.now() - (j.lastOutput || j.begun || Date.now())) / 60000) : 0,
-  minutes: j.minutes || 60, why: j.why || null, memo: j.memo || null, bytes: j.bytes || 0, outDir: j.outDir || '',
+  warnings: j.warn || [], stalled: j.status === 'running' && !j.paused && stallMin() > 0 && Date.now() - (j.lastOutput || j.begun || Date.now()) > stallMin() * 60000, quiet: j.status === 'running' ? Math.round((Date.now() - (j.lastOutput || j.begun || Date.now())) / 60000) : 0,
+  paused: !!j.paused, pausedWhy: j.paused ? j.pausedWhy || '' : '', pausedMs: j.pausedMs || 0, minutes: j.minutes || 60, why: j.why || null, memo: j.memo || null, bytes: j.bytes || 0, outDir: j.outDir || '',
   retriesLeft: j.retries || 0, retryAt: j.retryAt || 0, hasLog: fs.existsSync(logPath(j.id)) || !!j.tail,
   after: j.after || '', runAt: j.runAt || 0, attempt: j.attempt || 1, resumeOf: j.resumeOf || '', movable: movable(j),
   id: j.id, title: j.title, status: j.status, note: j.note || '', chatId: j.chatId || '', chat: j.chatTitle || '', started: j.started, begun: j.begun || 0, ended: j.ended || 0, exit: j.exit, tail: j.tail || '', command: j.command,
@@ -166,7 +166,7 @@ async function go(j) {
       // scripts can look at these to skip work that is already done
       const env = { LS_JOB_ID: j.id, LS_JOB_ATTEMPT: String(j.attempt || 1), ...(j.resume ? { LS_JOB_RESUME: '1' } : {}) };
       outBefore = j.outDir ? preflight.dirSize(j.outDir) : 0; let logged = 0; const lp = logPath(j.id); try { fs.writeFileSync(lp, `# ${j.title}\n# started ${new Date().toLocaleString()}\n`); } catch {}
-      res = await gpu.runCommand({ command: j.command, cwd: j.cwd, minutes: j.minutes, signal: ac.signal, env, onChunk: (c) => { if (logged < LOG_MAX) { logged += c.length; try { fs.appendFileSync(lp, c); } catch {} } }, onOutput: (out) => { j.lastOutput = Date.now(); j.stallAlerted = false; const p = parseProgress(out); if (p !== null && p !== j.progress && Date.now() - lastAt > 1500) { j.progress = p; lastAt = Date.now(); changed(); } } });
+      res = await gpu.runCommand({ command: j.command, cwd: j.cwd, minutes: j.minutes, signal: ac.signal, env, onSpawn: (c) => { procs.set(j.id, c); if (!c) procs.delete(j.id); }, onChunk: (c) => { if (logged < LOG_MAX) { logged += c.length; try { fs.appendFileSync(lp, c); } catch {} } }, onOutput: (out) => { j.lastOutput = Date.now(); j.stallAlerted = false; const p = parseProgress(out); if (p !== null && p !== j.progress && Date.now() - lastAt > 1500) { j.progress = p; lastAt = Date.now(); changed(); } } });
     });
     j.tail = String(res.out || '').slice(-2500); j.exit = res.code;
     if (j.outDir) j.bytes = Math.max(0, preflight.dirSize(j.outDir) - outBefore);
@@ -176,7 +176,7 @@ async function go(j) {
     j.status = ac.signal.aborted || e.name === 'AbortError' ? 'stopped' : 'failed';
     j.note = j.status === 'stopped' ? 'Stopped.' : 'Could not run: ' + String(e.message || e).slice(0, 300);
   } finally {
-    ctl.delete(j.id); j.ended = Date.now(); j.active = false; if (activeId === j.id) activeId = '';
+    ctl.delete(j.id); j.ended = Date.now(); j.active = false; j.paused = false; j.pausedWhy = ''; if (activeId === j.id) activeId = '';
     if (j.status === 'done') j.progress = 100;
     if (j.status === 'failed') { try { j.why = explainer.explain((j.tail || '') + '\n' + String(j.exit ?? ''), j.note); } catch {} }
     // a failed job with tries left starts again after a pause, carrying on where it stopped
@@ -265,4 +265,31 @@ function annotate(id, { text = '', tags = [] } = {}) {
   return val;
 }
 const raw = (id) => jobs.find((x) => x.id === id) || null;
-module.exports = { annotate, budget, output, raw, parseProgress, parseWhen, tonight, lastActiveId, init, start, turnEnded, tick, stop, move, schedule, retry, resumeInterrupted, list, get, active, clearFinished };
+
+// ---- GPU guard: freeze the running job while the card is too hot (or a chosen program runs), then thaw it ----
+const procs = new Map();      // job id -> { pid, extend } while its PowerShell is alive
+async function freeze(id, why, control) {
+  const j = jobs.find((x) => x.id === id), p = procs.get(id);
+  if (!j || j.status !== 'running' || j.paused || !p) return false;
+  await control('suspend', p.pid);
+  j.paused = true; j.pausedWhy = why; j.pausedAt = Date.now(); j.note = `Paused: ${why}.`; j.lastOutput = Date.now(); changed();
+  return true;
+}
+async function thaw(id, control) {
+  const j = jobs.find((x) => x.id === id), p = procs.get(id);
+  if (!j || !j.paused) return false;
+  if (p) { await control('resume', p.pid); try { p.extend(Date.now() - j.pausedAt); } catch {} }
+  j.pausedMs = (j.pausedMs || 0) + (Date.now() - j.pausedAt); j.paused = false; j.pausedWhy = ''; j.lastOutput = Date.now(); j.stallAlerted = false; j.note = 'Running…'; changed();
+  return true;
+}
+// one look: `sample` is { temp, apps }, `guard` the module (decide), `cfg` the settings. Returns what happened, or null.
+async function guardTick({ cfg, sample, guard, control, onEvent = () => {} }) {
+  const j = jobs.find((x) => x.id === activeId && x.status === 'running');
+  if (!cfg.on || !j) return null;
+  const d = guard.decide(cfg, { paused: !!j.paused, since: j.pausedAt || 0 }, sample);
+  if (d.act === 'pause') { if (await freeze(j.id, d.reason, control)) { onEvent({ kind: 'paused', job: view(j), reason: d.reason }); return { ...d, id: j.id }; } }
+  else if (d.act === 'resume') { if (await thaw(j.id, control)) { onEvent({ kind: 'resumed', job: view(j), reason: d.reason, forced: !!d.forced }); return { ...d, id: j.id }; } }
+  return null;
+}
+const pausedList = () => jobs.filter((j) => j.paused).map((j) => ({ id: j.id, pid: procs.get(j.id)?.pid || 0 }));
+module.exports = { freeze, thaw, guardTick, pausedList, annotate, budget, output, raw, parseProgress, parseWhen, tonight, lastActiveId, init, start, turnEnded, tick, stop, move, schedule, retry, resumeInterrupted, list, get, active, clearFinished };
