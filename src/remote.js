@@ -250,6 +250,8 @@ const routes = {
   jobStop: async ({ id }) => deps.call('jobs:stop', { id: need(id, 'The job') }),
   jobTemplates: async () => deps.call('jobtpl:list'),
   jobTemplateRun: async ({ id, night }) => { const r = await deps.call('jobtpl:run', { id: need(id, 'The template'), night: !!night }); return { late: r.late || '' }; },
+  jobOutput: async ({ id }) => { const o = await deps.call('jobs:output', { id: need(id, 'The job') }); return { title: o.title, status: o.status, text: clip(o.text.slice(-6000), 6000) }; },
+  morningReport: async () => deps.call('report:build'),
   jobTemplateCheck: async ({ id }) => deps.call('jobtpl:check', { id: need(id, 'The template') }),
   safeState: async () => deps.call('safe:state'),
   // the phone can switch safe mode on, but only the PC can switch it off

@@ -3,6 +3,7 @@
 // time you set), takes the graphics card from Colibri, runs, gives the card back, and tells you (and the chat) when it is done.
 // One job runs at a time; the rest wait their turn in the order shown, which can be changed.
 const fs = require('fs');
+const path = require('path');
 const store = require('./store');
 const gpu = require('./gpu');
 const preflight = require('./preflight');
@@ -16,12 +17,15 @@ let wasRunning = [];        // ids of jobs a closed app left half done
 let hooks = { chatRunning: () => false, onChange: () => {}, onFinish: () => {}, onStall: () => {} };
 const stallMin = () => { const v = store.getSettings().jobStallMin; return Number.isFinite(+v) ? Math.max(0, +v) : 20; };
 
+const logPath = (id) => store.p('job-logs', String(id).replace(/[^\w-]/g, '') + '.log');
+const LOG_MAX = 5 * 1024 * 1024;
 const save = () => { try { fs.writeFileSync(FILE(), JSON.stringify(jobs.slice(-KEEP))); } catch {} };
 const changed = () => { save(); try { hooks.onChange(); } catch {} };
 const live = (j) => ['waiting', 'queued', 'running'].includes(j.status);
 
 function init(h) {
   hooks = { ...hooks, ...h };
+  try { fs.mkdirSync(path.dirname(logPath('x')), { recursive: true }); } catch {}
   try { jobs = JSON.parse(fs.readFileSync(FILE(), 'utf8')); } catch { jobs = []; }
   activeId = ''; wasRunning = [];
   for (const j of jobs) {
@@ -46,6 +50,7 @@ const view = (j) => ({
   progress: j.progress ?? null,
   eta: j.status === 'running' && j.progress > 2 && j.progress < 100 ? Math.round(((Date.now() - j.begun) * (100 - j.progress)) / j.progress / 1000) : 0,
   warnings: j.warn || [], stalled: j.status === 'running' && stallMin() > 0 && Date.now() - (j.lastOutput || j.begun || Date.now()) > stallMin() * 60000, quiet: j.status === 'running' ? Math.round((Date.now() - (j.lastOutput || j.begun || Date.now())) / 60000) : 0,
+  retriesLeft: j.retries || 0, retryAt: j.retryAt || 0, hasLog: fs.existsSync(logPath(j.id)) || !!j.tail,
   after: j.after || '', runAt: j.runAt || 0, attempt: j.attempt || 1, resumeOf: j.resumeOf || '', movable: movable(j),
   id: j.id, title: j.title, status: j.status, note: j.note || '', chatId: j.chatId || '', chat: j.chatTitle || '', started: j.started, begun: j.begun || 0, ended: j.ended || 0, exit: j.exit, tail: j.tail || '', command: j.command,
 });
@@ -78,12 +83,13 @@ function parseWhen(s, now = new Date()) {
 }
 const when = (t) => new Date(t).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
 
-function start({ command, cwd, minutes, start_comfyui, chatId, title, after, runAt, attempt, resumeOf, resume }) {
+function start({ command, cwd, minutes, start_comfyui, chatId, title, after, runAt, attempt, resumeOf, resume, retries, retryWait }) {
   if (!String(command || '').trim()) throw new Error('Give the PowerShell command that does the job.');
   const chat = chatId ? store.getChat(chatId) : null;
   const j = {
     id: store.uid(), title: String(title || command).replace(/\s+/g, ' ').slice(0, 70), command: String(command), cwd: cwd || '', minutes: Math.max(1, Math.min(240, Math.round(+minutes || 60))),
     comfy: start_comfyui !== false && store.getSettings().comfyEnabled !== false, chatId: chatId || '', chatTitle: chat?.title || '', status: 'waiting', started: Date.now(), note: '',
+    ...(retries > 0 ? { retries: Math.min(3, Math.round(retries)), retryWait: Math.max(1, Math.min(240, Math.round(+retryWait || 10))) } : {}),
     ...(attempt > 1 ? { attempt } : {}), ...(resumeOf ? { resumeOf } : {}), ...(resume ? { resume: true } : {}),
   };
   const pre = after && jobs.find((x) => x.id === after && live(x));
@@ -110,6 +116,9 @@ function pump() {
   if (activeId) return;
   const j = jobs.find((x) => x.status === 'queued' && !x.active);
   if (!j) return;
+  // the daily limit on card time: the job waits until enough of the last 24 hours has passed
+  const b = budget();
+  if (b.cap && b.left <= 0) { const n = `Daily GPU time used (${b.used} of ${b.cap} min). Starts about ${when(b.freeAt)}.`; if (j.note !== n) { j.note = n; changed(); } return; }
   j.active = true; activeId = j.id; go(j);
 }
 // a waiting job goes when what it waits for is over; if the job before it did not finish, it is cancelled
@@ -129,6 +138,7 @@ const settle = (j) => { for (const x of jobs) if (x.status === 'waiting' && x.af
 function turnEnded(chatId) { for (const j of jobs.slice()) if (j.status === 'waiting' && j.chatId === chatId) release(j); }
 // called every half minute, and once at start: jobs whose time has come, or whose predecessor is gone
 function tick() {
+  pump();
   for (const j of jobs.slice()) {
     if (j.status === 'waiting') release(j);
     // a running job that has printed nothing for too long may be stuck: say so once
@@ -151,7 +161,8 @@ async function go(j) {
       let lastAt = 0;
       // scripts can look at these to skip work that is already done
       const env = { LS_JOB_ID: j.id, LS_JOB_ATTEMPT: String(j.attempt || 1), ...(j.resume ? { LS_JOB_RESUME: '1' } : {}) };
-      res = await gpu.runCommand({ command: j.command, cwd: j.cwd, minutes: j.minutes, signal: ac.signal, env, onOutput: (out) => { j.lastOutput = Date.now(); j.stallAlerted = false; const p = parseProgress(out); if (p !== null && p !== j.progress && Date.now() - lastAt > 1500) { j.progress = p; lastAt = Date.now(); changed(); } } });
+      let logged = 0; const lp = logPath(j.id); try { fs.writeFileSync(lp, `# ${j.title}\n# started ${new Date().toLocaleString()}\n`); } catch {}
+      res = await gpu.runCommand({ command: j.command, cwd: j.cwd, minutes: j.minutes, signal: ac.signal, env, onChunk: (c) => { if (logged < LOG_MAX) { logged += c.length; try { fs.appendFileSync(lp, c); } catch {} } }, onOutput: (out) => { j.lastOutput = Date.now(); j.stallAlerted = false; const p = parseProgress(out); if (p !== null && p !== j.progress && Date.now() - lastAt > 1500) { j.progress = p; lastAt = Date.now(); changed(); } } });
     });
     j.tail = String(res.out || '').slice(-2500); j.exit = res.code;
     j.status = ac.signal.aborted ? 'stopped' : res.timedOut ? 'failed' : res.code === 0 ? 'done' : 'failed';
@@ -162,6 +173,14 @@ async function go(j) {
   } finally {
     ctl.delete(j.id); j.ended = Date.now(); j.active = false; if (activeId === j.id) activeId = '';
     if (j.status === 'done') j.progress = 100;
+    // a failed job with tries left starts again after a pause, carrying on where it stopped
+    if (j.status === 'failed' && j.retries > 0 && !/Pre-flight check failed/.test(j.note || '')) {
+      try {
+        const at = Date.now() + j.retryWait * 60000;
+        const next = retry(j.id, { resume: true, runAt: at, retries: j.retries - 1, retryWait: j.retryWait });
+        j.retryAt = at; j.willRetry = next.id; j.note += ` Trying again at ${new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} (${j.retries} ${j.retries === 1 ? 'try' : 'tries'} left).`;
+      } catch (e) { j.note += ' Could not try again: ' + String(e.message || e).slice(0, 120); }
+    }
     changed();
     try { hooks.onFinish(view(j), j.did || ''); } catch {}
     settle(j); pump();
@@ -194,11 +213,11 @@ function schedule(id, ts) {
   return true;
 }
 // run a finished job again; resume = true tells the script (LS_JOB_RESUME=1) to carry on from where it stopped
-function retry(id, { resume = false, runAt = 0 } = {}) {
+function retry(id, { resume = false, runAt = 0, retries, retryWait } = {}) {
   const j = jobs.find((x) => x.id === id);
   if (!j) throw new Error('That job is no longer on the list.');
   if (live(j)) throw new Error('That job is still going.');
-  return start({ command: j.command, cwd: j.cwd, minutes: j.minutes, start_comfyui: j.comfy, chatId: j.chatId, title: j.title.replace(/ \((?:retry|resumed) \d+\)$/, '') + ` (${resume ? 'resumed' : 'retry'} ${(j.attempt || 1) + 1})`, attempt: (j.attempt || 1) + 1, resumeOf: j.id, resume, runAt });
+  return start({ command: j.command, cwd: j.cwd, minutes: j.minutes, start_comfyui: j.comfy, chatId: j.chatId, title: j.title.replace(/ \((?:retry|resumed) \d+\)$/, '') + ` (${resume ? 'resumed' : 'retry'} ${(j.attempt || 1) + 1})`, attempt: (j.attempt || 1) + 1, resumeOf: j.id, resume, runAt, retries, retryWait });
 }
 // at startup: jobs a closed app left half done come back, if the setting is on
 function resumeInterrupted() {
@@ -210,5 +229,24 @@ function resumeInterrupted() {
 }
 function clearFinished() { jobs = jobs.filter(live); changed(); }
 
+// how much of the last 24 hours the card has been busy with jobs, against the daily limit in Settings
+function budget(now = Date.now()) {
+  const v = +store.getSettings().jobBudgetMin, cap = Number.isFinite(v) && v > 0 ? Math.round(v) : 0;
+  const segs = jobs.filter((j) => j.begun).map((j) => [j.begun, j.ended || now]);
+  const usedAt = (t) => Math.round(segs.reduce((n, [a, b]) => n + Math.max(0, Math.min(b, t) - Math.max(a, t - 86400000)), 0) / 60000);
+  const used = usedAt(now);
+  let freeAt = now;
+  if (cap && used >= cap) { for (let k = 5; k <= 1440; k += 5) { freeAt = now + k * 60000; if (usedAt(freeAt) < cap) break; } }
+  return { cap, used, left: cap ? Math.max(0, cap - used) : 0, freeAt };
+}
+// the whole output of a job (the last 200 KB), and which lines look like errors
+function output(id) {
+  const j = jobs.find((x) => x.id === id); if (!j) throw new Error('That job is no longer on the list.');
+  let text = '';
+  try { const b = fs.readFileSync(logPath(id)); text = (b.length > 200000 ? b.subarray(b.length - 200000) : b).toString('utf8'); } catch { text = j.tail || ''; }
+  const lines = text.split(/\r?\n/), errors = [];
+  lines.forEach((l, i) => { if (/\b(error|exception|traceback|failed|fatal|out of memory|oom|cuda)\b/i.test(l)) errors.push(i); });
+  return { id, title: j.title, status: j.status, text, lines: lines.length, errors: errors.slice(-60), truncated: text.length >= 200000 };
+}
 const raw = (id) => jobs.find((x) => x.id === id) || null;
-module.exports = { raw, parseProgress, parseWhen, tonight, lastActiveId, init, start, turnEnded, tick, stop, move, schedule, retry, resumeInterrupted, list, get, active, clearFinished };
+module.exports = { budget, output, raw, parseProgress, parseWhen, tonight, lastActiveId, init, start, turnEnded, tick, stop, move, schedule, retry, resumeInterrupted, list, get, active, clearFinished };

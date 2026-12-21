@@ -747,6 +747,16 @@ async function viewTasks() {
 // connectors, skills and plugins: switch on and off. Adding, editing and signing in happen on the PC.
 const STATE = { connected: ['Ready', 'ok'], connecting: ['Starting', 'warn'], error: ['Problem', 'err'], idle: ['', ''] };
 // what the models did on the PC, flagged ones first
+// what a job printed, last part first
+async function phoneOutput(id) {
+  const o = await attempt(() => call('jobOutput', { id })); if (!o) return;
+  const back = h('div', { dataset: { phoneOut: '1' }, style: { position: 'fixed', inset: 0, background: 'var(--bg, #111)', zIndex: 50, display: 'flex', flexDirection: 'column', padding: '12px', gap: '8px' } },
+    h('div', { class: 'row' }, h('b', { class: 'grow one' }, o.title), h('button', { class: 'btn sm', onclick: () => back.remove() }, 'Close')),
+    h('pre', { style: { flex: 1, overflow: 'auto', fontSize: '11px', whiteSpace: 'pre-wrap', wordBreak: 'break-all', margin: 0 } }, o.text || '(nothing printed)'));
+  document.body.append(back);
+  back.querySelector('pre').scrollTop = 1e9;
+}
+
 // look through chats, tool results, the audit log and GPU jobs
 async function phoneSearch(main) {
   const input = h('input', { placeholder: 'Search everything on the PC', value: P.q || '', dataset: { phoneSearch: '1' }, style: { width: '100%' } }), out = h('div', { class: 'stack' });
@@ -847,9 +857,10 @@ async function viewModels() {
   if (gpu && P.tab === 'models') {
     const live = (gpu.jobs || []).filter((j) => ['waiting', 'queued', 'running'].includes(j.status)), done = (gpu.jobs || []).filter((j) => !live.includes(j)).slice(0, 4);
     main.append(h('div', { class: 'card stack', dataset: { gpuCard: '1' } }, h('b', {}, 'Graphics card'),
+      gpu.budget && gpu.budget.cap ? h('div', { class: 'muted', dataset: { budgetLine: '1' } }, `Card time today: ${gpu.budget.used} of ${gpu.budget.cap} min${gpu.budget.left <= 0 ? '. New jobs wait.' : ''}`) : null,
       h('div', { class: 'muted' }, `${gpu.vram ? `${(gpu.vram.usedMB / 1024).toFixed(1)} of ${(gpu.vram.totalMB / 1024).toFixed(0)} GB in use. ` : ''}${gpu.busy ? gpu.holder + ' is using it.' : gpu.colibri.running ? 'Colibri has it.' : gpu.comfy.running ? 'ComfyUI has it.' : 'Nothing is using it.'}`),
       ...live.map((j) => h('div', { class: 'row' }, h('span', { class: 'grow one' }, `${j.title} · ${j.status === 'waiting' && j.runAt ? 'at ' + new Date(j.runAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : j.status === 'running' && j.progress != null ? j.progress + '%' + (j.eta ? ', ' + (j.eta >= 90 ? Math.round(j.eta / 60) + ' min' : j.eta + ' s') + ' left' : '') : j.status}`), h('button', { class: 'btn sm danger', onclick: () => attempt(async () => { await call('jobStop', { id: j.id }); await viewModels(); }) }, 'Stop'))),
-      ...done.map((j) => h('div', { class: 'row' }, h('span', { class: 'grow one muted' }, `${j.title} · ${j.status}`), j.status === 'done' ? null : h('button', { class: 'btn sm', dataset: { jobRetry: j.id }, onclick: () => attempt(async () => { await call('jobRetry', { id: j.id, resume: j.status === 'interrupted' }); toast(j.status === 'interrupted' ? 'Resuming the job' : 'Running it again'); await viewModels(); }) }, j.status === 'interrupted' ? 'Resume' : 'Retry'))),
+      ...done.map((j) => h('div', { class: 'row' }, h('span', { class: 'grow one muted' }, `${j.title} · ${j.status}`), j.hasLog ? h('button', { class: 'btn sm ghost', dataset: { jobOut: j.id }, onclick: () => phoneOutput(j.id) }, 'Output') : null, j.status === 'done' ? null : h('button', { class: 'btn sm', dataset: { jobRetry: j.id }, onclick: () => attempt(async () => { await call('jobRetry', { id: j.id, resume: j.status === 'interrupted' }); toast(j.status === 'interrupted' ? 'Resuming the job' : 'Running it again'); await viewModels(); }) }, j.status === 'interrupted' ? 'Resume' : 'Retry'))),
       h('button', { class: 'btn sm', onclick: () => attempt(async () => { const r = await call('gpuFree'); toast(r.ok ? (r.did.length ? r.did.join(', ') : 'Nothing was loaded') : r.error); await viewModels(); }) }, 'Free the GPU now')));
   }
   const tpls = await attempt(() => call('jobTemplates'));

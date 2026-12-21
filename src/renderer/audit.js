@@ -192,6 +192,7 @@ async function gpuPanel(anchor, refresh) {
       !live && j.tail ? h('details', {}, h('summary', { class: 'faint', style: { fontSize: '12px', cursor: 'pointer' } }, 'End of its output'), h('pre', { style: { maxHeight: '140px', overflow: 'auto', fontSize: '11.5px' } }, j.tail.slice(-1200))) : null,
       h('div', { class: 'row', style: { gap: '6px', marginTop: '4px' } },
         j.chatId ? h('button', { class: 'btn sm ghost', onclick: () => { closePopover(); openChat(j.chatId); } }, 'Open the chat') : null,
+        j.hasLog ? h('button', { class: 'btn sm ghost', dataset: { jobOut: j.id }, title: 'Read everything the job printed', onclick: () => showJobOutput(j.id) }, 'Output') : null,
         h('button', { class: 'btn sm ghost', dataset: { jobTpl: j.id }, title: 'Keep this command as a template you can start with one click', onclick: async () => { await api('jobtpl:fromJob', { jobId: j.id }); toast('Saved as a template'); gpuPanel(anchor, true); } }, 'Save as template'))));
   }
   if (st.jobs.some((j) => !['waiting', 'queued', 'running'].includes(j.status))) body.append(h('button', { class: 'btn sm ghost', onclick: async () => { await api('jobs:clear'); gpuPanel(anchor, true); } }, 'Clear finished'));
@@ -202,7 +203,7 @@ async function gpuPanel(anchor, refresh) {
       (() => { const sel = h('select', { dataset: { idleSel: '1' }, onchange: async () => { await api('gpu:set', { idleMin: +sel.value }); toast(+sel.value ? `Colibri will unload after ${sel.value} idle minutes. It starts again when you use it.` : 'Colibri stays loaded'); } }); [[0, 'Never'], [5, '5 minutes'], [10, '10 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, '1 hour']].forEach(([v, l]) => sel.append(h('option', { value: v, selected: v === st.idleMin }, l))); return sel; })()));
   body.append(await templatesSection(anchor, st));
   body.append(await historySection());
-  body.append(safeScheduleRow(st.safeState));
+  body.append(safeScheduleRow(st.safeState), budgetRow(st.budget), await morningRow(), await cleanupSection());
   body.append(h('div', { class: 'row', style: { padding: '3px 0' } }, h('span', { style: { flex: 1 } }, 'Tell me about a job that'),
       (() => { const sel = h('select', { dataset: { alertSel: '1' }, onchange: async () => { await api('jobs:set', { alertDone: sel.value }); } }); [['all', 'finishes or fails'], ['failed', 'fails or stops'], ['off', 'never']].forEach(([v, l]) => sel.append(h('option', { value: v, selected: v === st.alertDone }, l))); return sel; })()),
     h('div', { class: 'row', style: { padding: '3px 0' } }, h('span', { style: { flex: 1 } }, 'Warn when a job prints nothing for'),
@@ -273,6 +274,77 @@ function safeScheduleRow(ss) {
   return h('div', { class: 'row', dataset: { safeSchedule: '1' }, style: { padding: '3px 0', gap: '6px', flexWrap: 'wrap' } }, h('span', { style: { flex: 1 } }, 'Switch safe mode on by itself from'), from, h('span', {}, 'to'), to, sw);
 }
 
+// ---------- the whole output of a job ----------
+async function showJobOutput(id) {
+  let o; try { o = await api('jobs:output', { id }); } catch (e) { toast(cleanErr(e), 'err'); return; }
+  closePopover();
+  const lines = o.text.split(/\r?\n/).slice(-4000), skipped = o.text.split(/\r?\n/).length - lines.length;
+  const errSet = new Set(o.errors.map((i) => i - skipped));
+  const pre = h('div', { dataset: { outText: '1' }, style: { fontFamily: 'ui-monospace, Consolas, monospace', fontSize: '12px', whiteSpace: 'pre-wrap', wordBreak: 'break-all', maxHeight: '55vh', overflow: 'auto', background: 'var(--bg-2, rgba(127,127,127,.08))', padding: '8px', borderRadius: '8px' } },
+    ...lines.map((l, i) => h('div', { class: errSet.has(i) ? 'errline' : '', dataset: { ln: String(i) }, style: errSet.has(i) ? { color: 'var(--danger, #d33)' } : {} }, l || ' ')));
+  const q = h('input', { placeholder: 'Search the output', dataset: { outSearch: '1' }, style: { flex: 1 } });
+  const count = h('span', { class: 'faint', dataset: { outCount: '1' }, style: { fontSize: '12px' } });
+  let hits = [], at = -1;
+  const mark = () => {
+    const t = q.value.trim().toLowerCase(); hits = [];
+    [...pre.children].forEach((d, i) => { const m = !!t && lines[i].toLowerCase().includes(t); d.style.background = m ? 'rgba(255,200,0,.25)' : ''; if (m) hits.push(d); });
+    at = -1; count.textContent = t ? `${hits.length} match${hits.length === 1 ? '' : 'es'}` : '';
+  };
+  const next = () => { if (!hits.length) return; at = (at + 1) % hits.length; hits[at].scrollIntoView({ block: 'center' }); count.textContent = `${at + 1} of ${hits.length}`; };
+  q.addEventListener('input', mark); q.addEventListener('keydown', (e) => { if (e.key === 'Enter') next(); });
+  const jump = () => { const e = [...pre.querySelectorAll('.errline')].pop(); if (e) { e.scrollIntoView({ block: 'center' }); e.style.outline = '2px solid currentColor'; } else toast('No error lines found'); };
+  modal({ wide: true, title: o.title, body: h('div', { style: { display: 'grid', gap: '8px' } },
+    h('div', { class: 'row', style: { gap: '6px' } }, q, count, h('button', { class: 'btn sm', dataset: { outNext: '1' }, onclick: next }, 'Next'), h('button', { class: 'btn sm', dataset: { outJump: '1' }, disabled: !o.errors.length, onclick: jump }, o.errors.length ? `Jump to error (${o.errors.length})` : 'No errors')),
+    o.truncated || skipped > 0 ? h('div', { class: 'faint', style: { fontSize: '12px' } }, 'Showing the end of a long output.') : null, pre) });
+  pre.scrollTop = pre.scrollHeight;
+}
+
+// ---------- daily time limit ----------
+function budgetRow(b) {
+  b = b || { cap: 0, used: 0 };
+  const sel = h('select', { dataset: { budgetSel: '1' }, onchange: async () => { await api('jobs:set', { budgetMin: +sel.value }); toast(+sel.value ? 'Daily limit saved' : 'No daily limit'); } });
+  [[0, 'no limit'], [120, '2 hours'], [240, '4 hours'], [360, '6 hours'], [480, '8 hours'], [720, '12 hours']].forEach(([v, l]) => sel.append(h('option', { value: v, selected: v === b.cap }, l)));
+  const hm = (m) => (m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`);
+  return h('div', { class: 'row', dataset: { budgetRow: '1' }, style: { padding: '3px 0', gap: '6px', flexWrap: 'wrap' } }, h('span', { style: { flex: 1 } }, 'Most card time for jobs in 24 hours'), sel,
+    b.cap ? h('span', { class: 'faint', dataset: { budgetUsed: '1' }, style: { fontSize: '12px', width: '100%' } }, `Used ${hm(b.used)} of ${hm(b.cap)}${b.left <= 0 ? '. New jobs wait until time frees up.' : ''}`) : null);
+}
+
+// ---------- morning report ----------
+async function morningRow() {
+  const m = await api('report:state');
+  const time = h('input', { type: 'time', value: m.time, dataset: { morningTime: '1' }, onchange: () => api('report:set', { time: time.value }) });
+  const sw = toggle(!!m.on, (v) => api('report:set', { on: v, time: time.value })); sw.dataset.morningOn = '1';
+  return h('div', { class: 'row', dataset: { morningRow: '1' }, style: { padding: '3px 0', gap: '6px', flexWrap: 'wrap' } }, h('span', { style: { flex: 1 } }, 'Send a morning report at'), time, sw,
+    h('button', { class: 'btn sm ghost', dataset: { morningShow: '1' }, onclick: async () => { const r = m.last && !Date.now() ? m.last : await api('report:build'); modal({ title: 'Overnight', body: h('div', { dataset: { morningText: '1' }, style: { display: 'grid', gap: '4px' } }, h('b', {}, r.headline), ...r.lines.map((l) => h('div', { style: { fontSize: '13px' } }, l))) }); } }, 'Show now'));
+}
+
+// ---------- keeping output folders tidy ----------
+async function cleanupSection() {
+  const rules = await api('cleanup:list');
+  const wrap = h('div', { dataset: { cleanBox: '1' }, style: { marginTop: '12px' } }, h('div', { class: 'field-l', style: { margin: '0 0 4px' } }, 'Keep folders tidy'));
+  if (!rules.length) wrap.append(h('div', { class: 'faint', style: { fontSize: '12.5px' } }, 'Keep only the newest pictures and clips in a folder a job writes to. You see what would go first.'));
+  const fmt = (b) => (b > 1073741824 ? (b / 1073741824).toFixed(1) + ' GB' : Math.round(b / 1048576) + ' MB');
+  for (const r of rules) wrap.append(h('div', { class: 'row', dataset: { rule: r.id }, style: { padding: '3px 0', gap: '6px' } }, h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: r.dir }, `${r.name} · newest ${r.keep}`),
+    h('button', { class: 'btn sm', dataset: { ruleClean: r.id }, onclick: async () => {
+      try {
+        const p = await api('cleanup:preview', { id: r.id });
+        if (!p.count) { toast('Nothing to clean: the folder already holds ' + p.total + ' file(s) or fewer.'); return; }
+        const ok = await confirmBox(`Clean “${r.name}”?`, `${p.count} older file(s), ${fmt(p.bytes)}, will be ${r.recycle ? 'moved to the Recycle Bin' : 'deleted for good'}. The newest ${p.keep} stay. Starting with ${p.remove.slice(0, 3).map((f) => f.name).join(', ')}.`, 'Clean', !!r.recycle === false);
+        if (!ok) return;
+        const res = await api('cleanup:run', { id: r.id }); toast(`${res.removed} file(s) removed, ${fmt(res.bytes)} freed`);
+      } catch (e) { toast(cleanErr(e), 'err'); }
+    } }, 'Clean…'),
+    h('button', { class: 'btn sm ghost', dataset: { ruleDel: r.id }, onclick: async () => { await api('cleanup:delete', { id: r.id }); toast('Rule removed'); } }, '✕')));
+  wrap.append(h('button', { class: 'btn sm', dataset: { ruleNew: '1' }, style: { marginTop: '6px' }, onclick: () => {
+    closePopover();
+    const name = h('input', { placeholder: 'Episode renders', dataset: { ruleName: '1' } }), dir = h('input', { placeholder: 'D:\\WAN\\ComfyUI\\output', dataset: { ruleDir: '1' } }), keep = h('input', { type: 'number', min: 1, value: 20, dataset: { ruleKeep: '1' } });
+    const rec = h('input', { type: 'checkbox', checked: true, dataset: { ruleRecycle: '1' } });
+    modal({ title: 'New cleanup rule', body: h('div', { style: { display: 'grid', gap: '10px' } }, field('Name', name), field('Folder', dir, 'Only pictures, clips and audio directly in this folder are touched, never other folders.'), field('Keep the newest', keep), h('label', { class: 'row', style: { gap: '8px' } }, rec, h('span', {}, 'Move old files to the Recycle Bin, not delete them'))),
+      buttons: [{ label: 'Cancel' }, { label: 'Save', primary: true, onclick: async () => { await api('cleanup:save', { name: name.value, dir: dir.value, keep: +keep.value, recycle: rec.checked }); toast('Rule saved'); } }] });
+  } }, 'New rule'));
+  return wrap;
+}
+
 // ---------- job history ----------
 async function historySection() {
   const list = await api('jobs:history');
@@ -289,6 +361,7 @@ async function templatesSection(anchor, st) {
   if (!list.length) wrap.append(h('div', { class: 'faint', style: { fontSize: '12.5px' } }, 'Save a command you run often, such as “Episode render”, and start it with one click.'));
   const start = async (t, night) => { try { const j = await api('jobtpl:run', { id: t.id, night }); toast(night ? 'Held until tonight' : 'Started'); if (j.late) toast(j.late); else if (j.warnings?.length) toast(j.warnings[0]); gpuPanel(anchor, true); } catch (e) { toast(cleanErr(e), 'err'); } };
   for (const t of list) wrap.append(h('div', { class: 'row', dataset: { tpl: t.id }, style: { padding: '3px 0', gap: '6px' } }, h('b', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: t.command }, t.name),
+    t.retries ? h('span', { class: 'faint', dataset: { tplRetries: t.id }, style: { fontSize: '12px' }, title: `Tries again up to ${t.retries} time(s), ${t.retryWait} min apart` }, `↻${t.retries}`) : null,
     t.typical ? h('span', { class: 'faint', dataset: { tplTypical: t.id }, style: { fontSize: '12px' }, title: `Based on ${t.typical.runs} finished run(s): ${t.typical.min}–${t.typical.max} min` }, `~${t.typical.mins} min`) : null,
     h('button', { class: 'btn sm ghost', dataset: { tplCheck: t.id }, title: 'Check the folder, scripts, disk space and ComfyUI without starting it', onclick: () => checkTemplate(t) }, 'Check'),
     h('button', { class: 'btn sm', dataset: { tplRun: t.id }, onclick: () => start(t, false) }, 'Run'),
@@ -314,10 +387,12 @@ function templateForm(t, done) {
   const cwd = h('input', { value: t?.cwd || '', placeholder: 'D:\\Diamond Ghosts\\shorts (optional)', dataset: { tplCwd: '1' } });
   const minutes = h('input', { type: 'number', min: 1, max: 240, value: t?.minutes || 60, dataset: { tplMinutes: '1' } });
   const comfy = h('input', { type: 'checkbox', checked: t ? t.comfy !== false : true, dataset: { tplComfy: '1' } });
+  const retries = h('select', { dataset: { tplRetriesSel: '1' } }); [[0, 'Never'], [1, 'Once'], [2, 'Up to twice'], [3, 'Up to 3 times']].forEach(([v, l]) => retries.append(h('option', { value: v, selected: v === (t?.retries || 0) }, l)));
+  const wait = h('input', { type: 'number', min: 1, max: 240, value: t?.retryWait || 10, dataset: { tplWait: '1' } });
   modal({ title: t ? 'Edit template' : 'New job template', body: h('div', { style: { display: 'grid', gap: '10px' } },
-    field('Name', name), field('PowerShell command', command, 'Runs in the background with the graphics card to itself. Colibri is unloaded while it runs.'), field('Working folder', cwd), field('Longest it may run (minutes)', minutes),
+    field('Name', name), field('PowerShell command', command, 'Runs in the background with the graphics card to itself. Colibri is unloaded while it runs.'), field('Working folder', cwd), field('Longest it may run (minutes)', minutes), field('If it fails, try again', retries, 'It carries on where it stopped when the script checks LS_JOB_RESUME.'), field('Wait before trying again (minutes)', wait),
     h('label', { class: 'row', style: { gap: '8px' } }, comfy, h('span', {}, 'Start ComfyUI for it'))),
-    buttons: [{ label: 'Cancel' }, { label: 'Save', primary: true, onclick: async () => { await api('jobtpl:save', { id: t?.id, name: name.value, command: command.value, cwd: cwd.value, minutes: +minutes.value, comfy: comfy.checked }); toast('Template saved'); done?.(); } }] });
+    buttons: [{ label: 'Cancel' }, { label: 'Save', primary: true, onclick: async () => { await api('jobtpl:save', { id: t?.id, name: name.value, command: command.value, cwd: cwd.value, minutes: +minutes.value, comfy: comfy.checked, retries: +retries.value, retryWait: +wait.value }); toast('Template saved'); done?.(); } }] });
 }
 
 // ---------- search everything ----------

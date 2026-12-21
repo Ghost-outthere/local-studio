@@ -1169,7 +1169,7 @@ handle('audit:clear', () => { audit.clear(); return true; });
 handle('undo:restore', ({ id, force }) => { const r = undo.restore(id, { force: !!force }); if (r.ok) send('chats:changed'); return r; });
 handle('undo:restoreTurn', ({ turn, force }) => { const r = undo.restoreTurn(turn, { force: !!force }); send('chats:changed'); return r; });
 handle('undo:forChat', ({ id }) => undo.forChat(id));
-handle('gpu:status', async () => ({ ...(await gpu.status()), jobs: jobs.list().slice(0, 12), runningJobs: jobs.active(), stallMin: Number.isFinite(+store.getSettings().jobStallMin) ? +store.getSettings().jobStallMin : 20, alertDone: store.getSettings().jobAlertDone || 'all', safe: !!store.getSettings().safeMode, safeState: safemode.state(), autoResume: !!store.getSettings().jobsAutoResume, nightHour: Number.isFinite(+store.getSettings().jobsNightHour) ? +store.getSettings().jobsNightHour : 2 }));
+handle('gpu:status', async () => ({ ...(await gpu.status()), jobs: jobs.list().slice(0, 12), runningJobs: jobs.active(), budget: jobs.budget(), stallMin: Number.isFinite(+store.getSettings().jobStallMin) ? +store.getSettings().jobStallMin : 20, alertDone: store.getSettings().jobAlertDone || 'all', safe: !!store.getSettings().safeMode, safeState: safemode.state(), autoResume: !!store.getSettings().jobsAutoResume, nightHour: Number.isFinite(+store.getSettings().jobsNightHour) ? +store.getSettings().jobsNightHour : 2 }));
 handle('gpu:test', () => gpu.selfTest({ chatRunning: () => runs.size > 0, notice: (t) => log('INFO', 'GPU test: ' + t) }).finally(() => send('gpu:changed')));
 handle('undo:restoreGroup', ({ group, force }) => undo.restoreGroup(String(group), { force: !!force }));
 handle('gpu:free', ({ force } = {}) => gpu.freeNow({ force: !!force }));
@@ -1182,11 +1182,11 @@ handle('jobtpl:list', () => tplList().map((t) => ({ ...t, typical: require('./jo
 handle('jobs:history', () => require('./jobhistory').list(25));
 handle('jobs:typical', ({ title }) => require('./jobhistory').typical(title));
 handle('jobtpl:check', async ({ id }) => { const t = tplList().find((x) => x.id === id); if (!t) throw new Error('That template is gone.'); return { name: t.name, ...(await require('./preflight').check({ command: t.command, cwd: t.cwd, comfy: t.comfy })) }; });
-handle('jobtpl:save', ({ id, name, command, cwd, minutes, comfy }) => {
+handle('jobtpl:save', ({ id, name, command, cwd, minutes, comfy, retries, retryWait }) => {
   name = String(name || '').trim().slice(0, 60); command = String(command || '').trim();
   if (!name) throw new Error('Give the template a name.');
   if (!command) throw new Error('Give the PowerShell command the template runs.');
-  const t = { id: id || store.uid(), name, command, cwd: String(cwd || '').trim(), minutes: Math.max(1, Math.min(240, Math.round(+minutes || 60))), comfy: comfy !== false };
+  const t = { id: id || store.uid(), name, command, cwd: String(cwd || '').trim(), minutes: Math.max(1, Math.min(240, Math.round(+minutes || 60))), comfy: comfy !== false, retries: Math.max(0, Math.min(3, Math.round(+retries || 0))), retryWait: Math.max(1, Math.min(240, Math.round(+retryWait || 10))) };
   const all = tplList().filter((x) => x.id !== t.id); all.push(t);
   store.setSettings({ jobTemplates: all }); send('gpu:changed');
   return t;
@@ -1195,15 +1195,49 @@ handle('jobtpl:delete', ({ id }) => { store.setSettings({ jobTemplates: tplList(
 handle('jobtpl:run', ({ id, night }) => {
   const t = tplList().find((x) => x.id === id); if (!t) throw new Error('That template is gone.');
   const typ = require('./jobhistory').typical(t.name), at = night ? jobs.tonight() : 0;
-  const j = jobs.start({ command: t.command, cwd: t.cwd, minutes: t.minutes, start_comfyui: t.comfy, title: t.name, runAt: at });
+  const j = jobs.start({ command: t.command, cwd: t.cwd, minutes: t.minutes, start_comfyui: t.comfy, title: t.name, runAt: at, retries: t.retries || 0, retryWait: t.retryWait || 10 });
   // will a night run be finished by morning? (it starts at the night hour; morning is 7:00)
   let late = '';
   if (at && typ) { const end = at + typ.mins * 60000, morning = new Date(at); morning.setHours(7, 0, 0, 0); if (morning.getTime() <= at) morning.setDate(morning.getDate() + 1); if (end > morning.getTime()) late = `It usually takes about ${typ.mins} minutes, so it will probably still be running at 7:00.`; }
   return { ...j, typical: typ, late };
 });
 handle('jobtpl:fromJob', ({ jobId, name }) => { const j = jobs.get(jobId); if (!j) throw new Error('That job is no longer on the list.'); const cwd = (jobs.raw ? jobs.raw(jobId)?.cwd : '') || ''; return handlers.get('jobtpl:save')({ name: name || j.title.replace(/ \((?:retry|resumed) \d+\)$/, ''), command: j.command, cwd, minutes: jobs.raw ? jobs.raw(jobId)?.minutes : 60, comfy: jobs.raw ? jobs.raw(jobId)?.comfy : true }); });
+// ---- job output, disk cleanup, morning report ----
+const cleanup = require('./cleanup');
+handle('jobs:output', ({ id }) => jobs.output(id));
+handle('cleanup:list', () => cleanup.rules());
+handle('cleanup:save', (r) => { const rule = cleanup.clean(r); store.setSettings({ cleanupRules: [...cleanup.rules().filter((x) => x.id !== rule.id), rule] }); return rule; });
+handle('cleanup:delete', ({ id }) => { store.setSettings({ cleanupRules: cleanup.rules().filter((x) => x.id !== id) }); return true; });
+handle('cleanup:preview', ({ id, dir, keep }) => { const r = id ? cleanup.rules().find((x) => x.id === id) : { dir, keep }; if (!r) throw new Error('That rule is gone.'); const p = cleanup.plan(r); return { ...p, remove: p.remove.slice(0, 200), more: Math.max(0, p.remove.length - 200), count: p.remove.length }; });
+handle('cleanup:run', async ({ id }) => {
+  const r = cleanup.rules().find((x) => x.id === id); if (!r) throw new Error('That rule is gone.');
+  const res = await cleanup.run(r, (f) => shell.trashItem(f));
+  activity.add('task', `Cleanup “${r.name}”: ${res.removed} file(s) ${res.recycled ? 'moved to the Recycle Bin' : 'deleted'}, ${(res.bytes / 1048576).toFixed(0)} MB freed${res.failed ? `, ${res.failed} could not be removed` : ''}`);
+  return res;
+});
+const morningClean = (m = {}) => ({ on: !!m.on, time: /^([01]?\d|2[0-3]):[0-5]\d$/.test(String(m.time || '')) ? String(m.time).padStart(5, '0') : '07:30' });
+const morningState = () => ({ ...morningClean(store.getSettings().morningReport), last: store.readJSON(store.p('morning-report.json'), null) });
+function morningBuild() { const s = store.getSettings(); return morning.build({ since: Math.max(Number(s.morningLast) || 0, Date.now() - 24 * 3600000), pendingAsks: pending.size }); }
+function morningCheck(now = new Date()) {
+  const m = morningClean(store.getSettings().morningReport); if (!m.on) return false;
+  const key = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
+  if (store.getSettings().morningKey === key) return false;
+  const [hh, mm] = m.time.split(':').map(Number), due = new Date(now); due.setHours(hh, mm, 0, 0);
+  if (now < due) return false;
+  if (now - due > 6 * 3600000) { store.setSettings({ morningKey: key }); return false; } // the PC was off at report time
+  const r = morningBuild();
+  store.writeJSON(store.p('morning-report.json'), r);
+  remote.alert('summary', 'Morning report: ' + r.headline, r.text.split('\n').slice(0, 4).join('\n'), {});
+  store.setSettings({ morningKey: key, morningLast: Date.now() });
+  activity.add('summary', 'Morning report: ' + r.headline);
+  return true;
+}
+handle('report:state', () => morningState());
+handle('report:set', ({ on, time }) => { const cur = morningClean(store.getSettings().morningReport); store.setSettings({ morningReport: morningClean({ on: on === undefined ? cur.on : on, time: time ?? cur.time }) }); return morningState(); });
+handle('report:build', () => morningBuild());
+const morning = require('./morning');
 // ---- settings only: a small file to carry to a new PC (no chats, no connectors, no keys) ----
-const LITE_KEYS = ['jobTemplates', 'projectPresets', 'safeSchedule', 'jobStallMin', 'jobAlertDone', 'jobsNightHour', 'jobsAutoResume', 'colibriIdleMin', 'gpuHandoff', 'comfyEnabled', 'comfyDir', 'builtin'];
+const LITE_KEYS = ['cleanupRules', 'morningReport', 'jobBudgetMin', 'jobTemplates', 'projectPresets', 'safeSchedule', 'jobStallMin', 'jobAlertDone', 'jobsNightHour', 'jobsAutoResume', 'colibriIdleMin', 'gpuHandoff', 'comfyEnabled', 'comfyDir', 'builtin'];
 const stripSecrets = (v) => JSON.parse(JSON.stringify(v, (k, x) => (/key|token|secret|password/i.test(k) && typeof x === 'string' ? undefined : x)));
 handle('settings:exportLite', async ({ path: file } = {}) => {
   if (!file) { const r = await dialog.showSaveDialog(win, { defaultPath: `ai-studio-settings-${new Date().toISOString().slice(0, 10)}.json`, filters: [{ name: 'A. I. Studio settings', extensions: ['json'] }] }); if (r.canceled || !r.filePath) return null; file = r.filePath; }
@@ -1219,8 +1253,11 @@ handle('settings:importLite', async ({ path: file } = {}) => {
   const patch = {}, took = [];
   for (const k of LITE_KEYS) if (d.settings[k] !== undefined) {
     let v = stripSecrets(d.settings[k]);
-    if (k === 'jobTemplates') v = (Array.isArray(v) ? v : []).filter((t) => t && t.name && t.command).map((t) => ({ id: String(t.id || store.uid()), name: String(t.name).slice(0, 60), command: String(t.command), cwd: String(t.cwd || ''), minutes: Math.max(1, Math.min(240, Math.round(+t.minutes || 60))), comfy: t.comfy !== false }));
+    if (k === 'jobTemplates') v = (Array.isArray(v) ? v : []).filter((t) => t && t.name && t.command).map((t) => ({ id: String(t.id || store.uid()), name: String(t.name).slice(0, 60), command: String(t.command), cwd: String(t.cwd || ''), minutes: Math.max(1, Math.min(240, Math.round(+t.minutes || 60))), comfy: t.comfy !== false, retries: Math.max(0, Math.min(3, Math.round(+t.retries || 0))), retryWait: Math.max(1, Math.min(240, Math.round(+t.retryWait || 10))) }));
     if (k === 'safeSchedule') v = safemode.clean(v);
+    if (k === 'cleanupRules') v = (Array.isArray(v) ? v : []).map((r) => { try { return cleanup.clean(r); } catch { return null; } }).filter(Boolean);
+    if (k === 'morningReport') v = morningClean(v);
+    if (k === 'jobBudgetMin') v = Math.max(0, Math.min(1440, Math.round(+v || 0)));
     if (k === 'jobTemplates') { const have = tplList(), ids = new Set(have.map((t) => t.id)); v = [...have, ...v.filter((t) => !ids.has(t.id))]; }
     patch[k] = v; took.push(k);
   }
@@ -1273,7 +1310,7 @@ handle('search:all', ({ q }) => {
 handle('jobs:retry', ({ id, resume, night }) => jobs.retry(String(id), { resume: !!resume, runAt: night ? jobs.tonight() : 0 }));
 handle('jobs:move', ({ id, dir }) => jobs.move(String(id), +dir < 0 ? -1 : 1));
 handle('jobs:schedule', ({ id, at, night }) => jobs.schedule(String(id), night ? jobs.tonight() : +at || 0));
-handle('jobs:set', ({ autoResume, nightHour, stallMin, alertDone }) => { const p = {}; if (stallMin !== undefined) p.jobStallMin = Math.max(0, Math.min(600, Math.round(+stallMin || 0))); if (['all', 'failed', 'off'].includes(alertDone)) p.jobAlertDone = alertDone; if (typeof autoResume === 'boolean') p.jobsAutoResume = autoResume; if (nightHour !== undefined) p.jobsNightHour = Math.max(0, Math.min(23, Math.round(+nightHour || 0))); store.setSettings(p); send('gpu:changed'); return true; });
+handle('jobs:set', ({ autoResume, nightHour, stallMin, alertDone, budgetMin }) => { const p = {}; if (budgetMin !== undefined) p.jobBudgetMin = Math.max(0, Math.min(1440, Math.round(+budgetMin || 0))); if (stallMin !== undefined) p.jobStallMin = Math.max(0, Math.min(600, Math.round(+stallMin || 0))); if (['all', 'failed', 'off'].includes(alertDone)) p.jobAlertDone = alertDone; if (typeof autoResume === 'boolean') p.jobsAutoResume = autoResume; if (nightHour !== undefined) p.jobsNightHour = Math.max(0, Math.min(23, Math.round(+nightHour || 0))); store.setSettings(p); send('gpu:changed'); return true; });
 // ---- what each chat may do without asking ----
 const ruleLabel = (key) => { const [c, t] = String(key).split(':'); return { key, connector: c, tool: t, label: String(t || key).replace(/_/g, ' ') }; };
 handle('rules:list', () => {
@@ -1332,7 +1369,7 @@ function jobFinished(j, did) {
   try { require('./jobhistory').record(j); } catch {}
   const word = { done: 'finished', failed: 'failed', stopped: 'was stopped', interrupted: 'was interrupted' }[j.status] || j.status;
   log(j.status === 'failed' ? 'ERROR' : 'INFO', `gpu job "${j.title}" ${word}`);
-  activity.add('task', `GPU job “${j.title}” ${word}`, j.chatId || undefined);
+  activity.add('task', `GPU job “${j.title}” ${word}${j.retryAt ? `. Trying again at ${new Date(j.retryAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}`, j.chatId || undefined);
   const tell = (store.getSettings().jobAlertDone || 'all'); // all | failed | off
   if (tell === 'all' || (tell === 'failed' && ['failed', 'interrupted'].includes(j.status))) remote.alert('tasks', `GPU job ${word}`, j.title, j.chatId ? { chatId: j.chatId, failed: j.status === 'failed' } : {});
   if (tell !== 'off' && (tell === 'all' || ['failed', 'interrupted'].includes(j.status)) && Notification.isSupported() && (!win || !win.isVisible() || !win.isFocused())) { try { const n = new Notification({ title: `GPU job ${word}`, body: j.title, icon: appIcon() }); n.on('click', showWin); n.show(); } catch {} }
@@ -1458,8 +1495,8 @@ app.whenReady().then(() => {
     notify: (title, body, postId) => { log(/failed|missed/.test(title + body) ? 'ERROR' : 'INFO', `post queue: ${title} — ${String(body).slice(0, 200)}`); activity.add('post', title + (body ? ' — ' + body : '')); remote.alert('posts', title, '', postId ? { postId: String(postId) } : {}); if (Notification.isSupported()) { const n = new Notification({ title, body: String(body).replace(/\s+/g, ' ').slice(0, 160), icon: appIcon() }); n.on('click', () => { showWin(); send('navigate', { view: 'queue' }); }); n.show(); } },
   });
   startPhoneAccess();
-  if (!process.env.LS_TEST) { setTimeout(backupCheck, 60000); setInterval(backupCheck, 3600000); setTimeout(backupWatch, 120000); setInterval(backupWatch, 3600000); setInterval(summaryCheck, 60000); setTimeout(diskCheck, 30000); setInterval(diskCheck, 10 * 60000); setTimeout(tsCheck, 45000); setInterval(tsCheck, 30 * 60000); setTimeout(pauseCheck, 5000); setInterval(pauseCheck, 30000); }
-  if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs, allowed, backupNow, backupCheck, summaryCheck, diskCheck, diskState, tsCheck, pauseCheck, backupWatch, backupHealth });
+  if (!process.env.LS_TEST) { setTimeout(backupCheck, 60000); setInterval(backupCheck, 3600000); setTimeout(backupWatch, 120000); setInterval(backupWatch, 3600000); setInterval(summaryCheck, 60000); setInterval(morningCheck, 60000); setTimeout(diskCheck, 30000); setInterval(diskCheck, 10 * 60000); setTimeout(tsCheck, 45000); setInterval(tsCheck, 30 * 60000); setTimeout(pauseCheck, 5000); setInterval(pauseCheck, 30000); }
+  if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs, allowed, backupNow, backupCheck, summaryCheck, morningCheck, diskCheck, diskState, tsCheck, pauseCheck, backupWatch, backupHealth });
 });
 app.on('before-quit', () => { quitting = true; activity.flush(); scheduler.stop(); postqueue.stop(); mcp.closeAll(); for (const r of runs.values()) r.ac.abort(); });
 app.on('window-all-closed', () => { if (quitting || (scheduler.activeCount() === 0 && postqueue.pending() === 0 && !remote.on()) || !store.getSettings().trayMode) app.quit(); });
