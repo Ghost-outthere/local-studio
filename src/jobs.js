@@ -52,7 +52,7 @@ const view = (j) => ({
   progress: j.progress ?? null,
   eta: j.status === 'running' && j.progress > 2 && j.progress < 100 ? Math.round(((Date.now() - j.begun) * (100 - j.progress)) / j.progress / 1000) : 0,
   warnings: j.warn || [], stalled: j.status === 'running' && stallMin() > 0 && Date.now() - (j.lastOutput || j.begun || Date.now()) > stallMin() * 60000, quiet: j.status === 'running' ? Math.round((Date.now() - (j.lastOutput || j.begun || Date.now())) / 60000) : 0,
-  why: j.why || null, memo: j.memo || null, bytes: j.bytes || 0, outDir: j.outDir || '',
+  minutes: j.minutes || 60, why: j.why || null, memo: j.memo || null, bytes: j.bytes || 0, outDir: j.outDir || '',
   retriesLeft: j.retries || 0, retryAt: j.retryAt || 0, hasLog: fs.existsSync(logPath(j.id)) || !!j.tail,
   after: j.after || '', runAt: j.runAt || 0, attempt: j.attempt || 1, resumeOf: j.resumeOf || '', movable: movable(j),
   id: j.id, title: j.title, status: j.status, note: j.note || '', chatId: j.chatId || '', chat: j.chatTitle || '', started: j.started, begun: j.begun || 0, ended: j.ended || 0, exit: j.exit, tail: j.tail || '', command: j.command,

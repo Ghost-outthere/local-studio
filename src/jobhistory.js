@@ -1,13 +1,14 @@
 // What each GPU job took, so the next one can say how long it usually runs.
 const store = require('./store');
 const F = () => store.p('job-history.json');
-const keyOf = (title) => String(title || '').replace(/ \((?:retry|resumed) \d+\)$/, '').trim().toLowerCase();
+const base = (title) => String(title || '').replace(/ \((?:retry|resumed) \d+\)$/, '').replace(/ \([\w-]+=[^()]*\)$/, '').trim();
+const keyOf = (title) => base(title).toLowerCase();
 const load = () => { const v = store.readJSON(F(), []); return Array.isArray(v) ? v : []; };
 
 function record(j) {
   if (!j || !j.begun || !j.ended || !['done', 'failed', 'stopped'].includes(j.status)) return;
   const all = load();
-  all.push({ id: j.id, bytes: j.bytes || 0, memo: j.memo || null, key: keyOf(j.title), title: String(j.title || '').replace(/ \((?:retry|resumed) \d+\)$/, ''), status: j.status, begun: j.begun, ended: j.ended, mins: Math.max(1, Math.round((j.ended - j.begun) / 60000)) });
+  all.push({ id: j.id, bytes: j.bytes || 0, memo: j.memo || null, key: keyOf(j.title), title: base(j.title), status: j.status, begun: j.begun, ended: j.ended, mins: Math.max(1, Math.round((j.ended - j.begun) / 60000)) });
   store.writeJSON(F(), all.slice(-300));
 }
 // typical time from finished runs only: the middle value of the last 8

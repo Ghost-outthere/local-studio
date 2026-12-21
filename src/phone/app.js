@@ -174,6 +174,7 @@ async function drawAlerts(box) {
         h('button', { class: 'btn sm' + (q.on ? ' primary' : ''), dataset: { quietToggle: '1' }, onclick: () => save(!q.on) }, q.on ? 'On' : 'Off')),
         h('div', { class: 'row' }, t1, h('span', { class: 'muted' }, 'to'), t2, h('button', { class: 'btn sm', dataset: { quietSave: '1' }, onclick: () => save(q.on) }, 'Save times')),
         h('div', { class: 'muted' }, 'Still ring during quiet hours:'),
+        h('div', { class: 'row' }, h('button', { class: 'btn sm' + (q.urgent ? ' primary' : ''), dataset: { quietUrgent: '1' }, onclick: () => attempt(async () => { await call('quietSet', { on: q.on, from: t1.value, to: t2.value, through: [...through], urgent: !q.urgent }); await redraw(); }) }, q.urgent ? 'Approvals and failures still ring' : 'Approvals and failures are held'), q.held ? h('span', { class: 'muted', dataset: { quietHeld: '1' } }, `${q.held} held for the morning report`) : null),
         h('div', { class: 'row', style: { flexWrap: 'wrap' }, dataset: { quietThrough: '1' } }, ...KIND_LABELS.map(([id, label]) => h('button', { class: 'btn sm' + (through.has(id) ? ' primary' : ''), dataset: { through: id }, onclick: (e) => { through.has(id) ? through.delete(id) : through.add(id); e.currentTarget.classList.toggle('primary'); attempt(async () => { await call('quietSet', { on: q.on, from: t1.value, to: t2.value, through: [...through] }); }); } }, label))));
     }
   }
@@ -844,6 +845,12 @@ async function viewTools() {
       h('button', { class: 'btn sm' + (p.enabled ? '' : ' primary'), style: { marginTop: '8px' }, onclick: () => flip('setPlugin', p) }, p.enabled ? 'Switch off' : 'Switch on'))));
   }
 }
+// a template with blanks asks for each value
+async function askBlanks(t) {
+  const v = {};
+  for (const n of t.params || []) { const x = window.prompt(`${t.name}: ${n}`, (t.last || {})[n] || ''); if (x === null) return null; v[n] = x; }
+  return v;
+}
 async function viewModels() {
   frame('Models').append(h('div', { class: 'muted' }, 'Asking your PC…'));
   const [models, colibri] = await Promise.all([attempt(() => call('models')), attempt(() => call('colibri'))]);
@@ -861,14 +868,27 @@ async function viewModels() {
       h('div', { class: 'muted' }, `${gpu.vram ? `${(gpu.vram.usedMB / 1024).toFixed(1)} of ${(gpu.vram.totalMB / 1024).toFixed(0)} GB in use. ` : ''}${gpu.busy ? gpu.holder + ' is using it.' : gpu.colibri.running ? 'Colibri has it.' : gpu.comfy.running ? 'ComfyUI has it.' : 'Nothing is using it.'}`),
       ...live.map((j) => h('div', { class: 'row' }, h('span', { class: 'grow one' }, `${j.title} · ${j.status === 'waiting' && j.runAt ? 'at ' + new Date(j.runAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : j.status === 'running' && j.progress != null ? j.progress + '%' + (j.eta ? ', ' + (j.eta >= 90 ? Math.round(j.eta / 60) + ' min' : j.eta + ' s') + ' left' : '') : j.status}`), h('button', { class: 'btn sm danger', onclick: () => attempt(async () => { await call('jobStop', { id: j.id }); await viewModels(); }) }, 'Stop'))),
       ...done.map((j) => h('div', { class: 'row' }, h('span', { class: 'grow one muted', dataset: { jobWhy: j.id } }, `${j.title} · ${j.status}${j.why ? ' · ' + j.why.reason : ''}${j.memo && j.memo.text ? ' · “' + j.memo.text + '”' : ''}`), h('button', { class: 'btn sm ghost', dataset: { jobNote: j.id }, onclick: () => attempt(async () => { const t = window.prompt('Note for this run', j.memo?.text || ''); if (t === null) return; const g = window.prompt('Tags, separated by commas', (j.memo?.tags || []).join(', ')); await call('jobNote', { id: j.id, text: t, tags: g || '' }); toast('Note saved'); await viewModels(); }) }, 'Note'), j.hasLog ? h('button', { class: 'btn sm ghost', dataset: { jobOut: j.id }, onclick: () => phoneOutput(j.id) }, 'Output') : null, j.status === 'done' ? null : h('button', { class: 'btn sm', dataset: { jobRetry: j.id }, onclick: () => attempt(async () => { await call('jobRetry', { id: j.id, resume: j.status === 'interrupted' }); toast(j.status === 'interrupted' ? 'Resuming the job' : 'Running it again'); await viewModels(); }) }, j.status === 'interrupted' ? 'Resume' : 'Retry'))),
+      live.length ? h('button', { class: 'btn sm', dataset: { tlOpen: '1' }, onclick: () => attempt(async () => { P.tl = !P.tl; await viewModels(); }) }, P.tl ? 'Hide timeline' : 'Queue timeline') : null,
       h('button', { class: 'btn sm', onclick: () => attempt(async () => { const r = await call('gpuFree'); toast(r.ok ? (r.did.length ? r.did.join(', ') : 'Nothing was loaded') : r.error); await viewModels(); }) }, 'Free the GPU now')));
+  }
+  if (P.tl && P.tab === 'models') {
+    const tl = await attempt(() => call('jobTimeline'));
+    if (tl && tl.items.length) {
+      const t12 = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      const movers = tl.items.filter((x) => x.movable);
+      main.append(h('div', { class: 'card stack', dataset: { phoneTl: '1' } }, h('b', {}, 'Queue timeline'),
+        h('div', { class: 'muted', dataset: { tlSummary: '1' } }, `Done about ${t12(tl.endsAt)}.${tl.late ? ` ${tl.late} past 7:00.` : ''}${tl.overLimit ? ` ${tl.overLimit} may go over the daily limit.` : ''}`),
+        ...tl.items.map((x) => { const mi = movers.indexOf(x); return h('div', { class: 'row', dataset: { tlJob: x.id } }, h('span', { class: 'grow one' }, `${t12(x.start)}–${t12(x.end)} · ${x.title}${x.late ? ' · past 7:00' : ''}${x.overLimit ? ' · over limit' : ''}`),
+          x.movable ? h('button', { class: 'btn sm ghost', dataset: { tlUp: x.id }, disabled: mi === 0, onclick: () => attempt(async () => { await call('jobMove', { id: x.id, dir: -1 }); await viewModels(); }) }, '↑') : null,
+          x.movable ? h('button', { class: 'btn sm ghost', dataset: { tlDown: x.id }, disabled: mi === movers.length - 1, onclick: () => attempt(async () => { await call('jobMove', { id: x.id, dir: 1 }); await viewModels(); }) }, '↓') : null); })));
+    }
   }
   const pipes = await attempt(() => call('pipelines'));
   if (pipes?.length && P.tab === 'models') main.append(h('div', { class: 'card stack', dataset: { phonePipes: '1' } }, h('b', {}, 'Pipelines'),
     ...pipes.map((p) => h('div', { class: 'stack' }, h('div', { class: 'muted' }, `${p.name}: ${p.names.join(' → ')}`), h('div', { class: 'row' }, h('button', { class: 'btn sm', dataset: { pipeRun: p.id }, onclick: () => attempt(async () => { const r = await call('pipelineRun', { id: p.id }); toast(`Started ${r.steps} steps`); await viewModels(); }) }, 'Run'), h('button', { class: 'btn sm', onclick: () => attempt(async () => { const r = await call('pipelineRun', { id: p.id, night: true }); toast(`${r.steps} steps held until tonight`); await viewModels(); }) }, 'Tonight'))))));
   const tpls = await attempt(() => call('jobTemplates'));
   if (tpls?.length && P.tab === 'models') main.append(h('div', { class: 'card stack', dataset: { phoneTpl: '1' } }, h('b', {}, 'Job templates'),
-    ...tpls.map((t) => h('div', { class: 'row' }, h('span', { class: 'grow one' }, t.name + (t.typical ? ' · ~' + t.typical.mins + ' min' : '')), h('button', { class: 'btn sm ghost', dataset: { tplCheck: t.id }, onclick: () => attempt(async () => { const r = await call('jobTemplateCheck', { id: t.id }); toast(r.ok ? (r.warnings.length ? 'Ready, but: ' + r.warnings[0] : 'Ready to run') : 'Would not start: ' + r.blockers[0]); }) }, 'Check'), h('button', { class: 'btn sm', dataset: { tplRun: t.id }, onclick: () => attempt(async () => { const r = await call('jobTemplateRun', { id: t.id }); toast('Started'); await viewModels(); }) }, 'Run'), h('button', { class: 'btn sm', onclick: () => attempt(async () => { const r = await call('jobTemplateRun', { id: t.id, night: true }); toast(r?.late || 'Held until tonight'); await viewModels(); }) }, 'Tonight')))));
+    ...tpls.map((t) => h('div', { class: 'row' }, h('span', { class: 'grow one' }, t.name + ((t.params || []).length ? ' ' + t.params.map((n) => '{' + n + '}').join(' ') : '') + (t.typical ? ' · ~' + t.typical.mins + ' min' : '')), h('button', { class: 'btn sm ghost', dataset: { tplCheck: t.id }, onclick: () => attempt(async () => { const r = await call('jobTemplateCheck', { id: t.id }); toast(r.ok ? (r.warnings.length ? 'Ready, but: ' + r.warnings[0] : 'Ready to run') : 'Would not start: ' + r.blockers[0]); }) }, 'Check'), h('button', { class: 'btn sm', dataset: { tplRun: t.id }, onclick: () => attempt(async () => { const values = await askBlanks(t); if (!values) return; const r = await call('jobTemplateRun', { id: t.id, values }); toast('Started'); await viewModels(); }) }, 'Run'), h('button', { class: 'btn sm', onclick: () => attempt(async () => { const values = await askBlanks(t); if (!values) return; const r = await call('jobTemplateRun', { id: t.id, night: true, values }); toast(r?.late || 'Held until tonight'); await viewModels(); }) }, 'Tonight')))));
   const loaded = models.filter((m) => m.loaded);
   main.append(h('h3', {}, 'In memory now'), ...(loaded.length ? loaded.map((m) => h('div', { class: 'card row' }, h('span', { class: 'grow one' }, m.display),
     h('button', { class: 'btn sm', onclick: () => attempt(async () => { if (!(await confirmBox('Unload this model?', m.provider === 'colibri' ? 'This stops Colibri.' : 'It loads again the next time you use it.', 'Unload', false))) return; await call('unload', { name: m.name }); await viewModels(); }) }, 'Unload'))) : [h('div', { class: 'muted' }, 'Nothing is loaded.')]));

@@ -7,6 +7,7 @@ let au = null, notify = () => {}, timer = null;
 const T = { install: null }; // tests only: stands in for quitting and installing
 let state = { status: 'idle', version: app.getVersion() };
 
+const skipped = (v) => !!v && (store.getSettings().updateSkip || '') === v;
 const feedUrl = () => (store.getSettings().updateUrl || require('../package.json').updateFeed || '').trim();
 const set = (patch) => { state = { ...state, current: app.getVersion(), ...patch }; notify(state); };
 
@@ -16,15 +17,19 @@ function init(send) {
   // Only a packaged app can replace itself (a dev checkout has no installer); LS_UPDATE_TEST lets tests exercise it.
   if (!app.isPackaged && !process.env.LS_UPDATE_TEST) { state.status = 'dev'; return; }
   au = require('electron-updater').autoUpdater;
-  au.autoDownload = true;
+  au.autoDownload = false; // decided below: a version the user went back from is not fetched again
   au.autoInstallOnAppQuit = true;
   au.allowPrerelease = false;
   au.logger = null;
   au.on('checking-for-update', () => set({ status: 'checking', error: undefined }));
-  au.on('update-available', (i) => set({ status: 'downloading', version: i.version, percent: 0 }));
+  au.on('update-available', (i) => {
+    if (skipped(i.version)) { set({ status: 'none', checked: Date.now(), skipped: i.version }); return; }
+    set({ status: 'downloading', version: i.version, percent: 0, skipped: undefined });
+    au.downloadUpdate().catch((e) => set({ status: 'error', error: String(e?.message || e).split('\n')[0].slice(0, 200) }));
+  });
   au.on('update-not-available', () => set({ status: 'none', checked: Date.now() }));
   au.on('download-progress', (p) => set({ status: 'downloading', percent: Math.round(p.percent) }));
-  au.on('update-downloaded', (i) => set({ status: 'ready', version: i.version, percent: 100 }));
+  au.on('update-downloaded', (i) => { try { require('./safety').archive(i.downloadedFile, i.version); } catch {} set({ status: 'ready', version: i.version, percent: 100 }); });
   au.on('error', (e) => set({ status: 'error', error: String(e?.message || e).split('\n')[0].slice(0, 200) }));
   schedule();
 }
@@ -56,4 +61,4 @@ function install(beforeQuit) {
   return true;
 }
 
-module.exports = { init, check, install, getState: () => state, reschedule: schedule, ...(process.env.LS_TEST ? { test: { set, onInstall: (fn) => { T.install = fn; } } } : {}) };
+module.exports = { skipped, init, check, install, getState: () => state, reschedule: schedule, ...(process.env.LS_TEST ? { test: { set, onInstall: (fn) => { T.install = fn; } } } : {}) };

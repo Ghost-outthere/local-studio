@@ -235,13 +235,14 @@ const routes = {
     if (t.status !== 'posted') throw new Refused(409, 'It has not been posted yet.');
     return deps.call('social:videoStats', { accountId: t.accountId, result: t.result });
   },
-  quietGet: async () => { const q = deps.settings().quietHours || {}; return { on: !!q.on, from: q.from || '23:00', to: q.to || '07:00', through: (q.through || []).filter((k) => KINDS.includes(k)), now: isQuiet() }; },
-  quietSet: async ({ on, from, to, through }) => {
+  quietGet: async () => { const q = deps.settings().quietHours || {}; return { on: !!q.on, from: q.from || '23:00', to: q.to || '07:00', urgent: q.urgent !== false, held: quietMod.held(0).length, through: (q.through || []).filter((k) => KINDS.includes(k)), now: isQuiet() }; },
+  quietSet: async ({ on, from, to, through, urgent }) => {
     if (hm(from) < 0 || hm(to) < 0) throw new Refused(400, 'Times look like 23:00 and 07:00.');
     if (hm(from) === hm(to)) throw new Refused(400, 'The two times must be different.');
     const th = [...new Set((Array.isArray(through) ? through : (deps.settings().quietHours?.through || [])).map(String).filter((k) => KINDS.includes(k)))];
-    await deps.call('settings:set', { patch: { quietHours: { on: !!on, from: String(from), to: String(to), through: th } } });
-    return { on: !!on, from: String(from), to: String(to), through: th, now: isQuiet() };
+    const urg = urgent === undefined ? deps.settings().quietHours?.urgent !== false : !!urgent;
+    await deps.call('settings:set', { patch: { quietHours: { on: !!on, from: String(from), to: String(to), urgent: urg, through: th } } });
+    return { on: !!on, from: String(from), to: String(to), urgent: urg, through: th, now: isQuiet() };
   },
   queueRetryFailed: async () => deps.call('queue:retryFailed'),
   auditList: async ({ filter, limit } = {}) => (await deps.call('audit:list', { filter: ['all', 'flagged', 'shell', 'files', 'denied'].includes(filter) ? filter : 'flagged', limit: Math.max(1, Math.min(100, +limit || 40)) })).map((r) => ({ t: r.t, chat: r.chat, chatId: r.chatId, tool: r.tool, connector: r.connector, decision: r.decision, flag: r.flag || '', what: clip(String(r.args?.command || r.args?.path || r.args?._clipped || Object.values(r.args || {}).find((v) => typeof v === 'string') || ''), 220), result: clip(String(r.result || ''), 160) })),
@@ -249,7 +250,9 @@ const routes = {
   gpuFree: async () => deps.call('gpu:free', {}),
   jobStop: async ({ id }) => deps.call('jobs:stop', { id: need(id, 'The job') }),
   jobTemplates: async () => deps.call('jobtpl:list'),
-  jobTemplateRun: async ({ id, night }) => { const r = await deps.call('jobtpl:run', { id: need(id, 'The template'), night: !!night }); return { late: r.late || '' }; },
+  jobTemplateRun: async ({ id, night, values }) => { const r = await deps.call('jobtpl:run', { id: need(id, 'The template'), night: !!night, values: Object.fromEntries(Object.entries(values && typeof values === 'object' ? values : {}).slice(0, 12).map(([k, v]) => [String(k).slice(0, 32), String(v).slice(0, 200)])) }); return { late: r.late || '' }; },
+  jobTimeline: async () => deps.call('jobs:timeline'),
+  jobMove: async ({ id, dir }) => deps.call('jobs:move', { id: need(id, 'The job'), dir: +dir < 0 ? -1 : 1 }),
   pipelines: async () => deps.call('pipe:list'),
   pipelineRun: async ({ id, night }) => deps.call('pipe:run', { id: need(id, 'The pipeline'), night: !!night }),
   jobNote: async ({ id, text, tags }) => deps.call('jobs:note', { id: need(id, 'The job'), text: String(text || '').slice(0, 400), tags: String(tags || '').slice(0, 200) }),
@@ -418,16 +421,12 @@ async function deliver(d, msg, urgency = 'normal', pressed = false) { // pressed
 // Only short titles travel, never what you or the model wrote.
 // quiet hours: no buzzing between two times of day on this PC (the diary still records everything)
 const hm = (v) => { const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(v || '')); return m ? +m[1] * 60 + +m[2] : -1; };
-function isQuiet(now = new Date()) {
-  const q = deps?.settings().quietHours;
-  if (!q || !q.on) return false;
-  const a = hm(q.from), b = hm(q.to), t = now.getHours() * 60 + now.getMinutes();
-  if (a < 0 || b < 0 || a === b) return false;
-  return a < b ? t >= a && t < b : t >= a || t < b;
-}
+const quietMod = require('./quiet');
+function isQuiet(now = new Date()) { return quietMod.inWindow(deps?.settings().quietHours, now); }
 const wants = (kind) => devices().filter((d) => d.push && wantsKind(d.push.prefs, kind)).length;
 function alert(kind, title, body, data = {}, urgency = 'normal') {
-  if (!server || !deps || (isQuiet() && !(deps.settings().quietHours?.through || []).includes(kind))) return 0;
+  if (!server || !deps) return 0;
+  if (quietMod.decide(deps.settings().quietHours, kind, data) === 'hold') { quietMod.hold(kind, title, body); return 0; }
   let sent = 0;
   for (const d of devices()) if (d.push && wantsKind(d.push.prefs, kind)) { sent++; deliver(d, { title: clip(title, 80), body: clip(body, 120), tag: kind + (data.chatId || ''), data: { kind, ...data } }, urgency).catch(() => {}); }
   return sent;
@@ -440,7 +439,7 @@ function event(channel, p) {
   let out = null;
   if (channel === 'chat:event' && phoneRuns.has(p.chatId)) {
     const began = phoneRuns.get(p.chatId); // chat titles come from what was typed, so they are not sent
-    if (p.type === 'error') { phoneRuns.delete(p.chatId); alert('replies', 'A reply failed', 'Tap to open the chat.', { chatId: p.chatId }); }
+    if (p.type === 'error') { phoneRuns.delete(p.chatId); alert('replies', 'A reply failed', 'Tap to open the chat.', { chatId: p.chatId, urgent: true }); }
     else if (p.type === 'done' || p.type === 'stopped') { phoneRuns.delete(p.chatId); if (p.type === 'done' && Date.now() - began > 15000) alert('replies', 'Your reply is ready', 'Tap to open the chat.', { chatId: p.chatId }); }
   }
   if (channel === 'tool:request') alert('approvals', p.safe ? 'Safe mode: needs your OK' : 'Needs your OK', `${p.connector}: ${p.tool}`, { chatId: p.chatId }, 'high');

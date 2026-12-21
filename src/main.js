@@ -178,7 +178,7 @@ async function runScheduled(s) {
     send('schedules:changed');
     activity.add('task', error ? `Task “${s.name}” failed` : `Task “${s.name}” finished`, chat.id);
     remote.alert('tasks', error ? `${s.name} failed` : s.name, error ? 'It did not finish. Open the task to see why.' : 'Finished.', { chatId: chat.id, failed: !!error });
-    if (Notification.isSupported()) {
+    if (Notification.isSupported() && !quietHeld('tasks', error ? `${s.name} failed` : s.name, error ? 'It did not finish.' : 'Finished.', { failed: !!error })) {
       const n = new Notification({ title: error ? `${s.name} failed` : s.name, body: error || (last?.content || 'Finished').replace(/\s+/g, ' ').slice(0, 160), icon: appIcon() });
       n.on('click', () => { showWin(); send('navigate', { chat: chat.id }); });
       n.show();
@@ -259,6 +259,13 @@ handle('stats:usage', () => {
 });
 // ---- backup & restore (chats, memory, prompts, connectors, schedules, skills, optionally settings) ----
 // Everything a backup holds. Keys and tokens are left out unless asked for, so a file in a folder is safe to keep around.
+// quiet hours: a desktop pop-up or phone alert held back is kept for the morning report
+function quietHeld(kind, title, body, data = {}) {
+  const q = store.getSettings().quietHours;
+  if (require('./quiet').decide(q, kind, data) !== 'hold') return false;
+  require('./quiet').hold(kind, title, body);
+  return true;
+}
 function buildBackup(keys) {
   const skillDirs = [];
   const sroot = store.p('skills');
@@ -320,7 +327,7 @@ function backupWatch(now = Date.now()) {
   store.setSettings({ backupWarned: day });
   const text = h.state === 'failed' ? 'The last automatic backup failed' : 'No automatic backup for ' + (h.days == null ? 'a while' : h.days + ' days');
   activity.add('backup', text);
-  remote.alert('backup', 'Backup problem', text + '. Open A. I. Studio on your PC and look at Settings → Backup.');
+  remote.alert('backup', 'Backup problem', text + '. Open A. I. Studio on your PC and look at Settings → Backup.', { urgent: true });
   return true;
 }
 function backupCheck() {
@@ -347,7 +354,7 @@ function diskCheck(now = Date.now()) {
     const text = `${d.drive} has ${d.freeGb} GB free`;
     log('WARN', `low disk space: ${text}`);
     activity.add('disk', 'Low disk space: ' + text);
-    remote.alert('disk', 'Low disk space', text + '. Uploads and backups may fail.');
+    remote.alert('disk', 'Low disk space', text + '. Uploads and backups may fail.', { urgent: true });
     if (Notification.isSupported() && !process.env.LS_TEST) { try { new Notification({ title: 'Low disk space', body: text + '. Uploads and backups may fail.', icon: appIcon() }).show(); } catch {} }
   }
   return st;
@@ -631,6 +638,48 @@ handle('social:cancel', () => require('./social').cancelSignIn());
 handle('social:signout', ({ id }) => require('./social').signOut(id));
 handle('social:rename', ({ id, label }) => require('./social').renameAccount(id, label));
 handle('update:state', () => updater.getState());
+// ---- update safety net: older installers, going back, and what to send when something breaks ----
+const safety = require('./safety');
+const T_SAFE = { spawn: undefined, fetch: undefined };
+const rollbackState = () => {
+  const cur = app.getVersion(), p = safety.previous(cur);
+  return { current: cur, previous: p ? { version: p.version, file: path.basename(p.file) } : null, skipping: store.getSettings().updateSkip || '', canDownload: !!safety.repoOf((store.getSettings().updateUrl || require('../package.json').updateFeed || '')) };
+};
+handle('rollback:state', () => rollbackState());
+// look for the release before this one on GitHub (nothing is downloaded yet)
+handle('rollback:find', async () => safety.fetchPrevious(app.getVersion(), store.getSettings().updateUrl || require('../package.json').updateFeed || '', T_SAFE.fetch ? { fetchFn: T_SAFE.fetch } : {}));
+handle('rollback:download', async ({ info }) => { if (!info || !/^https:\/\/(github\.com|objects\.githubusercontent\.com)\//.test(String(info.url || ''))) throw new Error('That is not a GitHub download.'); await safety.download({ ...info, name: `AI-Studio-Setup-${safety.verOf(String(info.name || '')) || 'x'}.exe` }, T_SAFE.fetch ? { fetchFn: T_SAFE.fetch } : {}); return rollbackState(); });
+handle('rollback:run', () => {
+  const cur = app.getVersion(), p = safety.previous(cur);
+  if (!p) throw new Error('There is no older version kept on this PC yet.');
+  log('WARN', `going back from ${cur} to ${p.version}`); activity.add('task', `Going back from version ${cur} to ${p.version}`);
+  store.setSettings({ updateSkip: cur });
+  safety.rollback(p.file, T_SAFE.spawn ? { spawn: T_SAFE.spawn } : {});
+  if (!process.env.LS_TEST) { quitting = true; setTimeout(() => app.quit(), 300); }
+  return { to: p.version };
+});
+handle('rollback:unskip', () => { store.setSettings({ updateSkip: '' }); return rollbackState(); });
+// two starts in a row that never got going: say so, and offer the way back
+async function offerRollback() {
+  const p = safety.previous(app.getVersion());
+  if (!p) { log('WARN', 'this version failed to start twice, and no older installer is kept'); return; }
+  log('WARN', `version ${app.getVersion()} failed to start twice in a row`);
+  const r = await dialog.showMessageBox(win && !win.isDestroyed() ? win : undefined, { type: 'warning', buttons: [`Go back to ${p.version}`, 'Keep this version'], defaultId: 0, cancelId: 1, title: 'A. I. Studio', message: `Version ${app.getVersion()} did not start properly the last two times.`, detail: `Version ${p.version} is kept on this PC. Going back closes A. I. Studio, installs it and opens it again. Your chats and settings stay as they are.` });
+  if (r.response === 0) { try { handlers.get('rollback:run')(); } catch (e) { log('ERROR', 'rollback: ' + (e.message || e)); } } else safety.bootKeep();
+}
+// the diagnostics bundle
+const diagBuild = async () => {
+  const st = store.getSettings(); let gpu = null; try { gpu = await handlers.get('gpu:status')(); } catch {}
+  let h = ''; try { h = fs.readFileSync(path.join(store.dataDir(), 'app.log'), 'utf8'); } catch {}
+  const q = require('./quiet');
+  return require('./diag').build({ app: { version: app.getVersion(), packaged: app.isPackaged }, settings: st, log: h, gpu, jobs: jobs.list(), extra: { update: updater.getState(), safeMode: safemode.state(), quiet: { ...quietState(), heldTitles: q.held(0).map((x) => x.title) }, rollback: rollbackState() } });
+};
+handle('diag:build', async () => { const d = await diagBuild(); return { lines: d.log.length, jobs: d.jobs.length, keys: Object.keys(d.settings || {}).length, version: d.versions.app }; });
+handle('diag:save', async ({ path: file } = {}) => {
+  if (!file) { const r = await dialog.showSaveDialog(win, { defaultPath: `ai-studio-diagnostics-${new Date().toISOString().slice(0, 10)}.json`, filters: [{ name: 'Diagnostics', extensions: ['json'] }] }); if (r.canceled || !r.filePath) return null; file = r.filePath; }
+  const d = await diagBuild(); fs.writeFileSync(file, JSON.stringify(d, null, 2));
+  return { file, lines: d.log.length, jobs: d.jobs.length, bytes: fs.statSync(file).size };
+});
 handle('update:check', () => updater.check());
 handle('update:install', () => updater.install(() => { quitting = true; }));
 handle('app:openPath', ({ p }) => shell.openPath(p || store.dataDir()));
@@ -1178,24 +1227,35 @@ handle('jobs:list', () => jobs.list());
 handle('jobs:check', ({ command, cwd, start_comfyui }) => require('./preflight').check({ command, cwd, comfy: start_comfyui !== false }));
 // ---- job templates: a named command that starts with one click ----
 const tplList = () => store.getSettings().jobTemplates || [];
-handle('jobtpl:list', () => tplList().map((t) => ({ ...t, typical: require('./jobhistory').typical(t.name) })));
+handle('jobtpl:list', () => tplList().map((t) => ({ ...t, typical: require('./jobhistory').typical(t.name), params: require('./params').names(t.command), last: t.last || {} })));
+handle('jobs:timeline', () => { const b = jobs.budget(); return require('./timeline').plan({ jobs: jobs.list(), typical: (t) => require('./jobhistory').typical(t), cap: b.cap, used: b.used, morningHour: 7 }); });
 handle('jobs:history', () => require('./jobhistory').list(25));
 handle('jobs:typical', ({ title }) => require('./jobhistory').typical(title));
-handle('jobtpl:check', async ({ id }) => { const t = tplList().find((x) => x.id === id); if (!t) throw new Error('That template is gone.'); return { name: t.name, ...(await require('./preflight').check({ command: t.command, cwd: t.cwd, comfy: t.comfy })) }; });
+handle('jobtpl:check', async ({ id, values }) => { const t = tplList().find((x) => x.id === id); if (!t) throw new Error('That template is gone.'); const P = require('./params'); const command = P.fill(t.command, { ...Object.fromEntries(P.names(t.command).map((n) => [n, '0'])), ...(t.last || {}), ...(values || {}) }); return { name: t.name, ...(await require('./preflight').check({ command, cwd: t.cwd, comfy: t.comfy })) }; });
 handle('jobtpl:save', ({ id, name, command, cwd, minutes, comfy, retries, retryWait, outDir }) => {
   name = String(name || '').trim().slice(0, 60); command = String(command || '').trim();
   if (!name) throw new Error('Give the template a name.');
   if (!command) throw new Error('Give the PowerShell command the template runs.');
   const t = { id: id || store.uid(), name, command, cwd: String(cwd || '').trim(), minutes: Math.max(1, Math.min(240, Math.round(+minutes || 60))), comfy: comfy !== false, outDir: String(outDir || '').trim(), retries: Math.max(0, Math.min(3, Math.round(+retries || 0))), retryWait: Math.max(1, Math.min(240, Math.round(+retryWait || 10))) };
+  const before = tplList().find((x) => x.id === t.id); if (before && before.last) t.last = require('./params').clean(command, before.last);
   const all = tplList().filter((x) => x.id !== t.id); all.push(t);
   store.setSettings({ jobTemplates: all }); send('gpu:changed');
   return t;
 });
 handle('jobtpl:delete', ({ id }) => { store.setSettings({ jobTemplates: tplList().filter((x) => x.id !== id) }); send('gpu:changed'); return true; });
-handle('jobtpl:run', ({ id, night }) => {
+handle('jobtpl:run', ({ id, night, values }) => {
   const t = tplList().find((x) => x.id === id); if (!t) throw new Error('That template is gone.');
+  const P = require('./params'), blanks = P.names(t.command);
+  let command = t.command, title = t.name, used = {};
+  if (blanks.length) {
+    const vals = { ...(t.last || {}), ...(values || {}) };
+    command = P.fill(t.command, vals); used = P.clean(t.command, vals);
+    const sfx = P.suffix(used), room = 70 - t.name.length - 3;
+    if (room >= 8) title = `${t.name} (${sfx.length > room ? sfx.slice(0, room - 1) + '…' : sfx})`;
+  }
   const typ = require('./jobhistory').typical(t.name), at = night ? jobs.tonight() : 0;
-  const j = jobs.start({ command: t.command, cwd: t.cwd, minutes: t.minutes, start_comfyui: t.comfy, title: t.name, runAt: at, retries: t.retries || 0, retryWait: t.retryWait || 10, outDir: t.outDir || '' });
+  const j = jobs.start({ command, cwd: t.cwd, minutes: t.minutes, start_comfyui: t.comfy, title, runAt: at, retries: t.retries || 0, retryWait: t.retryWait || 10, outDir: t.outDir || '' });
+  if (blanks.length) store.setSettings({ jobTemplates: tplList().map((x) => (x.id === t.id ? { ...x, last: used } : x)) });
   // will a night run be finished by morning? (it starts at the night hour; morning is 7:00)
   let late = '';
   if (at && typ) { const end = at + typ.mins * 60000, morning = new Date(at); morning.setHours(7, 0, 0, 0); if (morning.getTime() <= at) morning.setDate(morning.getDate() + 1); if (end > morning.getTime()) late = `It usually takes about ${typ.mins} minutes, so it will probably still be running at 7:00.`; }
@@ -1222,7 +1282,7 @@ handle('pipe:run', ({ id, night }) => {
   if (tpls.some((t) => !t)) throw new Error('A step of this pipeline is a template that no longer exists. Edit the pipeline.');
   const made = [];
   try {
-    for (const [i, t] of tpls.entries()) made.push(jobs.start({ command: t.command, cwd: t.cwd, minutes: t.minutes, start_comfyui: t.comfy, title: `${p.name}: ${t.name}`, outDir: t.outDir || '', retries: 0, after: i ? made[i - 1].id : '', runAt: !i && night ? jobs.tonight() : 0 }));
+    for (const [i, t] of tpls.entries()) made.push(jobs.start({ command: (() => { try { return require('./params').fill(t.command, t.last || {}); } catch { throw new Error(`“${t.name}” has blanks to fill in. Run it once from Job templates first so it remembers the values.`); } })(), cwd: t.cwd, minutes: t.minutes, start_comfyui: t.comfy, title: `${p.name}: ${t.name}`, outDir: t.outDir || '', retries: 0, after: i ? made[i - 1].id : '', runAt: !i && night ? jobs.tonight() : 0 }));
   } catch (e) { for (const j of made) jobs.stop(j.id); throw e; }
   return { jobs: made.map((j) => j.id), steps: made.length };
 });
@@ -1243,7 +1303,7 @@ handle('cleanup:run', async ({ id }) => {
 });
 const morningClean = (m = {}) => ({ on: !!m.on, time: /^([01]?\d|2[0-3]):[0-5]\d$/.test(String(m.time || '')) ? String(m.time).padStart(5, '0') : '07:30' });
 const morningState = () => ({ ...morningClean(store.getSettings().morningReport), last: store.readJSON(store.p('morning-report.json'), null) });
-function morningBuild() { const s = store.getSettings(); return morning.build({ since: Math.max(Number(s.morningLast) || 0, Date.now() - 24 * 3600000), pendingAsks: pending.size }); }
+function morningBuild() { const s = store.getSettings(); return morning.build({ since: Math.max(Number(s.morningLast) || 0, Date.now() - 24 * 3600000), pendingAsks: pending.size, held: require('./quiet').held(0) }); }
 function morningCheck(now = new Date()) {
   const m = morningClean(store.getSettings().morningReport); if (!m.on) return false;
   const key = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
@@ -1252,6 +1312,7 @@ function morningCheck(now = new Date()) {
   if (now < due) return false;
   if (now - due > 6 * 3600000) { store.setSettings({ morningKey: key }); return false; } // the PC was off at report time
   const r = morningBuild();
+  require('./quiet').clear();
   store.writeJSON(store.p('morning-report.json'), r);
   remote.alert('summary', 'Morning report: ' + r.headline, r.text.split('\n').slice(0, 4).join('\n'), {});
   store.setSettings({ morningKey: key, morningLast: Date.now() });
@@ -1259,11 +1320,21 @@ function morningCheck(now = new Date()) {
   return true;
 }
 handle('report:state', () => morningState());
+const quietState = () => { const q = store.getSettings().quietHours || {}, Q = require('./quiet'); return { on: !!q.on, from: q.from || '23:00', to: q.to || '07:00', urgent: q.urgent !== false, through: q.through || [], now: Q.inWindow(q), held: Q.held(0).length }; };
+handle('quiet:get', () => quietState());
+handle('quiet:set', ({ on, from, to, urgent }) => {
+  const Q = require('./quiet'), cur = store.getSettings().quietHours || {};
+  from = from === undefined ? (cur.from || '23:00') : String(from); to = to === undefined ? (cur.to || '07:00') : String(to);
+  if (Q.hm(from) < 0 || Q.hm(to) < 0) throw new Error('Times look like 23:00 and 07:00.');
+  if (Q.hm(from) === Q.hm(to)) throw new Error('The two times must be different.');
+  store.setSettings({ quietHours: { on: on === undefined ? !!cur.on : !!on, from, to, urgent: urgent === undefined ? cur.urgent !== false : !!urgent, through: cur.through || [] } });
+  return quietState();
+});
 handle('report:set', ({ on, time }) => { const cur = morningClean(store.getSettings().morningReport); store.setSettings({ morningReport: morningClean({ on: on === undefined ? cur.on : on, time: time ?? cur.time }) }); return morningState(); });
 handle('report:build', () => morningBuild());
 const morning = require('./morning');
 // ---- settings only: a small file to carry to a new PC (no chats, no connectors, no keys) ----
-const LITE_KEYS = ['pipelines', 'cleanupRules', 'morningReport', 'jobBudgetMin', 'jobTemplates', 'projectPresets', 'safeSchedule', 'jobStallMin', 'jobAlertDone', 'jobsNightHour', 'jobsAutoResume', 'colibriIdleMin', 'gpuHandoff', 'comfyEnabled', 'comfyDir', 'builtin'];
+const LITE_KEYS = ['quietHours', 'pipelines', 'cleanupRules', 'morningReport', 'jobBudgetMin', 'jobTemplates', 'projectPresets', 'safeSchedule', 'jobStallMin', 'jobAlertDone', 'jobsNightHour', 'jobsAutoResume', 'colibriIdleMin', 'gpuHandoff', 'comfyEnabled', 'comfyDir', 'builtin'];
 const stripSecrets = (v) => JSON.parse(JSON.stringify(v, (k, x) => (/key|token|secret|password/i.test(k) && typeof x === 'string' ? undefined : x)));
 handle('settings:exportLite', async ({ path: file } = {}) => {
   if (!file) { const r = await dialog.showSaveDialog(win, { defaultPath: `ai-studio-settings-${new Date().toISOString().slice(0, 10)}.json`, filters: [{ name: 'A. I. Studio settings', extensions: ['json'] }] }); if (r.canceled || !r.filePath) return null; file = r.filePath; }
@@ -1281,6 +1352,7 @@ handle('settings:importLite', async ({ path: file } = {}) => {
     let v = stripSecrets(d.settings[k]);
     if (k === 'jobTemplates') v = (Array.isArray(v) ? v : []).filter((t) => t && t.name && t.command).map((t) => ({ id: String(t.id || store.uid()), name: String(t.name).slice(0, 60), command: String(t.command), cwd: String(t.cwd || ''), minutes: Math.max(1, Math.min(240, Math.round(+t.minutes || 60))), comfy: t.comfy !== false, outDir: String(t.outDir || ''), retries: Math.max(0, Math.min(3, Math.round(+t.retries || 0))), retryWait: Math.max(1, Math.min(240, Math.round(+t.retryWait || 10))) }));
     if (k === 'safeSchedule') v = safemode.clean(v);
+    if (k === 'quietHours') { const Q = require('./quiet'); v = { on: !!v.on, from: Q.hm(v.from) >= 0 ? v.from : '23:00', to: Q.hm(v.to) >= 0 ? v.to : '07:00', urgent: v.urgent !== false, through: (Array.isArray(v.through) ? v.through : []).map(String).slice(0, 12) }; }
     if (k === 'cleanupRules') v = (Array.isArray(v) ? v : []).map((r) => { try { return cleanup.clean(r); } catch { return null; } }).filter(Boolean);
     if (k === 'morningReport') v = morningClean(v);
     if (k === 'pipelines') v = (Array.isArray(v) ? v : []).filter((p) => p && p.name && Array.isArray(p.steps) && p.steps.length).map((p) => ({ id: String(p.id || store.uid()), name: String(p.name).slice(0, 60), steps: p.steps.map(String).slice(0, 12) }));
@@ -1392,7 +1464,8 @@ function jobStalled(j) {
   log('WARN', 'gpu job stalled: ' + text);
   activity.add('task', 'GPU job may be stuck: ' + text, j.chatId || undefined);
   if ((store.getSettings().jobAlertDone || 'all') === 'off') return;
-  remote.alert('tasks', 'GPU job may be stuck', text, j.chatId ? { chatId: j.chatId, failed: true } : {});
+  if (quietHeld('tasks', 'GPU job may be stuck', text, { urgent: true })) return;
+  remote.alert('tasks', 'GPU job may be stuck', text, j.chatId ? { chatId: j.chatId, failed: true, urgent: true } : { urgent: true });
   if (Notification.isSupported() && !process.env.LS_TEST) { try { const n = new Notification({ title: 'GPU job may be stuck', body: text, icon: appIcon() }); n.on('click', showWin); n.show(); } catch {} }
 }
 function jobFinished(j, did) {
@@ -1401,8 +1474,10 @@ function jobFinished(j, did) {
   log(j.status === 'failed' ? 'ERROR' : 'INFO', `gpu job "${j.title}" ${word}`);
   activity.add('task', `GPU job “${j.title}” ${word}${j.retryAt ? `. Trying again at ${new Date(j.retryAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}`, j.chatId || undefined);
   const tell = (store.getSettings().jobAlertDone || 'all'); // all | failed | off
-  if (tell === 'all' || (tell === 'failed' && ['failed', 'interrupted'].includes(j.status))) remote.alert('tasks', `GPU job ${word}`, j.title, j.chatId ? { chatId: j.chatId, failed: j.status === 'failed' } : {});
-  if (tell !== 'off' && (tell === 'all' || ['failed', 'interrupted'].includes(j.status)) && Notification.isSupported() && (!win || !win.isVisible() || !win.isFocused())) { try { const n = new Notification({ title: `GPU job ${word}`, body: j.title, icon: appIcon() }); n.on('click', showWin); n.show(); } catch {} }
+  const bad = ['failed', 'interrupted'].includes(j.status);
+  const wantTell = tell === 'all' || (tell === 'failed' && bad), held = wantTell && quietHeld('tasks', `GPU job ${word}`, j.title, { urgent: bad });
+  if (wantTell && !held) remote.alert('tasks', `GPU job ${word}`, j.title, j.chatId ? { chatId: j.chatId, failed: j.status === 'failed', urgent: bad } : { urgent: bad });
+  if (wantTell && !held && Notification.isSupported() && (!win || !win.isVisible() || !win.isFocused())) { try { const n = new Notification({ title: `GPU job ${word}`, body: j.title, icon: appIcon() }); n.on('click', showWin); n.show(); } catch {} }
   if (!j.chatId) return;
   let tries = 0;
   const note = () => {
@@ -1498,7 +1573,7 @@ app.whenReady().then(() => {
   activity.init(app.getPath('userData'));
   backends.setOnLoad((id, err, secs) => {
     activity.add('colibri', err ? `Colibri did not start (${String(err.message || err).slice(0, 100)})` : `Colibri is ready (${id}, ${secs}s)`);
-    if (err || secs >= 20) remote.alert('colibri', err ? 'Colibri did not start' : 'Colibri is ready', err ? 'Open A. I. Studio to see why.' : 'Your model has finished loading.');
+    if (err || secs >= 20) remote.alert('colibri', err ? 'Colibri did not start' : 'Colibri is ready', err ? 'Open A. I. Studio to see why.' : 'Your model has finished loading.', { urgent: !!err });
   });
   const s = store.getSettings();
   ollama.setHost(s.host);
@@ -1517,6 +1592,13 @@ app.whenReady().then(() => {
   jobs.init({ chatRunning: (id) => runs.has(id), onChange: () => send('gpu:changed'), onFinish: jobFinished, onStall: jobStalled });
   if (!process.env.LS_TEST) { setInterval(idleCheck, 30000); setInterval(() => jobs.tick(), 30000); }
   try { jobs.tick(); jobs.resumeInterrupted(); } catch (e) { log('WARN', 'jobs: ' + (e.message || e)); }
+  if (app.isPackaged || process.env.LS_BOOT_TEST) {
+    try {
+      const b = safety.bootStart(app.getVersion());
+      setTimeout(() => { try { safety.bootHealthy(); } catch {} }, 20000);
+      if (safety.shouldOffer(b.failedInARow)) setTimeout(() => offerRollback(), 4000);
+    } catch (e) { log('WARN', 'boot check: ' + (e.message || e)); }
+  }
   updater.init((ch, s) => { send(ch, s); if (ch === 'update:state' && s && s.status === 'ready') { try { updateReady(s); } catch {} } });
   scheduler.start({ runJob: runScheduled, onChange: () => send('schedules:changed'), paused: () => !!store.getSettings().tasksPaused });
   postqueue.start(app.getPath('userData'), {
@@ -1526,7 +1608,7 @@ app.whenReady().then(() => {
   });
   startPhoneAccess();
   if (!process.env.LS_TEST) { setTimeout(backupCheck, 60000); setInterval(backupCheck, 3600000); setTimeout(backupWatch, 120000); setInterval(backupWatch, 3600000); setInterval(summaryCheck, 60000); setInterval(morningCheck, 60000); setTimeout(diskCheck, 30000); setInterval(diskCheck, 10 * 60000); setTimeout(tsCheck, 45000); setInterval(tsCheck, 30 * 60000); setTimeout(pauseCheck, 5000); setInterval(pauseCheck, 30000); }
-  if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs, allowed, backupNow, backupCheck, summaryCheck, morningCheck, diskCheck, diskState, tsCheck, pauseCheck, backupWatch, backupHealth });
+  if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs, allowed, backupNow, backupCheck, summaryCheck, morningCheck, diskCheck, diskState, tsCheck, pauseCheck, backupWatch, backupHealth, safety, safetyTest: T_SAFE, offerRollback, diagBuild });
 });
-app.on('before-quit', () => { quitting = true; activity.flush(); scheduler.stop(); postqueue.stop(); mcp.closeAll(); for (const r of runs.values()) r.ac.abort(); });
+app.on('before-quit', () => { quitting = true; try { safety.bootHealthy(); } catch {} activity.flush(); scheduler.stop(); postqueue.stop(); mcp.closeAll(); for (const r of runs.values()) r.ac.abort(); });
 app.on('window-all-closed', () => { if (quitting || (scheduler.activeCount() === 0 && postqueue.pending() === 0 && !remote.on()) || !store.getSettings().trayMode) app.quit(); });

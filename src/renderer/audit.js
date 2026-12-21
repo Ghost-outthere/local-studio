@@ -164,7 +164,8 @@ async function gpuPanel(anchor, refresh) {
       ...(t.steps || []).map((s) => h('div', { class: 'row', style: { padding: '2px 0', fontSize: '12.5px', alignItems: 'flex-start' } }, h('span', { style: { width: '16px', flex: 'none', color: s.ok === false ? 'var(--danger)' : s.ok ? 'var(--ok, #3fb950)' : 'var(--muted)' } }, s.ok === false ? '✗' : s.ok ? '✓' : '–'), h('span', { style: { flex: 1 } }, h('b', {}, s.name), h('span', { class: 'faint' }, ' ' + s.detail)), h('span', { class: 'faint' }, s.ms ? (s.ms / 1000).toFixed(1) + ' s' : '')))));
   }
   // background jobs
-  body.append(h('div', { class: 'field-l', style: { margin: '10px 0 4px' } }, 'Background GPU jobs'));
+  body.append(h('div', { class: 'row', style: { margin: '10px 0 4px' } }, h('div', { class: 'field-l', style: { flex: 1, margin: 0 } }, 'Background GPU jobs'),
+    st.jobs.some((j) => ['waiting', 'queued', 'running'].includes(j.status)) ? h('button', { class: 'btn sm', dataset: { tlOpen: '1' }, title: 'When each job should start and finish', onclick: () => showTimeline(anchor) }, 'Queue timeline') : null));
   if (!st.jobs.length) body.append(h('div', { class: 'faint', style: { fontSize: '12.5px' } }, 'None yet. When a model starts one, it shows here with a Stop button, and you get a message when it finishes.'));
   // running first, then the queue in the order it will run, then what has finished (newest first)
   const ordered = [...st.jobs.filter((j) => j.status === 'running'), ...st.jobs.filter((j) => j.movable).reverse(), ...st.jobs.filter((j) => j.status !== 'running' && !j.movable)];
@@ -208,7 +209,7 @@ async function gpuPanel(anchor, refresh) {
   body.append(await templatesSection(anchor, st));
   body.append(await pipelinesSection(anchor));
   body.append(await historySection());
-  body.append(safeScheduleRow(st.safeState), budgetRow(st.budget), await morningRow(), await cleanupSection());
+  body.append(safeScheduleRow(st.safeState), budgetRow(st.budget), await morningRow(), await quietRow(), await cleanupSection());
   body.append(h('div', { class: 'row', style: { padding: '3px 0' } }, h('span', { style: { flex: 1 } }, 'Tell me about a job that'),
       (() => { const sel = h('select', { dataset: { alertSel: '1' }, onchange: async () => { await api('jobs:set', { alertDone: sel.value }); } }); [['all', 'finishes or fails'], ['failed', 'fails or stops'], ['off', 'never']].forEach(([v, l]) => sel.append(h('option', { value: v, selected: v === st.alertDone }, l))); return sel; })()),
     h('div', { class: 'row', style: { padding: '3px 0' } }, h('span', { style: { flex: 1 } }, 'Warn when a job prints nothing for'),
@@ -400,8 +401,9 @@ async function templatesSection(anchor, st) {
   const list = await api('jobtpl:list');
   const wrap = h('div', { dataset: { tplBox: '1' }, style: { marginTop: '12px' } }, h('div', { class: 'field-l', style: { margin: '0 0 4px' } }, 'Job templates'));
   if (!list.length) wrap.append(h('div', { class: 'faint', style: { fontSize: '12.5px' } }, 'Save a command you run often, such as “Episode render”, and start it with one click.'));
-  const start = async (t, night) => { try { const j = await api('jobtpl:run', { id: t.id, night }); toast(night ? 'Held until tonight' : 'Started'); if (j.late) toast(j.late); else if (j.warnings?.length) toast(j.warnings[0]); gpuPanel(anchor, true); } catch (e) { toast(cleanErr(e), 'err'); } };
+  const start = async (t, night) => { if (t.params && t.params.length) { paramsForm(t, night, () => gpuPanel(anchor, true)); return; } try { const j = await api('jobtpl:run', { id: t.id, night }); toast(night ? 'Held until tonight' : 'Started'); if (j.late) toast(j.late); else if (j.warnings?.length) toast(j.warnings[0]); gpuPanel(anchor, true); } catch (e) { toast(cleanErr(e), 'err'); } };
   for (const t of list) wrap.append(h('div', { class: 'row', dataset: { tpl: t.id }, style: { padding: '3px 0', gap: '6px' } }, h('b', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: t.command }, t.name),
+    t.params && t.params.length ? h('span', { class: 'faint', dataset: { tplParams: t.id }, style: { fontSize: '12px' }, title: 'Asks for these each time you run it' }, t.params.map((n) => '{' + n + '}').join(' ')) : null,
     t.retries ? h('span', { class: 'faint', dataset: { tplRetries: t.id }, style: { fontSize: '12px' }, title: `Tries again up to ${t.retries} time(s), ${t.retryWait} min apart` }, `↻${t.retries}`) : null,
     t.typical ? h('span', { class: 'faint', dataset: { tplTypical: t.id }, style: { fontSize: '12px' }, title: `Based on ${t.typical.runs} finished run(s): ${t.typical.min}–${t.typical.max} min` }, `~${t.typical.mins} min${t.typical.bytes ? ' · ' + fmtBytes(t.typical.bytes) : ''}`) : null,
     h('button', { class: 'btn sm ghost', dataset: { tplCheck: t.id }, title: 'Check the folder, scripts, disk space and ComfyUI without starting it', onclick: () => checkTemplate(t) }, 'Check'),
@@ -432,9 +434,89 @@ function templateForm(t, done) {
   const retries = h('select', { dataset: { tplRetriesSel: '1' } }); [[0, 'Never'], [1, 'Once'], [2, 'Up to twice'], [3, 'Up to 3 times']].forEach(([v, l]) => retries.append(h('option', { value: v, selected: v === (t?.retries || 0) }, l)));
   const wait = h('input', { type: 'number', min: 1, max: 240, value: t?.retryWait || 10, dataset: { tplWait: '1' } });
   modal({ title: t ? 'Edit template' : 'New job template', body: h('div', { style: { display: 'grid', gap: '10px' } },
-    field('Name', name), field('PowerShell command', command, 'Runs in the background with the graphics card to itself. Colibri is unloaded while it runs.'), field('Working folder', cwd), field('Where it writes its files (optional)', outDir, 'Lets A. I. Studio learn how much space a run uses and warn you before the disk is too full.'), field('Longest it may run (minutes)', minutes), field('If it fails, try again', retries, 'It carries on where it stopped when the script checks LS_JOB_RESUME.'), field('Wait before trying again (minutes)', wait),
+    field('Name', name), field('PowerShell command', command, 'Runs in the background with the graphics card to itself. Colibri is unloaded while it runs. Write {name} for a blank to fill in each time, like --episode {episode}.'), field('Working folder', cwd), field('Where it writes its files (optional)', outDir, 'Lets A. I. Studio learn how much space a run uses and warn you before the disk is too full.'), field('Longest it may run (minutes)', minutes), field('If it fails, try again', retries, 'It carries on where it stopped when the script checks LS_JOB_RESUME.'), field('Wait before trying again (minutes)', wait),
     h('label', { class: 'row', style: { gap: '8px' } }, comfy, h('span', {}, 'Start ComfyUI for it'))),
     buttons: [{ label: 'Cancel' }, { label: 'Save', primary: true, onclick: async () => { await api('jobtpl:save', { id: t?.id, name: name.value, command: command.value, cwd: cwd.value, minutes: +minutes.value, comfy: comfy.checked, retries: +retries.value, retryWait: +wait.value, outDir: outDir.value }); toast('Template saved'); done?.(); } }] });
+}
+
+// ---------- blanks in a template ----------
+function paramsForm(t, night, done) {
+  closePopover();
+  const inputs = (t.params || []).map((n) => h('input', { value: (t.last || {})[n] || '', placeholder: n, dataset: { param: n } }));
+  modal({ title: `${t.name}: fill in`, body: h('div', { dataset: { paramsForm: t.id }, style: { display: 'grid', gap: '10px' } },
+    ...(t.params || []).map((n, i) => field(n, inputs[i], i === 0 ? 'Last values are filled in. Letters, numbers, spaces and . _ - : \\ / , = + @ only.' : undefined))),
+  buttons: [{ label: 'Cancel' }, { label: night ? 'Hold until tonight' : 'Run', primary: true, onclick: async () => {
+    const values = {}; (t.params || []).forEach((n, i) => { values[n] = inputs[i].value; });
+    const j = await api('jobtpl:run', { id: t.id, night, values }); toast(night ? 'Held until tonight' : 'Started'); if (j.late) toast(j.late); done?.();
+  } }] });
+}
+
+// ---------- tonight's queue as a timeline ----------
+async function showTimeline(anchor) {
+  closePopover();
+  const box = h('div', { dataset: { timeline: '1' }, style: { display: 'grid', gap: '6px' } });
+  const hhmm = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const day = (t) => (new Date(t).toDateString() === new Date().toDateString() ? '' : new Date(t).toLocaleDateString([], { weekday: 'short' }) + ' ');
+  const pill = (txt, cls, key) => h('span', { class: 'pill ' + cls, dataset: { [key]: '1' } }, txt);
+  const draw = async () => {
+    const r = await api('jobs:timeline'); box.replaceChildren();
+    if (!r.items.length) { box.append(h('div', { class: 'faint' }, 'Nothing is waiting or running.')); return; }
+    const bits = [`Everything should be done about ${day(r.endsAt)}${hhmm(r.endsAt)}.`];
+    if (r.late) bits.push(`${r.late} job${r.late === 1 ? '' : 's'} will probably still be running at 7:00.`);
+    if (r.overLimit) bits.push(`${r.overLimit} may go over the daily time limit.`);
+    if (r.guess) bits.push(`${r.guess} ${r.guess === 1 ? 'has' : 'have'} never finished before, so the longest time allowed is used.`);
+    box.append(h('div', { class: r.late || r.overLimit ? 'notice' : 'faint', dataset: { tlSummary: '1' }, style: { fontSize: '13px' } }, bits.join(' ')));
+    const movers = r.items.filter((x) => x.movable);
+    for (const x of r.items) {
+      const mi = movers.indexOf(x), mv = async (dir) => { await api('jobs:move', { id: x.id, dir }); await draw(); };
+      box.append(h('div', { class: 'card row', dataset: { tlJob: x.id }, style: { padding: '6px 10px', gap: '8px', flexWrap: 'wrap' } },
+        h('span', { class: 'faint', style: { width: '170px', fontSize: '12.5px' } }, `${day(x.start)}${hhmm(x.start)} → ${day(x.end)}${hhmm(x.end)}`),
+        h('b', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, x.title),
+        h('span', { class: 'faint', style: { fontSize: '12px' } }, `${x.known ? '~' : 'up to '}${x.mins} min`),
+        x.status === 'running' ? pill('running', 'acc', 'tlRunning') : null,
+        x.late ? pill('past 7:00', 'err', 'tlLate') : null,
+        x.overLimit ? pill('over daily limit', 'warn', 'tlOver') : null,
+        x.movable ? h('button', { class: 'btn sm ghost', dataset: { tlUp: x.id }, disabled: mi === 0, onclick: () => mv(-1) }, '↑') : null,
+        x.movable ? h('button', { class: 'btn sm ghost', dataset: { tlDown: x.id }, disabled: mi === movers.length - 1, onclick: () => mv(1) }, '↓') : null));
+    }
+  };
+  await draw();
+  modal({ wide: true, title: 'Queue timeline', body: box, buttons: [{ label: 'Close' }] });
+}
+
+// ---------- quiet hours for alerts ----------
+async function quietRow() {
+  const q = await api('quiet:get');
+  const from = h('input', { type: 'time', value: q.from, dataset: { quietFrom: '1' } }), to = h('input', { type: 'time', value: q.to, dataset: { quietTo: '1' } });
+  const urg = h('input', { type: 'checkbox', checked: q.urgent, dataset: { quietUrgent: '1' } });
+  let sw;
+  const save = (on) => api('quiet:set', { on, from: from.value, to: to.value, urgent: urg.checked }).catch((e) => toast(cleanErr(e), 'err'));
+  sw = toggle(!!q.on, (v) => save(v)); sw.dataset.quietOn = '1';
+  const cur = () => sw.querySelector?.('input')?.checked ?? q.on;
+  from.onchange = to.onchange = urg.onchange = () => save(cur());
+  return h('div', { dataset: { quietRow: '1' }, style: { padding: '3px 0' } },
+    h('div', { class: 'row', style: { gap: '6px', flexWrap: 'wrap' } }, h('span', { style: { flex: 1 } }, 'Quiet hours for alerts, from'), from, h('span', {}, 'to'), to, sw),
+    h('label', { class: 'row', style: { gap: '8px', fontSize: '12.5px' } }, urg, h('span', {}, 'Still tell me about approvals and failures')),
+    h('div', { class: 'faint', dataset: { quietNote: '1' }, style: { fontSize: '12px' } }, `Other alerts wait for the morning report${q.held ? ` (${q.held} held so far)` : ''}. Applies to the phone and to desktop pop-ups.`));
+}
+
+// ---------- going back to an older version ----------
+async function fillRollback(box) {
+  const st = await api('rollback:state');
+  const mbs = (b) => Math.round(b / 1048576) + ' MB';
+  const goBack = async () => { if (!(await confirmBox(`Go back to ${st.previous.version}?`, `A. I. Studio closes, installs ${st.previous.version} and opens it again. Your chats and settings stay. Updates will skip ${st.current} until you choose Update again.`, 'Go back', true))) return; try { await api('rollback:run'); toast('Going back…'); } catch (e) { toast(cleanErr(e), 'err'); } };
+  const lookOnline = async () => {
+    try {
+      const info = await api('rollback:find');
+      if (!(await confirmBox(`Download ${info.version}?`, `${info.name}, about ${mbs(info.size)}, from this app’s GitHub releases. It is only downloaded; nothing is installed until you choose Go back.`, 'Download', false))) return;
+      toast('Downloading…'); await api('rollback:download', { info }); toast('Downloaded'); fillRollback(box);
+    } catch (e) { toast(cleanErr(e), 'err'); }
+  };
+  box.replaceChildren(h('div', { class: 'row', dataset: { rollbackRow: '1' }, style: { gap: '8px', flexWrap: 'wrap', padding: '6px 0' } },
+    h('div', { style: { flex: 1, minWidth: '200px' } }, h('div', {}, 'Previous version'),
+      h('div', { class: 'faint', dataset: { rollbackNote: '1' }, style: { fontSize: '12.5px' } }, st.previous ? `Version ${st.previous.version} is kept on this PC. If this version fails to start twice in a row, you are offered it.` : 'No older version is kept on this PC yet.' + (st.canDownload ? ' You can fetch the one before this from GitHub.' : ''))),
+    st.previous ? h('button', { class: 'btn', dataset: { rollbackGo: '1' }, onclick: goBack }, `Go back to ${st.previous.version}`) : (st.canDownload ? h('button', { class: 'btn', dataset: { rollbackFind: '1' }, onclick: lookOnline }, 'Find previous version') : null),
+    st.skipping ? h('button', { class: 'btn sm ghost', dataset: { rollbackUnskip: '1' }, title: `Updates are skipping ${st.skipping}`, onclick: async () => { await api('rollback:unskip'); fillRollback(box); } }, `Update to ${st.skipping} again`) : null));
 }
 
 // ---------- search everything ----------
