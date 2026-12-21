@@ -67,3 +67,6 @@ mark { background: #f5d76e; color: #1a1a1a; border-radius: 3px; padding: 0 2px; 
 button.listening { background: #7a2b2b; border-color: #c0504d; }
 [data-chatbar] { margin: 0 0 8px; gap: 8px; }
 #foot .row > .btn:not(.primary):not(.danger) { padding-left: 10px; padding-right: 10px; min-width: 0; }
+
+.media { display: grid; gap: 8px; margin: 6px 0 14px; }
+.media img, .media video { max-width: 100%; max-height: 70vh; border-radius: 12px; background: var(--panel2); display: block; }

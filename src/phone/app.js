@@ -444,11 +444,33 @@ function markHits(root, term) {
   return first;
 }
 
+// pictures and videos the model made: fetched with the pairing key, shown from a local blob
+const mediaCache = new Map();
+function mediaEl(list) {
+  return h('div', { class: 'media' }, (list || []).map((g) => {
+    const vid = g.kind === 'video';
+    const el = vid ? h('video', { controls: true, loop: true, muted: true, playsinline: true, preload: 'metadata', title: g.prompt || '' }) : h('img', { alt: g.prompt || 'Picture', title: g.prompt || '' });
+    const note = h('div', { class: 'muted' }, vid ? 'Loading video…' : 'Loading picture…');
+    const wrap = h('div', { class: 'gen' }, note, el);
+    el.hidden = true;
+    (async () => {
+      try {
+        if (!mediaCache.has(g.file)) {
+          const r = await fetch('/api/media', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + P.token }, body: JSON.stringify({ file: g.file }) });
+          if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Could not load it.');
+          mediaCache.set(g.file, URL.createObjectURL(await r.blob()));
+        }
+        el.src = mediaCache.get(g.file); el.hidden = false; note.remove();
+      } catch (e) { note.textContent = (vid ? 'Video' : 'Picture') + ' not shown: ' + (e.message || 'could not load'); }
+    })();
+    return wrap;
+  }));
+}
 function bubble(m) {
   if (m.role === 'user') return h('div', { class: 'msg user' }, m.content, m.pictures ? h('div', { class: 'muted' }, `${m.pictures} picture(s)`) : null, m.files?.length ? h('div', { class: 'muted' }, m.files.join(', ')) : null);
-  if (m.role === 'tool') return h('details', { class: 'msg tool' }, h('summary', {}, `Used ${String(m.name || 'a tool').replace('__', ' · ')}`), h('pre', {}, m.content));
+  if (m.role === 'tool') { const d = h('details', { class: 'msg tool' }, h('summary', {}, `Used ${String(m.name || 'a tool').replace('__', ' · ')}`), h('pre', {}, m.content)); return m.media?.length ? h('div', {}, d, mediaEl(m.media)) : d; }
   if (m.role === 'error') return h('div', { class: 'msg err' }, m.content);
-  return h('div', { class: 'msg' }, m.content ? h('div', { html: md(m.content) }) : null, m.made?.length ? h('div', { class: 'muted' }, `Made a ${m.made[0]}. Open it on your PC.`) : null);
+  return h('div', { class: 'msg' }, m.content ? h('div', { html: md(m.content) }) : null, m.media?.length ? mediaEl(m.media) : m.made?.length ? h('div', { class: 'muted' }, `Made a ${m.made[0]}. Open it on your PC.`) : null);
 }
 const atBottom = () => { const m = $('#main'); return m.scrollHeight - m.scrollTop - m.clientHeight < 80; };
 const toBottom = () => { const m = $('#main'); m.scrollTop = m.scrollHeight; };

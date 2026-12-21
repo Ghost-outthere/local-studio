@@ -77,6 +77,7 @@ function message(m) {
     pictures: m.images?.length || undefined,
     files: m.files?.map((f) => f.name),
     made: m.gen?.map((g) => g.kind || 'picture'),
+    media: m.gen?.filter((g) => g && g.file).slice(0, 8).map((g) => ({ file: path.basename(String(g.file)), kind: g.kind === 'video' ? 'video' : 'image', prompt: clip(g.prompt, 200), w: g.width, h: g.height })),
   };
 }
 const shellBlocked = () => !deps.settings().remoteShell;
@@ -476,7 +477,7 @@ const PAGES = {
 };
 const HEADERS = {
   'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY', 'cache-control': 'no-store',
-  'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'",
+  'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'",
 };
 const answer = (res, status, type, body) => { res.writeHead(status, { ...HEADERS, 'content-type': type + (type.startsWith('image/') ? '' : '; charset=utf-8') }); res.end(body); };
 const json = (res, status, o) => answer(res, status, 'application/json', JSON.stringify(o ?? null));
@@ -526,6 +527,19 @@ function tidy(queued) {
   for (const n of names) { const f = path.join(uploads(), n); try { if (!used.has(path.resolve(f)) && Date.now() - fs.statSync(f).mtimeMs > 86400000) fs.unlinkSync(f); } catch {} }
 }
 
+// a picture or video the model made, shown in the phone's chat; only files in the images folder, by plain name
+const MEDIA = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.mp4': 'video/mp4', '.webm': 'video/webm' };
+function sendMedia(res, { file }) {
+  const name = path.basename(need(file, 'The file')), type = MEDIA[path.extname(name).toLowerCase()];
+  if (!type) throw new Refused(400, 'That is not a picture or video.');
+  const f = deps.mediaPath(name);
+  let st; try { st = fs.statSync(f); } catch {}
+  if (!st || !st.isFile()) throw new Refused(404, 'That file is no longer on the PC.');
+  if (st.size > 200 * 1024 * 1024) throw new Refused(413, 'That file is too large to show on the phone.');
+  res.writeHead(200, { ...HEADERS, 'content-type': type, 'content-length': st.size, 'cache-control': 'private, max-age=3600' });
+  fs.createReadStream(f).on('error', () => res.end()).pipe(res);
+}
+
 async function handle(req, res) {
   try {
     checkHost(req);
@@ -549,6 +563,7 @@ async function handle(req, res) {
       const dev = who(req);
       if (url.pathname === '/api/upload') return json(res, 200, await receiveVideo(req, url));
       if (url.pathname === '/api/sendFile') return json(res, 200, await receiveDoc(req, url));
+      if (url.pathname === '/api/media') return sendMedia(res, await readJson(req));
       const name = url.pathname.replace('/api/', '');
       if (url.pathname.startsWith('/api/') && Object.hasOwn(routes, name)) return json(res, 200, await routes[name](await readJson(req), dev));
     }

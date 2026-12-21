@@ -1658,6 +1658,7 @@ function startPhoneAccess() {
     runningIds: () => [...runs.keys()], approvals: () => [...pending.values()].map((p) => p.req),
     changed: () => send('remote:changed'),
     fetch: (u, o) => net.fetch(u, o), // not the plain one: antivirus that inspects HTTPS breaks that one
+    mediaPath: (f) => comfy.filePath(f),
     external: (chatId) => send('chat:external', { chatId }), // the window reloads a chat the phone wrote in
   });
   if (store.getSettings().remoteEnabled) phoneSwitch(true).catch((e) => log('ERROR', 'phone access: ' + e.message));
