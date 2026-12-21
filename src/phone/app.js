@@ -304,6 +304,7 @@ function askCard(a, showChat) {
   return h('div', { class: 'card ask' },
     h('b', {}, `${a.connector}: ${a.tool}`),
     h('div', { class: 'muted' }, `Wants to ${a.risk === 'read' ? 'read data' : 'take an action'} on your PC.`),
+    a.why ? h('div', { class: 'pill warn', dataset: { askWhy: '1' } }, a.why) : null,
     h('pre', {}, a.args),
     a.blocked ? h('div', { class: 'muted' }, 'Shell commands can only be approved on the PC.') : null,
     h('div', { class: 'row' },
@@ -853,7 +854,7 @@ async function viewModels() {
   }
   const tpls = await attempt(() => call('jobTemplates'));
   if (tpls?.length && P.tab === 'models') main.append(h('div', { class: 'card stack', dataset: { phoneTpl: '1' } }, h('b', {}, 'Job templates'),
-    ...tpls.map((t) => h('div', { class: 'row' }, h('span', { class: 'grow one' }, t.name), h('button', { class: 'btn sm', dataset: { tplRun: t.id }, onclick: () => attempt(async () => { await call('jobTemplateRun', { id: t.id }); toast('Started'); await viewModels(); }) }, 'Run'), h('button', { class: 'btn sm', onclick: () => attempt(async () => { await call('jobTemplateRun', { id: t.id, night: true }); toast('Held until tonight'); await viewModels(); }) }, 'Tonight')))));
+    ...tpls.map((t) => h('div', { class: 'row' }, h('span', { class: 'grow one' }, t.name + (t.typical ? ' · ~' + t.typical.mins + ' min' : '')), h('button', { class: 'btn sm ghost', dataset: { tplCheck: t.id }, onclick: () => attempt(async () => { const r = await call('jobTemplateCheck', { id: t.id }); toast(r.ok ? (r.warnings.length ? 'Ready, but: ' + r.warnings[0] : 'Ready to run') : 'Would not start: ' + r.blockers[0]); }) }, 'Check'), h('button', { class: 'btn sm', dataset: { tplRun: t.id }, onclick: () => attempt(async () => { const r = await call('jobTemplateRun', { id: t.id }); toast('Started'); await viewModels(); }) }, 'Run'), h('button', { class: 'btn sm', onclick: () => attempt(async () => { const r = await call('jobTemplateRun', { id: t.id, night: true }); toast(r?.late || 'Held until tonight'); await viewModels(); }) }, 'Tonight')))));
   const loaded = models.filter((m) => m.loaded);
   main.append(h('h3', {}, 'In memory now'), ...(loaded.length ? loaded.map((m) => h('div', { class: 'card row' }, h('span', { class: 'grow one' }, m.display),
     h('button', { class: 'btn sm', onclick: () => attempt(async () => { if (!(await confirmBox('Unload this model?', m.provider === 'colibri' ? 'This stops Colibri.' : 'It loads again the next time you use it.', 'Unload', false))) return; await call('unload', { name: m.name }); await viewModels(); }) }, 'Unload'))) : [h('div', { class: 'muted' }, 'Nothing is loaded.')]));

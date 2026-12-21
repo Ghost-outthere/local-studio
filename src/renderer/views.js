@@ -1151,6 +1151,9 @@ async function viewSettings() {
         };
         draw(); return box;
       })(),
+      row('Save my settings to a file', 'Job templates, project presets, safe mode hours, GPU and alert choices and shell limits, in one small file for a new PC or a reinstall. No chats, connectors or keys are in it.', h('div', { class: 'row', style: { gap: '6px' } },
+        h('button', { class: 'btn', dataset: { exportLite: '1' }, onclick: async () => { try { const r = await api('settings:exportLite'); if (r) toast(`Saved ${r.templates} template(s) and ${r.presets} project preset(s).`); } catch (e) { toast(cleanErr(e), 'err'); } } }, icon('download', 14), 'Save…'),
+        h('button', { class: 'btn', dataset: { importLite: '1' }, onclick: async () => { try { const r = await api('settings:importLite'); if (r) { toast(`Loaded ${r.keys.length} groups of settings.`); refreshSafeChip(); } } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Load…'))),
       row('Export a backup', 'Saves your chats, memory, prompts, connectors, schedules and skills to one file. It contains your connector keys, so keep it private. Library indexes and plugins are not included.', h('button', { class: 'btn', onclick: async () => { try { const r = await api('backup:export'); if (r) toast(`Saved ${r.chats} chats, ${r.skills} skills and ${r.connectors} connectors.`); } catch (e) { toast(cleanErr(e), 'err'); } } }, icon('download', 14), 'Export…')),
       row('Restore one chat', 'Pick a chat from one of the daily backups, or from a backup file, and bring just that chat back. A chat you still have is kept, and the old one comes back as a copy.', h('button', { class: 'btn', onclick: restoreChatDialog }, icon('refresh', 14), 'Choose a chat…')),
       row('Restore from a backup', 'Adds what is missing; nothing you already have is overwritten or deleted.', h('button', { class: 'btn', onclick: async () => {

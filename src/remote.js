@@ -82,7 +82,7 @@ function message(m) {
 const shellBlocked = () => !deps.settings().remoteShell;
 const without = () => (shellBlocked() ? ['shell'] : []);
 function approvals() {
-  return deps.approvals().map((a) => ({ id: a.id, chatId: a.chatId, connector: a.connector, tool: a.tool, args: clip(JSON.stringify(a.args || {}, null, 2), 4000), risk: a.risk, blocked: shellBlocked() && String(a.name).startsWith('shell__') }));
+  return deps.approvals().map((a) => ({ id: a.id, chatId: a.chatId, connector: a.connector, tool: a.tool, args: clip(JSON.stringify(a.args || {}, null, 2), 4000), risk: a.risk, why: a.why || '', safe: !!a.safe, blocked: shellBlocked() && String(a.name).startsWith('shell__') }));
 }
 const need = (v, what) => { if (typeof v !== 'string' || !v) throw new Refused(400, what + ' is missing.'); return v; };
 const chatOf = (id) => { const c = deps.chat(need(id, 'The chat')); if (!c) throw new Refused(404, 'That chat no longer exists.'); return c; };
@@ -249,7 +249,9 @@ const routes = {
   gpuFree: async () => deps.call('gpu:free', {}),
   jobStop: async ({ id }) => deps.call('jobs:stop', { id: need(id, 'The job') }),
   jobTemplates: async () => deps.call('jobtpl:list'),
-  jobTemplateRun: async ({ id, night }) => { await deps.call('jobtpl:run', { id: need(id, 'The template'), night: !!night }); return true; },
+  jobTemplateRun: async ({ id, night }) => { const r = await deps.call('jobtpl:run', { id: need(id, 'The template'), night: !!night }); return { late: r.late || '' }; },
+  jobTemplateCheck: async ({ id }) => deps.call('jobtpl:check', { id: need(id, 'The template') }),
+  safeState: async () => deps.call('safe:state'),
   // the phone can switch safe mode on, but only the PC can switch it off
   safeMode: async ({ on } = {}) => { if (on === false) throw new Refused(403, 'Safe mode can only be switched off on the PC.'); return on === true ? deps.call('safe:set', { on: true }) : deps.call('safe:get'); },
   searchAll: async ({ q }) => { const r = await deps.call('search:all', { q: String(q || '').slice(0, 100) }); const cut = (a) => a.slice(0, 12).map((x) => ({ ...x, snippet: clip(x.snippet, 200) })); return { chats: cut(r.chats), tools: cut(r.tools), audit: cut(r.audit), jobs: cut(r.jobs) }; },
@@ -436,7 +438,7 @@ function event(channel, p) {
     if (p.type === 'error') { phoneRuns.delete(p.chatId); alert('replies', 'A reply failed', 'Tap to open the chat.', { chatId: p.chatId }); }
     else if (p.type === 'done' || p.type === 'stopped') { phoneRuns.delete(p.chatId); if (p.type === 'done' && Date.now() - began > 15000) alert('replies', 'Your reply is ready', 'Tap to open the chat.', { chatId: p.chatId }); }
   }
-  if (channel === 'tool:request') alert('approvals', 'Needs your OK', `${p.connector}: ${p.tool}`, { chatId: p.chatId }, 'high');
+  if (channel === 'tool:request') alert('approvals', p.safe ? 'Safe mode: needs your OK' : 'Needs your OK', `${p.connector}: ${p.tool}`, { chatId: p.chatId }, 'high');
   if (channel === 'chat:event') {
     const id = p.chatId;
     if (p.type === 'start') live.set(id, { content: '', thinking: '', status: '', notices: [] });

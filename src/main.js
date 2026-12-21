@@ -142,7 +142,7 @@ function startRun(chat, without) {
 }
 
 function askApproval(chat, req, signal) {
-  if (allowed.get(chat.id)?.has(req.key) && !store.getSettings().safeMode) return Promise.resolve('allow');
+  if (allowed.get(chat.id)?.has(req.key) && !safemode.active()) return Promise.resolve('allow');
   const id = store.uid();
   return new Promise((resolve) => {
     pending.set(id, { resolve, chatId: chat.id, key: req.key, req: { id, chatId: chat.id, ...req } });
@@ -1169,7 +1169,7 @@ handle('audit:clear', () => { audit.clear(); return true; });
 handle('undo:restore', ({ id, force }) => { const r = undo.restore(id, { force: !!force }); if (r.ok) send('chats:changed'); return r; });
 handle('undo:restoreTurn', ({ turn, force }) => { const r = undo.restoreTurn(turn, { force: !!force }); send('chats:changed'); return r; });
 handle('undo:forChat', ({ id }) => undo.forChat(id));
-handle('gpu:status', async () => ({ ...(await gpu.status()), jobs: jobs.list().slice(0, 12), runningJobs: jobs.active(), stallMin: Number.isFinite(+store.getSettings().jobStallMin) ? +store.getSettings().jobStallMin : 20, alertDone: store.getSettings().jobAlertDone || 'all', safe: !!store.getSettings().safeMode, autoResume: !!store.getSettings().jobsAutoResume, nightHour: Number.isFinite(+store.getSettings().jobsNightHour) ? +store.getSettings().jobsNightHour : 2 }));
+handle('gpu:status', async () => ({ ...(await gpu.status()), jobs: jobs.list().slice(0, 12), runningJobs: jobs.active(), stallMin: Number.isFinite(+store.getSettings().jobStallMin) ? +store.getSettings().jobStallMin : 20, alertDone: store.getSettings().jobAlertDone || 'all', safe: !!store.getSettings().safeMode, safeState: safemode.state(), autoResume: !!store.getSettings().jobsAutoResume, nightHour: Number.isFinite(+store.getSettings().jobsNightHour) ? +store.getSettings().jobsNightHour : 2 }));
 handle('gpu:test', () => gpu.selfTest({ chatRunning: () => runs.size > 0, notice: (t) => log('INFO', 'GPU test: ' + t) }).finally(() => send('gpu:changed')));
 handle('undo:restoreGroup', ({ group, force }) => undo.restoreGroup(String(group), { force: !!force }));
 handle('gpu:free', ({ force } = {}) => gpu.freeNow({ force: !!force }));
@@ -1178,7 +1178,10 @@ handle('jobs:list', () => jobs.list());
 handle('jobs:check', ({ command, cwd, start_comfyui }) => require('./preflight').check({ command, cwd, comfy: start_comfyui !== false }));
 // ---- job templates: a named command that starts with one click ----
 const tplList = () => store.getSettings().jobTemplates || [];
-handle('jobtpl:list', () => tplList());
+handle('jobtpl:list', () => tplList().map((t) => ({ ...t, typical: require('./jobhistory').typical(t.name) })));
+handle('jobs:history', () => require('./jobhistory').list(25));
+handle('jobs:typical', ({ title }) => require('./jobhistory').typical(title));
+handle('jobtpl:check', async ({ id }) => { const t = tplList().find((x) => x.id === id); if (!t) throw new Error('That template is gone.'); return { name: t.name, ...(await require('./preflight').check({ command: t.command, cwd: t.cwd, comfy: t.comfy })) }; });
 handle('jobtpl:save', ({ id, name, command, cwd, minutes, comfy }) => {
   name = String(name || '').trim().slice(0, 60); command = String(command || '').trim();
   if (!name) throw new Error('Give the template a name.');
@@ -1191,12 +1194,61 @@ handle('jobtpl:save', ({ id, name, command, cwd, minutes, comfy }) => {
 handle('jobtpl:delete', ({ id }) => { store.setSettings({ jobTemplates: tplList().filter((x) => x.id !== id) }); send('gpu:changed'); return true; });
 handle('jobtpl:run', ({ id, night }) => {
   const t = tplList().find((x) => x.id === id); if (!t) throw new Error('That template is gone.');
-  return jobs.start({ command: t.command, cwd: t.cwd, minutes: t.minutes, start_comfyui: t.comfy, title: t.name, runAt: night ? jobs.tonight() : 0 });
+  const typ = require('./jobhistory').typical(t.name), at = night ? jobs.tonight() : 0;
+  const j = jobs.start({ command: t.command, cwd: t.cwd, minutes: t.minutes, start_comfyui: t.comfy, title: t.name, runAt: at });
+  // will a night run be finished by morning? (it starts at the night hour; morning is 7:00)
+  let late = '';
+  if (at && typ) { const end = at + typ.mins * 60000, morning = new Date(at); morning.setHours(7, 0, 0, 0); if (morning.getTime() <= at) morning.setDate(morning.getDate() + 1); if (end > morning.getTime()) late = `It usually takes about ${typ.mins} minutes, so it will probably still be running at 7:00.`; }
+  return { ...j, typical: typ, late };
 });
 handle('jobtpl:fromJob', ({ jobId, name }) => { const j = jobs.get(jobId); if (!j) throw new Error('That job is no longer on the list.'); const cwd = (jobs.raw ? jobs.raw(jobId)?.cwd : '') || ''; return handlers.get('jobtpl:save')({ name: name || j.title.replace(/ \((?:retry|resumed) \d+\)$/, ''), command: j.command, cwd, minutes: jobs.raw ? jobs.raw(jobId)?.minutes : 60, comfy: jobs.raw ? jobs.raw(jobId)?.comfy : true }); });
+// ---- settings only: a small file to carry to a new PC (no chats, no connectors, no keys) ----
+const LITE_KEYS = ['jobTemplates', 'projectPresets', 'safeSchedule', 'jobStallMin', 'jobAlertDone', 'jobsNightHour', 'jobsAutoResume', 'colibriIdleMin', 'gpuHandoff', 'comfyEnabled', 'comfyDir', 'builtin'];
+const stripSecrets = (v) => JSON.parse(JSON.stringify(v, (k, x) => (/key|token|secret|password/i.test(k) && typeof x === 'string' ? undefined : x)));
+handle('settings:exportLite', async ({ path: file } = {}) => {
+  if (!file) { const r = await dialog.showSaveDialog(win, { defaultPath: `ai-studio-settings-${new Date().toISOString().slice(0, 10)}.json`, filters: [{ name: 'A. I. Studio settings', extensions: ['json'] }] }); if (r.canceled || !r.filePath) return null; file = r.filePath; }
+  const s = store.getSettings(), out = {};
+  for (const k of LITE_KEYS) if (s[k] !== undefined) out[k] = stripSecrets(s[k]);
+  fs.writeFileSync(file, JSON.stringify({ app: 'A. I. Studio settings', version: 1, saved: Date.now(), settings: out }, null, 2));
+  return { file, keys: Object.keys(out), templates: (out.jobTemplates || []).length, presets: Object.keys(out.projectPresets || {}).length };
+});
+handle('settings:importLite', async ({ path: file } = {}) => {
+  if (!file) { const r = await dialog.showOpenDialog(win, { title: 'Choose a settings file', properties: ['openFile'], filters: [{ name: 'A. I. Studio settings', extensions: ['json'] }] }); if (r.canceled || !r.filePaths[0]) return null; file = r.filePaths[0]; }
+  let d; try { d = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { throw new Error('That file is not a settings file.'); }
+  if (!d || d.app !== 'A. I. Studio settings' || typeof d.settings !== 'object') throw new Error('That file is not an A. I. Studio settings file.');
+  const patch = {}, took = [];
+  for (const k of LITE_KEYS) if (d.settings[k] !== undefined) {
+    let v = stripSecrets(d.settings[k]);
+    if (k === 'jobTemplates') v = (Array.isArray(v) ? v : []).filter((t) => t && t.name && t.command).map((t) => ({ id: String(t.id || store.uid()), name: String(t.name).slice(0, 60), command: String(t.command), cwd: String(t.cwd || ''), minutes: Math.max(1, Math.min(240, Math.round(+t.minutes || 60))), comfy: t.comfy !== false }));
+    if (k === 'safeSchedule') v = safemode.clean(v);
+    if (k === 'jobTemplates') { const have = tplList(), ids = new Set(have.map((t) => t.id)); v = [...have, ...v.filter((t) => !ids.has(t.id))]; }
+    patch[k] = v; took.push(k);
+  }
+  if (!took.length) throw new Error('That file has no settings in it.');
+  store.setSettings(patch); safeTick(true); send('gpu:changed');
+  activity.add('task', `Settings loaded from a file (${took.length} groups)`);
+  return { keys: took };
+});
 // ---- safe mode ----
-handle('safe:get', () => !!store.getSettings().safeMode);
-handle('safe:set', ({ on }) => { store.setSettings({ safeMode: !!on }); activity.add('task', on ? 'Safe mode turned on: every action asks first' : 'Safe mode turned off'); send('safe:changed'); return !!on; });
+const safemode = require('./safemode');
+handle('safe:get', () => safemode.active());
+handle('safe:state', () => safemode.state());
+handle('safe:schedule', ({ on, from, to }) => {
+  const cur = safemode.schedule(), next = safemode.clean({ on: on === undefined ? cur.on : on, from: from ?? cur.from, to: to ?? cur.to });
+  store.setSettings({ safeSchedule: next }); safeTick(true);
+  activity.add('task', next.on ? `Safe mode will switch on by itself from ${next.from} to ${next.to}` : 'Safe mode schedule turned off');
+  return safemode.state();
+});
+let lastSafe = null;
+function safeTick(force) {
+  const now = safemode.active();
+  if (lastSafe !== null && now !== lastSafe) activity.add('task', now ? 'Safe mode switched on (scheduled hours)' : 'Safe mode switched off (scheduled hours ended)');
+  if (force || now !== lastSafe) send('safe:changed');
+  lastSafe = now;
+}
+safeTick(false);
+if (!process.env.LS_TEST) setInterval(() => safeTick(false), 30000);
+handle('safe:set', ({ on }) => { store.setSettings({ safeMode: !!on }); safeTick(true); activity.add('task', on ? 'Safe mode turned on: every action asks first' : 'Safe mode turned off'); send('safe:changed'); return !!on; });
 // ---- search everything: messages, tool results, the audit log and GPU jobs ----
 handle('search:all', ({ q }) => {
   q = String(q || '').trim().toLowerCase();
@@ -1277,6 +1329,7 @@ function jobStalled(j) {
   if (Notification.isSupported() && !process.env.LS_TEST) { try { const n = new Notification({ title: 'GPU job may be stuck', body: text, icon: appIcon() }); n.on('click', showWin); n.show(); } catch {} }
 }
 function jobFinished(j, did) {
+  try { require('./jobhistory').record(j); } catch {}
   const word = { done: 'finished', failed: 'failed', stopped: 'was stopped', interrupted: 'was interrupted' }[j.status] || j.status;
   log(j.status === 'failed' ? 'ERROR' : 'INFO', `gpu job "${j.title}" ${word}`);
   activity.add('task', `GPU job “${j.title}” ${word}`, j.chatId || undefined);

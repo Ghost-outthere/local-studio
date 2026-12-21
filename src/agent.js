@@ -324,7 +324,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
           let needsOk = t.approval === 'ask' || (t.approval === 'smart' && t.risk !== 'read');
           // this chat's own limits on shell commands
           const pol = shellpolicy.check(chat, t.connectorId, t.tool, tc.args || {});
-          const safe = !!store.getSettings().safeMode; // safe mode: everything that changes something asks, whatever the limits say
+          const safe = require('./safemode').active(); // safe mode: everything that changes something asks, whatever the limits say
           if (safe && t.risk !== 'read') needsOk = true;
           if (pol.action === 'deny') { decision = 'deny'; needsOk = false; policyNote = pol.reason; }
           else if (pol.action === 'auto' && !unattended && !safe) { needsOk = false; decision = 'auto'; }

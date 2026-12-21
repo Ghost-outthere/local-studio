@@ -201,6 +201,8 @@ async function gpuPanel(anchor, refresh) {
     h('div', { class: 'row', style: { padding: '3px 0' } }, h('span', { style: { flex: 1 } }, 'Unload Colibri when idle for'),
       (() => { const sel = h('select', { dataset: { idleSel: '1' }, onchange: async () => { await api('gpu:set', { idleMin: +sel.value }); toast(+sel.value ? `Colibri will unload after ${sel.value} idle minutes. It starts again when you use it.` : 'Colibri stays loaded'); } }); [[0, 'Never'], [5, '5 minutes'], [10, '10 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, '1 hour']].forEach(([v, l]) => sel.append(h('option', { value: v, selected: v === st.idleMin }, l))); return sel; })()));
   body.append(await templatesSection(anchor, st));
+  body.append(await historySection());
+  body.append(safeScheduleRow(st.safeState));
   body.append(h('div', { class: 'row', style: { padding: '3px 0' } }, h('span', { style: { flex: 1 } }, 'Tell me about a job that'),
       (() => { const sel = h('select', { dataset: { alertSel: '1' }, onchange: async () => { await api('jobs:set', { alertDone: sel.value }); } }); [['all', 'finishes or fails'], ['failed', 'fails or stops'], ['off', 'never']].forEach(([v, l]) => sel.append(h('option', { value: v, selected: v === st.alertDone }, l))); return sel; })()),
     h('div', { class: 'row', style: { padding: '3px 0' } }, h('span', { style: { flex: 1 } }, 'Warn when a job prints nothing for'),
@@ -260,19 +262,50 @@ function startSafeChip() {
   window.ls.on('safe:changed', () => refreshSafeChip());
 }
 
+// ---------- safe mode hours ----------
+function safeScheduleRow(ss) {
+  const sch = ss?.schedule || { on: false, from: '22:00', to: '07:00' };
+  const from = h('input', { type: 'time', value: sch.from, dataset: { safeFrom: '1' } }), to = h('input', { type: 'time', value: sch.to, dataset: { safeTo: '1' } });
+  const save = (on) => api('safe:schedule', { on, from: from.value, to: to.value }).then(() => refreshSafeChip());
+  const sw = toggle(!!sch.on, (v) => save(v));
+  sw.dataset.safeSched = '1';
+  from.onchange = to.onchange = () => save(sw.querySelector?.('input')?.checked ?? sch.on);
+  return h('div', { class: 'row', dataset: { safeSchedule: '1' }, style: { padding: '3px 0', gap: '6px', flexWrap: 'wrap' } }, h('span', { style: { flex: 1 } }, 'Switch safe mode on by itself from'), from, h('span', {}, 'to'), to, sw);
+}
+
+// ---------- job history ----------
+async function historySection() {
+  const list = await api('jobs:history');
+  const wrap = h('div', { dataset: { histBox: '1' }, style: { marginTop: '12px' } }, h('div', { class: 'field-l', style: { margin: '0 0 4px' } }, 'Recent runs'));
+  if (!list.length) { wrap.append(h('div', { class: 'faint', style: { fontSize: '12.5px' } }, 'Finished jobs will be listed here with how long they took.')); return wrap; }
+  for (const x of list.slice(0, 8)) wrap.append(h('div', { class: 'row', dataset: { hist: '1' }, style: { padding: '2px 0', fontSize: '12.5px' } }, h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, x.title), h('span', { class: 'faint' }, `${x.status} · ${x.mins} min · ${ago(x.ended)}`)));
+  return wrap;
+}
+
 // ---------- job templates ----------
 async function templatesSection(anchor, st) {
   const list = await api('jobtpl:list');
   const wrap = h('div', { dataset: { tplBox: '1' }, style: { marginTop: '12px' } }, h('div', { class: 'field-l', style: { margin: '0 0 4px' } }, 'Job templates'));
   if (!list.length) wrap.append(h('div', { class: 'faint', style: { fontSize: '12.5px' } }, 'Save a command you run often, such as “Episode render”, and start it with one click.'));
-  const start = async (t, night) => { try { const j = await api('jobtpl:run', { id: t.id, night }); toast(night ? 'Held until tonight' : 'Started'); if (j.warnings?.length) toast(j.warnings[0]); gpuPanel(anchor, true); } catch (e) { toast(cleanErr(e), 'err'); } };
+  const start = async (t, night) => { try { const j = await api('jobtpl:run', { id: t.id, night }); toast(night ? 'Held until tonight' : 'Started'); if (j.late) toast(j.late); else if (j.warnings?.length) toast(j.warnings[0]); gpuPanel(anchor, true); } catch (e) { toast(cleanErr(e), 'err'); } };
   for (const t of list) wrap.append(h('div', { class: 'row', dataset: { tpl: t.id }, style: { padding: '3px 0', gap: '6px' } }, h('b', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: t.command }, t.name),
+    t.typical ? h('span', { class: 'faint', dataset: { tplTypical: t.id }, style: { fontSize: '12px' }, title: `Based on ${t.typical.runs} finished run(s): ${t.typical.min}–${t.typical.max} min` }, `~${t.typical.mins} min`) : null,
+    h('button', { class: 'btn sm ghost', dataset: { tplCheck: t.id }, title: 'Check the folder, scripts, disk space and ComfyUI without starting it', onclick: () => checkTemplate(t) }, 'Check'),
     h('button', { class: 'btn sm', dataset: { tplRun: t.id }, onclick: () => start(t, false) }, 'Run'),
     h('button', { class: 'btn sm', dataset: { tplNight: t.id }, onclick: () => start(t, true) }, 'Tonight'),
     h('button', { class: 'btn sm ghost', dataset: { tplEdit: t.id }, onclick: () => templateForm(t, () => gpuPanel(anchor, true)) }, 'Edit'),
     h('button', { class: 'btn sm ghost', dataset: { tplDel: t.id }, onclick: async () => { await api('jobtpl:delete', { id: t.id }); gpuPanel(anchor, true); } }, '✕')));
   wrap.append(h('button', { class: 'btn sm', dataset: { tplNew: '1' }, style: { marginTop: '6px' }, onclick: () => templateForm(null, () => gpuPanel(anchor, true)) }, 'New template'));
   return wrap;
+}
+async function checkTemplate(t) {
+  try {
+    const r = await api('jobtpl:check', { id: t.id });
+    const lines = [...r.blockers.map((b) => ['✗', b]), ...r.warnings.map((w) => ['!', w])];
+    modal({ title: `Check “${t.name}”`, body: h('div', { dataset: { tplCheckResult: r.ok ? 'ok' : 'blocked' }, style: { display: 'grid', gap: '6px' } },
+      h('b', {}, r.ok ? (r.warnings.length ? 'Ready, with warnings' : 'Ready to run') : 'It would not start'),
+      ...(lines.length ? lines.map(([m, x]) => h('div', { class: m === '✗' ? 'errbox' : 'notice', style: { fontSize: '12.5px' } }, x)) : [h('div', { class: 'faint' }, 'The folder, scripts, disk space and ComfyUI all look fine. Nothing was started.')])) });
+  } catch (e) { toast(cleanErr(e), 'err'); }
 }
 function templateForm(t, done) {
   closePopover();
