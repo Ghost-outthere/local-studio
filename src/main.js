@@ -1182,11 +1182,11 @@ handle('jobtpl:list', () => tplList().map((t) => ({ ...t, typical: require('./jo
 handle('jobs:history', () => require('./jobhistory').list(25));
 handle('jobs:typical', ({ title }) => require('./jobhistory').typical(title));
 handle('jobtpl:check', async ({ id }) => { const t = tplList().find((x) => x.id === id); if (!t) throw new Error('That template is gone.'); return { name: t.name, ...(await require('./preflight').check({ command: t.command, cwd: t.cwd, comfy: t.comfy })) }; });
-handle('jobtpl:save', ({ id, name, command, cwd, minutes, comfy, retries, retryWait }) => {
+handle('jobtpl:save', ({ id, name, command, cwd, minutes, comfy, retries, retryWait, outDir }) => {
   name = String(name || '').trim().slice(0, 60); command = String(command || '').trim();
   if (!name) throw new Error('Give the template a name.');
   if (!command) throw new Error('Give the PowerShell command the template runs.');
-  const t = { id: id || store.uid(), name, command, cwd: String(cwd || '').trim(), minutes: Math.max(1, Math.min(240, Math.round(+minutes || 60))), comfy: comfy !== false, retries: Math.max(0, Math.min(3, Math.round(+retries || 0))), retryWait: Math.max(1, Math.min(240, Math.round(+retryWait || 10))) };
+  const t = { id: id || store.uid(), name, command, cwd: String(cwd || '').trim(), minutes: Math.max(1, Math.min(240, Math.round(+minutes || 60))), comfy: comfy !== false, outDir: String(outDir || '').trim(), retries: Math.max(0, Math.min(3, Math.round(+retries || 0))), retryWait: Math.max(1, Math.min(240, Math.round(+retryWait || 10))) };
   const all = tplList().filter((x) => x.id !== t.id); all.push(t);
   store.setSettings({ jobTemplates: all }); send('gpu:changed');
   return t;
@@ -1195,13 +1195,39 @@ handle('jobtpl:delete', ({ id }) => { store.setSettings({ jobTemplates: tplList(
 handle('jobtpl:run', ({ id, night }) => {
   const t = tplList().find((x) => x.id === id); if (!t) throw new Error('That template is gone.');
   const typ = require('./jobhistory').typical(t.name), at = night ? jobs.tonight() : 0;
-  const j = jobs.start({ command: t.command, cwd: t.cwd, minutes: t.minutes, start_comfyui: t.comfy, title: t.name, runAt: at, retries: t.retries || 0, retryWait: t.retryWait || 10 });
+  const j = jobs.start({ command: t.command, cwd: t.cwd, minutes: t.minutes, start_comfyui: t.comfy, title: t.name, runAt: at, retries: t.retries || 0, retryWait: t.retryWait || 10, outDir: t.outDir || '' });
   // will a night run be finished by morning? (it starts at the night hour; morning is 7:00)
   let late = '';
   if (at && typ) { const end = at + typ.mins * 60000, morning = new Date(at); morning.setHours(7, 0, 0, 0); if (morning.getTime() <= at) morning.setDate(morning.getDate() + 1); if (end > morning.getTime()) late = `It usually takes about ${typ.mins} minutes, so it will probably still be running at 7:00.`; }
   return { ...j, typical: typ, late };
 });
 handle('jobtpl:fromJob', ({ jobId, name }) => { const j = jobs.get(jobId); if (!j) throw new Error('That job is no longer on the list.'); const cwd = (jobs.raw ? jobs.raw(jobId)?.cwd : '') || ''; return handlers.get('jobtpl:save')({ name: name || j.title.replace(/ \((?:retry|resumed) \d+\)$/, ''), command: j.command, cwd, minutes: jobs.raw ? jobs.raw(jobId)?.minutes : 60, comfy: jobs.raw ? jobs.raw(jobId)?.comfy : true }); });
+// ---- pipelines: several templates in a row, each starting only if the one before finished ----
+const pipeList = () => store.getSettings().pipelines || [];
+handle('pipe:list', () => pipeList().map((p) => ({ ...p, names: p.steps.map((id) => (tplList().find((t) => t.id === id) || {}).name || '(deleted template)') })));
+handle('pipe:save', ({ id, name, steps }) => {
+  name = String(name || '').trim().slice(0, 60); steps = (Array.isArray(steps) ? steps : []).map(String).slice(0, 12);
+  if (!name) throw new Error('Give the pipeline a name.');
+  if (steps.length < 2) throw new Error('A pipeline needs at least two steps.');
+  const have = new Set(tplList().map((t) => t.id)); const gone = steps.filter((s) => !have.has(s));
+  if (gone.length) throw new Error('One of the steps is a template that no longer exists.');
+  const p = { id: id || store.uid(), name, steps };
+  store.setSettings({ pipelines: [...pipeList().filter((x) => x.id !== p.id), p] }); send('gpu:changed');
+  return p;
+});
+handle('pipe:delete', ({ id }) => { store.setSettings({ pipelines: pipeList().filter((x) => x.id !== id) }); send('gpu:changed'); return true; });
+handle('pipe:run', ({ id, night }) => {
+  const p = pipeList().find((x) => x.id === id); if (!p) throw new Error('That pipeline is gone.');
+  const tpls = p.steps.map((sid) => tplList().find((t) => t.id === sid));
+  if (tpls.some((t) => !t)) throw new Error('A step of this pipeline is a template that no longer exists. Edit the pipeline.');
+  const made = [];
+  try {
+    for (const [i, t] of tpls.entries()) made.push(jobs.start({ command: t.command, cwd: t.cwd, minutes: t.minutes, start_comfyui: t.comfy, title: `${p.name}: ${t.name}`, outDir: t.outDir || '', retries: 0, after: i ? made[i - 1].id : '', runAt: !i && night ? jobs.tonight() : 0 }));
+  } catch (e) { for (const j of made) jobs.stop(j.id); throw e; }
+  return { jobs: made.map((j) => j.id), steps: made.length };
+});
+handle('jobs:note', ({ id, text, tags }) => jobs.annotate(id, { text, tags }));
+handle('cleanup:selftest', async () => { const r = await cleanup.selfTest((f) => shell.trashItem(f)); activity.add('task', 'Recycle Bin test for cleanup rules: ' + (r.ok ? 'worked' : 'FAILED')); return r; });
 // ---- job output, disk cleanup, morning report ----
 const cleanup = require('./cleanup');
 handle('jobs:output', ({ id }) => jobs.output(id));
@@ -1237,7 +1263,7 @@ handle('report:set', ({ on, time }) => { const cur = morningClean(store.getSetti
 handle('report:build', () => morningBuild());
 const morning = require('./morning');
 // ---- settings only: a small file to carry to a new PC (no chats, no connectors, no keys) ----
-const LITE_KEYS = ['cleanupRules', 'morningReport', 'jobBudgetMin', 'jobTemplates', 'projectPresets', 'safeSchedule', 'jobStallMin', 'jobAlertDone', 'jobsNightHour', 'jobsAutoResume', 'colibriIdleMin', 'gpuHandoff', 'comfyEnabled', 'comfyDir', 'builtin'];
+const LITE_KEYS = ['pipelines', 'cleanupRules', 'morningReport', 'jobBudgetMin', 'jobTemplates', 'projectPresets', 'safeSchedule', 'jobStallMin', 'jobAlertDone', 'jobsNightHour', 'jobsAutoResume', 'colibriIdleMin', 'gpuHandoff', 'comfyEnabled', 'comfyDir', 'builtin'];
 const stripSecrets = (v) => JSON.parse(JSON.stringify(v, (k, x) => (/key|token|secret|password/i.test(k) && typeof x === 'string' ? undefined : x)));
 handle('settings:exportLite', async ({ path: file } = {}) => {
   if (!file) { const r = await dialog.showSaveDialog(win, { defaultPath: `ai-studio-settings-${new Date().toISOString().slice(0, 10)}.json`, filters: [{ name: 'A. I. Studio settings', extensions: ['json'] }] }); if (r.canceled || !r.filePath) return null; file = r.filePath; }
@@ -1253,10 +1279,11 @@ handle('settings:importLite', async ({ path: file } = {}) => {
   const patch = {}, took = [];
   for (const k of LITE_KEYS) if (d.settings[k] !== undefined) {
     let v = stripSecrets(d.settings[k]);
-    if (k === 'jobTemplates') v = (Array.isArray(v) ? v : []).filter((t) => t && t.name && t.command).map((t) => ({ id: String(t.id || store.uid()), name: String(t.name).slice(0, 60), command: String(t.command), cwd: String(t.cwd || ''), minutes: Math.max(1, Math.min(240, Math.round(+t.minutes || 60))), comfy: t.comfy !== false, retries: Math.max(0, Math.min(3, Math.round(+t.retries || 0))), retryWait: Math.max(1, Math.min(240, Math.round(+t.retryWait || 10))) }));
+    if (k === 'jobTemplates') v = (Array.isArray(v) ? v : []).filter((t) => t && t.name && t.command).map((t) => ({ id: String(t.id || store.uid()), name: String(t.name).slice(0, 60), command: String(t.command), cwd: String(t.cwd || ''), minutes: Math.max(1, Math.min(240, Math.round(+t.minutes || 60))), comfy: t.comfy !== false, outDir: String(t.outDir || ''), retries: Math.max(0, Math.min(3, Math.round(+t.retries || 0))), retryWait: Math.max(1, Math.min(240, Math.round(+t.retryWait || 10))) }));
     if (k === 'safeSchedule') v = safemode.clean(v);
     if (k === 'cleanupRules') v = (Array.isArray(v) ? v : []).map((r) => { try { return cleanup.clean(r); } catch { return null; } }).filter(Boolean);
     if (k === 'morningReport') v = morningClean(v);
+    if (k === 'pipelines') v = (Array.isArray(v) ? v : []).filter((p) => p && p.name && Array.isArray(p.steps) && p.steps.length).map((p) => ({ id: String(p.id || store.uid()), name: String(p.name).slice(0, 60), steps: p.steps.map(String).slice(0, 12) }));
     if (k === 'jobBudgetMin') v = Math.max(0, Math.min(1440, Math.round(+v || 0)));
     if (k === 'jobTemplates') { const have = tplList(), ids = new Set(have.map((t) => t.id)); v = [...have, ...v.filter((t) => !ids.has(t.id))]; }
     patch[k] = v; took.push(k);
@@ -1303,7 +1330,10 @@ handle('search:all', ({ q }) => {
     }
   }
   for (const a of audit.list({ limit: 40, q })) out.audit.push({ chatId: a.chatId, chat: a.chat, ts: a.t, tool: a.tool, flag: a.flag || '', snippet: snip(a.args?.command || a.args?.path || JSON.stringify(a.args || {})) || snip(a.result) || String(a.args?.command || a.args?.path || '').slice(0, 120) });
-  for (const j of jobs.list()) { const s = snip(j.title) || snip(j.command) || snip(j.tail); if (s && out.jobs.length < 20) out.jobs.push({ id: j.id, chatId: j.chatId, title: j.title, status: j.status, ts: j.ended || j.started, snippet: s }); }
+  const memoHit = (m) => m && (snip(m.text) || ((m.tags || []).some((t) => t.includes(q.replace(/^#/, ''))) ? '#' + m.tags.join(' #') : ''));
+  const seen = new Set();
+  for (const j of jobs.list()) { const s = snip(j.title) || snip(j.command) || memoHit(j.memo) || snip(j.tail); if (s && out.jobs.length < 20) { seen.add(j.id); out.jobs.push({ id: j.id, chatId: j.chatId, title: j.title, status: j.status, ts: j.ended || j.started, snippet: s, note: j.memo ? (j.memo.text || '') : '' }); } }
+  for (const h of require('./jobhistory').list(300)) { if (seen.has(h.id) || !h.memo) continue; const s = memoHit(h.memo); if (s && out.jobs.length < 20) out.jobs.push({ id: h.id, chatId: '', title: h.title, status: h.status, ts: h.ended, snippet: s, note: h.memo.text || '' }); }
   for (const k of Object.keys(out)) out[k].sort((a, b) => (b.ts || 0) - (a.ts || 0));
   return out;
 });

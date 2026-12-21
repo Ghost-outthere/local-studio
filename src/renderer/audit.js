@@ -187,11 +187,15 @@ async function gpuPanel(anchor, refresh) {
         j.status === 'failed' || j.status === 'stopped' ? h('button', { class: 'btn sm ghost', dataset: { jobResume: j.id }, title: 'Run it again with LS_JOB_RESUME=1 set, for scripts that skip finished work', onclick: async () => { await api('jobs:retry', { id: j.id, resume: true }); gpuPanel(anchor, true); } }, 'Resume where it stopped') : null) : null,
       (j.warnings || []).length ? h('div', { class: 'notice', dataset: { jobWarn: j.id }, style: { margin: '4px 0', fontSize: '12px' } }, j.warnings.join(' ')) : null,
       j.stalled ? h('div', { class: 'errbox', dataset: { jobStalled: j.id }, style: { margin: '4px 0', fontSize: '12px' } }, `Nothing printed for ${j.quiet} minutes. It may be stuck.`) : null,
+      j.why ? h('div', { class: 'errbox', dataset: { jobWhy: j.id }, style: { margin: '4px 0', fontSize: '12px' } }, h('b', {}, j.why.reason), h('div', {}, j.why.fix)) : null,
+      j.bytes ? h('div', { class: 'faint', dataset: { jobBytes: j.id }, style: { fontSize: '12px' } }, `Wrote ${fmtBytes(j.bytes)}`) : null,
+      j.memo ? h('div', { class: 'notice', dataset: { jobMemo: j.id }, style: { margin: '4px 0', fontSize: '12px' } }, [j.memo.text, ...(j.memo.tags || []).map((t) => '#' + t)].filter(Boolean).join(' ')) : null,
       j.status === 'running' && j.progress != null ? h('div', { class: 'bar', dataset: { jobBar: j.id }, style: { height: '6px', margin: '6px 0 2px' } }, h('i', { style: { width: j.progress + '%' } })) : null,
       h('div', { class: 'faint', style: { fontSize: '12px' } }, `${j.status === 'running' && j.progress != null ? j.progress + '%' + (j.eta ? ' · about ' + (j.eta >= 90 ? Math.round(j.eta / 60) + ' min' : j.eta + ' s') + ' left' : '') + ' · ' : ''}${j.note} ${j.ended ? ago(j.ended) : j.begun ? 'running ' + Math.max(1, Math.round((Date.now() - j.begun) / 60000)) + ' min' : ''}`.trim()),
       !live && j.tail ? h('details', {}, h('summary', { class: 'faint', style: { fontSize: '12px', cursor: 'pointer' } }, 'End of its output'), h('pre', { style: { maxHeight: '140px', overflow: 'auto', fontSize: '11.5px' } }, j.tail.slice(-1200))) : null,
       h('div', { class: 'row', style: { gap: '6px', marginTop: '4px' } },
         j.chatId ? h('button', { class: 'btn sm ghost', onclick: () => { closePopover(); openChat(j.chatId); } }, 'Open the chat') : null,
+        h('button', { class: 'btn sm ghost', dataset: { jobNote: j.id }, title: 'Add a note or tags to this run', onclick: () => noteForm(j) }, j.memo ? 'Edit note' : 'Note'),
         j.hasLog ? h('button', { class: 'btn sm ghost', dataset: { jobOut: j.id }, title: 'Read everything the job printed', onclick: () => showJobOutput(j.id) }, 'Output') : null,
         h('button', { class: 'btn sm ghost', dataset: { jobTpl: j.id }, title: 'Keep this command as a template you can start with one click', onclick: async () => { await api('jobtpl:fromJob', { jobId: j.id }); toast('Saved as a template'); gpuPanel(anchor, true); } }, 'Save as template'))));
   }
@@ -202,6 +206,7 @@ async function gpuPanel(anchor, refresh) {
     h('div', { class: 'row', style: { padding: '3px 0' } }, h('span', { style: { flex: 1 } }, 'Unload Colibri when idle for'),
       (() => { const sel = h('select', { dataset: { idleSel: '1' }, onchange: async () => { await api('gpu:set', { idleMin: +sel.value }); toast(+sel.value ? `Colibri will unload after ${sel.value} idle minutes. It starts again when you use it.` : 'Colibri stays loaded'); } }); [[0, 'Never'], [5, '5 minutes'], [10, '10 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, '1 hour']].forEach(([v, l]) => sel.append(h('option', { value: v, selected: v === st.idleMin }, l))); return sel; })()));
   body.append(await templatesSection(anchor, st));
+  body.append(await pipelinesSection(anchor));
   body.append(await historySection());
   body.append(safeScheduleRow(st.safeState), budgetRow(st.budget), await morningRow(), await cleanupSection());
   body.append(h('div', { class: 'row', style: { padding: '3px 0' } }, h('span', { style: { flex: 1 } }, 'Tell me about a job that'),
@@ -335,6 +340,11 @@ async function cleanupSection() {
       } catch (e) { toast(cleanErr(e), 'err'); }
     } }, 'Clean…'),
     h('button', { class: 'btn sm ghost', dataset: { ruleDel: r.id }, onclick: async () => { await api('cleanup:delete', { id: r.id }); toast('Rule removed'); } }, '✕')));
+  wrap.append(h('button', { class: 'btn sm ghost', dataset: { ruleTest: '1' }, style: { marginTop: '6px', marginRight: '6px' }, title: 'Makes four test pictures in a scratch folder and moves two to the Recycle Bin', onclick: async (e) => {
+    const b = e.currentTarget; b.disabled = true;
+    try { const r = await api('cleanup:selftest'); modal({ title: r.ok ? 'The Recycle Bin works' : 'The Recycle Bin test failed', body: h('div', { dataset: { ruleTestResult: r.ok ? 'ok' : 'fail' }, style: { display: 'grid', gap: '6px' } }, ...r.steps.map((s) => h('div', { style: { fontSize: '13px' } }, (s.ok ? '✓ ' : '✗ ') + s.name + (s.ok ? '' : ' — ' + s.detail))), h('div', { class: 'faint', style: { fontSize: '12px' } }, r.note || '')) }); }
+    catch (err) { toast(cleanErr(err), 'err'); } finally { b.disabled = false; }
+  } }, 'Test the Recycle Bin'));
   wrap.append(h('button', { class: 'btn sm', dataset: { ruleNew: '1' }, style: { marginTop: '6px' }, onclick: () => {
     closePopover();
     const name = h('input', { placeholder: 'Episode renders', dataset: { ruleName: '1' } }), dir = h('input', { placeholder: 'D:\\WAN\\ComfyUI\\output', dataset: { ruleDir: '1' } }), keep = h('input', { type: 'number', min: 1, value: 20, dataset: { ruleKeep: '1' } });
@@ -345,12 +355,43 @@ async function cleanupSection() {
   return wrap;
 }
 
+// ---------- notes on a run ----------
+const fmtBytes = (b) => (b >= 1073741824 ? (b / 1073741824).toFixed(1) + ' GB' : b >= 1048576 ? Math.round(b / 1048576) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB');
+function noteForm(j) {
+  closePopover();
+  const text = h('textarea', { rows: 3, placeholder: 'Good seed 4242, use this one', dataset: { noteText: '1' } }, j.memo?.text || '');
+  const tags = h('input', { value: (j.memo?.tags || []).join(', '), placeholder: 'keep, hero shot', dataset: { noteTags: '1' } });
+  modal({ title: `Note on “${j.title}”`, body: h('div', { style: { display: 'grid', gap: '10px' } }, field('Note', text), field('Tags (separated by commas)', tags, 'Notes and tags show up in Search all.')),
+    buttons: [{ label: 'Cancel' }, { label: 'Save', primary: true, onclick: async () => { await api('jobs:note', { id: j.id, text: text.value, tags: tags.value }); toast('Note saved'); } }] });
+}
+
+// ---------- pipelines ----------
+async function pipelinesSection(anchor) {
+  const list = await api('pipe:list');
+  const wrap = h('div', { dataset: { pipeBox: '1' }, style: { marginTop: '12px' } }, h('div', { class: 'field-l', style: { margin: '0 0 4px' } }, 'Pipelines'));
+  if (!list.length) wrap.append(h('div', { class: 'faint', style: { fontSize: '12.5px' } }, 'Chain templates, such as render, then upscale, then tidy. Each step starts only if the one before finished.'));
+  const go = async (p, night) => { try { const r = await api('pipe:run', { id: p.id, night }); toast(night ? `${r.steps} steps held until tonight` : `Started ${r.steps} steps`); gpuPanel(anchor, true); } catch (e) { toast(cleanErr(e), 'err'); } };
+  for (const p of list) wrap.append(h('div', { class: 'row', dataset: { pipe: p.id }, style: { padding: '3px 0', gap: '6px' } }, h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: p.names.join(' → ') }, `${p.name} · ${p.names.join(' → ')}`),
+    h('button', { class: 'btn sm', dataset: { pipeRun: p.id }, onclick: () => go(p, false) }, 'Run'), h('button', { class: 'btn sm', dataset: { pipeNight: p.id }, onclick: () => go(p, true) }, 'Tonight'),
+    h('button', { class: 'btn sm ghost', dataset: { pipeDel: p.id }, onclick: async () => { await api('pipe:delete', { id: p.id }); gpuPanel(anchor, true); } }, '✕')));
+  wrap.append(h('button', { class: 'btn sm', dataset: { pipeNew: '1' }, style: { marginTop: '6px' }, onclick: async () => {
+    const tpls = await api('jobtpl:list'); closePopover();
+    if (tpls.length < 2) { toast('Make at least two templates first.'); return; }
+    const name = h('input', { placeholder: 'Episode', dataset: { pipeName: '1' } }), rows = h('div', { style: { display: 'grid', gap: '6px' }, dataset: { pipeSteps: '1' } });
+    const addRow = () => { const sel = h('select', { dataset: { pipeStep: '1' } }, ...tpls.map((t) => h('option', { value: t.id }, t.name))); const row = h('div', { class: 'row', style: { gap: '6px' } }, h('span', { class: 'faint' }, `${rows.children.length + 1}.`), sel, h('button', { class: 'btn sm ghost', onclick: () => row.remove() }, '✕')); rows.append(row); };
+    addRow(); addRow();
+    modal({ title: 'New pipeline', body: h('div', { style: { display: 'grid', gap: '10px' } }, field('Name', name), field('Steps, in order', rows), h('button', { class: 'btn sm', dataset: { pipeAdd: '1' }, onclick: addRow }, 'Add a step')),
+      buttons: [{ label: 'Cancel' }, { label: 'Save', primary: true, onclick: async () => { await api('pipe:save', { name: name.value, steps: [...rows.querySelectorAll('select')].map((s) => s.value) }); toast('Pipeline saved'); } }] });
+  } }, 'New pipeline'));
+  return wrap;
+}
+
 // ---------- job history ----------
 async function historySection() {
   const list = await api('jobs:history');
   const wrap = h('div', { dataset: { histBox: '1' }, style: { marginTop: '12px' } }, h('div', { class: 'field-l', style: { margin: '0 0 4px' } }, 'Recent runs'));
   if (!list.length) { wrap.append(h('div', { class: 'faint', style: { fontSize: '12.5px' } }, 'Finished jobs will be listed here with how long they took.')); return wrap; }
-  for (const x of list.slice(0, 8)) wrap.append(h('div', { class: 'row', dataset: { hist: '1' }, style: { padding: '2px 0', fontSize: '12.5px' } }, h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, x.title), h('span', { class: 'faint' }, `${x.status} · ${x.mins} min · ${ago(x.ended)}`)));
+  for (const x of list.slice(0, 8)) wrap.append(h('div', { class: 'row', dataset: { hist: '1' }, style: { padding: '2px 0', fontSize: '12.5px', flexWrap: 'wrap' } }, h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, x.title), h('span', { class: 'faint' }, `${x.status} · ${x.mins} min${x.bytes ? ' · ' + fmtBytes(x.bytes) : ''} · ${ago(x.ended)}`), ...(x.memo ? [h('div', { class: 'faint', dataset: { histMemo: '1' }, style: { fontSize: '12px', paddingLeft: '8px', width: '100%' } }, [x.memo.text, ...(x.memo.tags || []).map((t) => '#' + t)].filter(Boolean).join(' '))] : [])));
   return wrap;
 }
 
@@ -362,7 +403,7 @@ async function templatesSection(anchor, st) {
   const start = async (t, night) => { try { const j = await api('jobtpl:run', { id: t.id, night }); toast(night ? 'Held until tonight' : 'Started'); if (j.late) toast(j.late); else if (j.warnings?.length) toast(j.warnings[0]); gpuPanel(anchor, true); } catch (e) { toast(cleanErr(e), 'err'); } };
   for (const t of list) wrap.append(h('div', { class: 'row', dataset: { tpl: t.id }, style: { padding: '3px 0', gap: '6px' } }, h('b', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: t.command }, t.name),
     t.retries ? h('span', { class: 'faint', dataset: { tplRetries: t.id }, style: { fontSize: '12px' }, title: `Tries again up to ${t.retries} time(s), ${t.retryWait} min apart` }, `↻${t.retries}`) : null,
-    t.typical ? h('span', { class: 'faint', dataset: { tplTypical: t.id }, style: { fontSize: '12px' }, title: `Based on ${t.typical.runs} finished run(s): ${t.typical.min}–${t.typical.max} min` }, `~${t.typical.mins} min`) : null,
+    t.typical ? h('span', { class: 'faint', dataset: { tplTypical: t.id }, style: { fontSize: '12px' }, title: `Based on ${t.typical.runs} finished run(s): ${t.typical.min}–${t.typical.max} min` }, `~${t.typical.mins} min${t.typical.bytes ? ' · ' + fmtBytes(t.typical.bytes) : ''}`) : null,
     h('button', { class: 'btn sm ghost', dataset: { tplCheck: t.id }, title: 'Check the folder, scripts, disk space and ComfyUI without starting it', onclick: () => checkTemplate(t) }, 'Check'),
     h('button', { class: 'btn sm', dataset: { tplRun: t.id }, onclick: () => start(t, false) }, 'Run'),
     h('button', { class: 'btn sm', dataset: { tplNight: t.id }, onclick: () => start(t, true) }, 'Tonight'),
@@ -386,13 +427,14 @@ function templateForm(t, done) {
   const command = h('textarea', { rows: 4, placeholder: 'python render_wan.py shots.json', dataset: { tplCommand: '1' }, style: { fontFamily: 'ui-monospace, Consolas, monospace', fontSize: '12.5px' } }, t?.command || '');
   const cwd = h('input', { value: t?.cwd || '', placeholder: 'D:\\Diamond Ghosts\\shorts (optional)', dataset: { tplCwd: '1' } });
   const minutes = h('input', { type: 'number', min: 1, max: 240, value: t?.minutes || 60, dataset: { tplMinutes: '1' } });
+  const outDir = h('input', { value: t?.outDir || '', placeholder: 'D:\\\\WAN\\\\ComfyUI\\\\output', dataset: { tplOutdir: '1' } });
   const comfy = h('input', { type: 'checkbox', checked: t ? t.comfy !== false : true, dataset: { tplComfy: '1' } });
   const retries = h('select', { dataset: { tplRetriesSel: '1' } }); [[0, 'Never'], [1, 'Once'], [2, 'Up to twice'], [3, 'Up to 3 times']].forEach(([v, l]) => retries.append(h('option', { value: v, selected: v === (t?.retries || 0) }, l)));
   const wait = h('input', { type: 'number', min: 1, max: 240, value: t?.retryWait || 10, dataset: { tplWait: '1' } });
   modal({ title: t ? 'Edit template' : 'New job template', body: h('div', { style: { display: 'grid', gap: '10px' } },
-    field('Name', name), field('PowerShell command', command, 'Runs in the background with the graphics card to itself. Colibri is unloaded while it runs.'), field('Working folder', cwd), field('Longest it may run (minutes)', minutes), field('If it fails, try again', retries, 'It carries on where it stopped when the script checks LS_JOB_RESUME.'), field('Wait before trying again (minutes)', wait),
+    field('Name', name), field('PowerShell command', command, 'Runs in the background with the graphics card to itself. Colibri is unloaded while it runs.'), field('Working folder', cwd), field('Where it writes its files (optional)', outDir, 'Lets A. I. Studio learn how much space a run uses and warn you before the disk is too full.'), field('Longest it may run (minutes)', minutes), field('If it fails, try again', retries, 'It carries on where it stopped when the script checks LS_JOB_RESUME.'), field('Wait before trying again (minutes)', wait),
     h('label', { class: 'row', style: { gap: '8px' } }, comfy, h('span', {}, 'Start ComfyUI for it'))),
-    buttons: [{ label: 'Cancel' }, { label: 'Save', primary: true, onclick: async () => { await api('jobtpl:save', { id: t?.id, name: name.value, command: command.value, cwd: cwd.value, minutes: +minutes.value, comfy: comfy.checked, retries: +retries.value, retryWait: +wait.value }); toast('Template saved'); done?.(); } }] });
+    buttons: [{ label: 'Cancel' }, { label: 'Save', primary: true, onclick: async () => { await api('jobtpl:save', { id: t?.id, name: name.value, command: command.value, cwd: cwd.value, minutes: +minutes.value, comfy: comfy.checked, retries: +retries.value, retryWait: +wait.value, outDir: outDir.value }); toast('Template saved'); done?.(); } }] });
 }
 
 // ---------- search everything ----------

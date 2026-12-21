@@ -14,8 +14,17 @@ function freeBytes(dir) {
 }
 const resolve = (cwd, f) => path.resolve(cwd || process.env.USERPROFILE || '.', f);
 
+// total size of the files in a folder (and the ones below it), counting at most `cap` entries
+function dirSize(dir, cap = 30000) {
+  let n = 0, seen = 0; const stack = [dir];
+  while (stack.length && seen < cap) {
+    const d = stack.pop(); let ents; try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { continue; }
+    for (const e of ents) { if (++seen > cap) break; const f = path.join(d, e.name); if (e.isDirectory()) stack.push(f); else if (e.isFile()) { try { n += fs.statSync(f).size; } catch {} } }
+  }
+  return n;
+}
 // the checks that need nothing but the file system
-function quick({ command, cwd, comfy = true, hasAfter = false } = {}) {
+function quick({ command, cwd, comfy = true, hasAfter = false, outDir = '', expectBytes = 0 } = {}) {
   const blockers = [], warnings = [];
   const base = cwd ? path.resolve(cwd) : '';
   if (base) { let st; try { st = fs.statSync(base); } catch {} if (!st || !st.isDirectory()) blockers.push(`The working folder ${base} does not exist.`); }
@@ -34,6 +43,11 @@ function quick({ command, cwd, comfy = true, hasAfter = false } = {}) {
   }
   const s = store.getSettings();
   const free = freeBytes(base && fs.existsSync(base) ? base : (s.comfyDir && fs.existsSync(s.comfyDir) ? s.comfyDir : process.env.USERPROFILE || '.'));
+  // how much this job usually writes, from its past runs
+  if (expectBytes > 0) {
+    const where = outDir && fs.existsSync(outDir) ? freeBytes(outDir) : free;
+    if (where !== null && where < expectBytes * 1.1) warnings.push(`This job usually writes about ${(expectBytes / GB).toFixed(1)} GB and only ${(where / GB).toFixed(1)} GB is free${outDir ? ' where it writes' : ''}.`);
+  }
   if (free !== null) {
     if (free < 2 * GB) blockers.push(`Only ${(free / GB).toFixed(1)} GB of disk space is free. A batch of pictures or clips needs more than that.`);
     else if (free < 10 * GB) warnings.push(`Only ${(free / GB).toFixed(1)} GB of disk space is free. A long batch may fill it.`);
@@ -57,4 +71,4 @@ async function check(job) {
   return { ok: !r.blockers.length, ...r };
 }
 
-module.exports = { quick, check, FIRST_SCRIPT };
+module.exports = { quick, check, dirSize, FIRST_SCRIPT };

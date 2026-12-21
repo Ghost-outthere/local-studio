@@ -50,6 +50,23 @@ async function run(opts = {}, trash) {
   return { removed, bytes, failed, dir: p.dir, recycled: opts.recycle !== false && !!trash };
 }
 
+// makes a few throwaway files in a scratch folder and cleans them with the Recycle Bin switched on,
+// to see that it really works on this PC before a real rule relies on it
+async function selfTest(trash) {
+  const os = require('os'), steps = [], add = (name, ok, detail = '') => steps.push({ name, ok: !!ok, detail });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-studio-cleanup-test-'));
+  try {
+    for (let i = 1; i <= 4; i++) { const f = path.join(dir, `test${i}.png`); fs.writeFileSync(f, 'x'.repeat(2000)); const t = new Date(Date.now() - (10 - i) * 60000); fs.utimesSync(f, t, t); }
+    add('Made four test pictures in a scratch folder', fs.readdirSync(dir).length === 4, dir);
+    const p = plan({ dir, keep: 2 });
+    add('The rule picks the two oldest', p.remove.map((f) => f.name).join() === 'test2.png,test1.png', p.remove.map((f) => f.name).join());
+    let res; try { res = await run({ dir, keep: 2, recycle: true }, trash); } catch (e) { add('Moving them to the Recycle Bin', false, String(e.message || e)); return { ok: false, steps }; }
+    add('Moving them to the Recycle Bin', res.removed === 2 && res.failed === 0 && res.recycled, `${res.removed} moved, ${res.failed} failed`);
+    const left = fs.readdirSync(dir).sort().join();
+    add('They are gone from the folder and the newest two stay', left === 'test3.png,test4.png', left);
+  } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} }
+  return { ok: steps.every((s) => s.ok), steps, note: 'Two tiny test files are now in your Recycle Bin. You can empty them.' };
+}
 const rules = () => store.getSettings().cleanupRules || [];
 function clean(r = {}) {
   const dir = String(r.dir || '').trim(), bad = dir && refusal(dir);
@@ -58,4 +75,4 @@ function clean(r = {}) {
   if (bad) throw new Error(bad);
   return { id: r.id || store.uid(), name: String(r.name).trim().slice(0, 60), dir, keep: Math.max(1, Math.min(100000, Math.round(+r.keep || 20))), recycle: r.recycle !== false };
 }
-module.exports = { plan, run, rules, clean, refusal, MEDIA };
+module.exports = { selfTest, plan, run, rules, clean, refusal, MEDIA };

@@ -17,7 +17,7 @@ function build({ since, pendingAsks = 0, now = Date.now() } = {}) {
   if (!ran.length && !still.length) lines.push('No GPU jobs ran.');
   else {
     if (ran.length) lines.push(`${done.length} of ${ran.length} job${ran.length === 1 ? '' : 's'} finished${failed.length ? `, ${failed.length} failed` : ''}${stopped.length ? `, ${stopped.length} stopped` : ''}. Time on the card: ${dur(ran.reduce((n, j) => n + mins(j), 0))}.`);
-    for (const j of ran.slice(0, 8)) lines.push(`${j.status === 'done' ? '✓' : '✗'} ${j.title} — ${j.status === 'done' ? 'finished' : j.status}${mins(j) ? `, ${dur(mins(j))}` : ''}${j.status === 'failed' && j.note ? `: ${j.note.slice(0, 90)}` : ''}`);
+    for (const j of ran.slice(0, 8)) lines.push(`${j.status === 'done' ? '✓' : '✗'} ${j.title} — ${j.status === 'done' ? 'finished' : j.status}${mins(j) ? `, ${dur(mins(j))}` : ''}${j.status === 'failed' ? `: ${(j.why && j.why.reason) || (j.note || '').slice(0, 90)}` : ''}${j.memo && j.memo.text ? ` (“${j.memo.text.slice(0, 50)}”)` : ''}`);
   }
   if (retried.length) lines.push(`${retried.length} job${retried.length === 1 ? ' was' : 's were'} tried again.`);
   if (stalled.length) lines.push(`May be stuck: ${stalled.map((j) => j.title).join(', ')}.`);
