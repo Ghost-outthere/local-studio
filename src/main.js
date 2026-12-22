@@ -1343,6 +1343,34 @@ handle('review:decide', async ({ id, file, verdict }) => { const r = await revie
 handle('review:open', async ({ id, file }) => { const j = jobRaw(id); if (!j || !j.outDir || !reviewMod.inside(j.outDir, path.resolve(String(file || ''))) || !reviewMod.kindOf(String(file))) throw new Error('That file is not one of this job’s outputs.'); const e = await shell.openPath(path.resolve(file)); if (e) throw new Error(e); return true; });
 handle('review:toQueue', ({ id, file }) => reviewMod.forQueue(jobRaw(id), file));
 
+// ---- gallery: every picture and video the models made ----
+const galleryMod = require('./gallery');
+handle('gallery:list', (a) => galleryMod.list(a || {}));
+handle('gallery:thumb', ({ file, width }) => { const b = galleryMod.thumb(file, width === 480 ? 480 : 240); return b ? 'data:image/jpeg;base64,' + b.toString('base64') : null; });
+handle('gallery:fav', ({ file, on }) => galleryMod.setFav(file, !!on));
+handle('gallery:delete', async ({ file }) => { await galleryMod.remove(file, (f) => shell.trashItem(f)); activity.add('task', `Gallery: moved ${galleryMod.plain(file)} to the Recycle Bin`); return true; });
+handle('gallery:open', ({ file }) => { const n = galleryMod.plain(file); if (!galleryMod.KIND(n)) throw new Error('Not a picture or video.'); shell.showItemInFolder(path.join(galleryMod.dir(), n)); return true; });
+// "Make another": the same request again with a new random seed, in a given chat or a new one
+handle('gallery:again', async ({ file, chatId }) => {
+  const info = galleryMod.meta(true).get(galleryMod.plain(file));
+  if (!info || !info.prompt) throw new Error('The request for this file is not saved, so it cannot be repeated.');
+  let id = chatId; if (!id || !store.getChat(id)) { const s = store.getSettings(); id = store.createChat({ model: s.defaultModel || s.recentModels?.[0] || '' }).id; send('chats:changed'); }
+  await handlers.get('image:generate')({ chatId: id, prompt: info.prompt, negative: info.negative, width: info.w, height: info.h, kind: galleryMod.KIND(file) === 'video' ? 'video' : 'image', preset: info.preset });
+  return { chatId: id };
+});
+
+// ---- chat doctor ----
+const doctorMod = require('./doctor');
+handle('doctor:check', ({ chatId }) => { const c = store.getChat(chatId); if (!c) throw new Error('Chat not found'); return doctorMod.diagnose(c); });
+handle('doctor:fix', ({ chatId, ids }) => {
+  const c = store.getChat(chatId); if (!c) throw new Error('Chat not found');
+  if (runs.has(chatId)) throw new Error('Wait for the reply to finish first.');
+  const done = doctorMod.fix(c, (Array.isArray(ids) ? ids : []).map(String).filter((x) => ['nul', 'big', 'pics', 'dangling', 'errors'].includes(x)));
+  store.saveChat(c); send('chats:changed'); send('chat:external', { chatId });
+  activity.add('task', `Chat doctor repaired "${c.title}": ` + (Object.entries(done).map(([k, v]) => `${k} ${v}`).join(', ') || 'nothing to change'));
+  return { done, check: doctorMod.diagnose(c) };
+});
+
 // ---- GPU guard ----
 const guardMod = require('./guard');
 let guardControl = guardMod.control, guardBusy = false;
@@ -1658,7 +1686,7 @@ function startPhoneAccess() {
     runningIds: () => [...runs.keys()], approvals: () => [...pending.values()].map((p) => p.req),
     changed: () => send('remote:changed'),
     fetch: (u, o) => net.fetch(u, o), // not the plain one: antivirus that inspects HTTPS breaks that one
-    mediaPath: (f) => comfy.filePath(f),
+    mediaPath: (f) => comfy.filePath(f), thumb: (f) => require('./gallery').thumb(f, 240),
     external: (chatId) => send('chat:external', { chatId }), // the window reloads a chat the phone wrote in
   });
   if (store.getSettings().remoteEnabled) phoneSwitch(true).catch((e) => log('ERROR', 'phone access: ' + e.message));

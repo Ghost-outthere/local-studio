@@ -70,6 +70,8 @@ function fakeAction(text) {
 // Only PNG and JPEG can be read. A picture saved earlier in another format would fail every later message in that chat.
 const readable = (b64) => /^(iVBORw0KGgo|\/9j\/)/.test(b64);
 
+const RECENT_TOOLS = 6, OLD_KEEP = 2500;
+const toolCap = () => Math.max(2000, Math.min(100000, Number(store.getSettings().toolResultCap) || 12000));
 function toWire(chat, canSee = true) {
   const out = [];
   let note = '';
@@ -81,10 +83,13 @@ function toWire(chat, canSee = true) {
     else out.push({ role: 'user', content: note });
     note = '';
   };
-  let frames = [];
+  let frames = [], picNote = false;
+  // only the newest tool results go to the model in full; older ones are shortened and old pictures dropped
+  const toolMsgs = chat.messages.filter((x) => x.role === 'tool');
+  const old = new Set(toolMsgs.slice(0, Math.max(0, toolMsgs.length - RECENT_TOOLS)).filter((x) => String(x.content || '').length > OLD_KEEP || x.images?.length));
   const showFrames = () => {
-    if (frames.length) out.push({ role: 'user', content: '(Note from A. I. Studio: these are the still frames from the video the tool just fetched, in order.)', images: frames });
-    frames = [];
+    if (frames.length) out.push({ role: 'user', content: picNote ? '(Note from A. I. Studio: this is the picture the tool just opened.)' : '(Note from A. I. Studio: these are the still frames from the video the tool just fetched, in order.)', images: frames });
+    frames = []; picNote = false;
   };
   for (const m of chat.messages) {
     if (m.role !== 'tool') showFrames();
@@ -111,8 +116,11 @@ function toWire(chat, canSee = true) {
       if (m.tool_calls?.length) o.tool_calls = m.tool_calls.map((t) => ({ function: { name: t.name, arguments: t.args || {} } }));
       if (o.content || o.tool_calls) out.push(o);
     } else if (m.role === 'tool') {
-      out.push({ role: 'tool', tool_name: m.name, content: m.content || '' });
-      if (m.images?.length && canSee) frames.push(...m.images);
+      let tc = String(m.content || '').replace(/\u0000/g, '');
+      if (old.has(m)) tc = tc.slice(0, OLD_KEEP) + (tc.length > OLD_KEEP ? `\n…[older tool result shortened to save room: ${tc.length - OLD_KEEP} more characters not shown]` : '');
+      if (m.images?.length && !canSee) tc += '\n(This model cannot see pictures, so the picture was not shown to it. Tell the user to pick a model marked vision.)';
+      out.push({ role: 'tool', tool_name: m.name, content: tc });
+      if (m.images?.length && canSee && !old.has(m)) { frames.push(...m.images); if (m.pic) picNote = true; }
     }
   }
   showFrames();
@@ -317,7 +325,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
 
       for (const tc of asst.tool_calls) {
         const t = reg.byName[tc.name];
-        let result, status = 'done', gen, undo, ugroup, ucount; let frames;
+        let result, status = 'done', gen, undo, ugroup, ucount; let frames; let picFrames = false;
         let decision = 'allow', policyNote = '';
         if (!t) { result = `Error: no tool named "${tc.name}" is available.`; status = 'error'; }
         else {
@@ -336,12 +344,12 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
           if (decision === 'deny') { result = policyNote ? 'Denied by this chat\'s shell limits: ' + policyNote : unattended ? (safe ? 'Denied: safe mode is on, so scheduled runs cannot take actions.' : 'Denied: this scheduled run is not allowed to take actions.') : 'The user denied this tool call.'; status = 'denied'; }
           else {
             emit({ type: 'toolRunning', callId: tc.id });
-            try { const rr = await t.run(tc.args || {}, { signal, chat, turn, notice: (text) => emit({ type: 'notice', text }) }); if (rr && typeof rr === 'object' && 'text' in rr) { gen = rr.gen; undo = rr.undo; ugroup = rr.undoGroup; ucount = rr.undoCount; frames = rr.images?.length ? rr.images : undefined; result = tools.clip(String(rr.text), 24000); } else result = tools.clip(String(rr), 24000); }
+            try { const rr = await t.run(tc.args || {}, { signal, chat, turn, notice: (text) => emit({ type: 'notice', text }) }); if (rr && typeof rr === 'object' && 'text' in rr) { gen = rr.gen; undo = rr.undo; ugroup = rr.undoGroup; ucount = rr.undoCount; frames = rr.images?.length ? rr.images : undefined; result = tools.capResult(String(rr.text), toolCap()); picFrames = !!rr.pic; } else result = tools.capResult(String(rr), toolCap()); }
             catch (e) { if (signal.aborted) throw e; result = 'Error: ' + (e.message || e); status = 'error'; }
           }
         }
         audit.record({ chatId: chat.id, chatTitle: chat.title, model: chat.model, unattended, connector: t?.connectorName || '', tool: t?.tool || tc.name, risk: t?.risk || '', decision, status, args: tc.args, result, undo, project: chat.project });
-        const tm = { id: store.uid(), role: 'tool', callId: tc.id, name: tc.name, content: result, status, ts: Date.now(), ...(gen ? { gen } : {}), ...(frames ? { images: frames } : {}), ...(undo ? { undo, turn } : {}), ...(ugroup ? { undoGroup: ugroup, undoCount: ucount, turn } : {}) };
+        const tm = { id: store.uid(), role: 'tool', callId: tc.id, name: tc.name, content: result, status, ts: Date.now(), ...(gen ? { gen } : {}), ...(frames ? { images: frames } : {}), ...(picFrames ? { pic: true } : {}), ...(undo ? { undo, turn } : {}), ...(ugroup ? { undoGroup: ugroup, undoCount: ucount, turn } : {}) };
         chat.messages.push(tm);
         store.saveChat(chat);
         emit({ type: 'tool', message: tm });
@@ -382,4 +390,4 @@ function autoTitle(chat) {
   store.saveChat(chat);
 }
 
-module.exports = { run, roomForTools, pickTools, namesConnector };
+module.exports = { run, roomForTools, pickTools, namesConnector, toWire };

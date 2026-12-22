@@ -1106,6 +1106,7 @@ async function viewSettings() {
         return row(lbl, '', sel);
       })),
     h('div', { class: 'sect' }, h('h3', {}, 'ComfyUI (images)'),
+      row('Longest tool result', 'How much of one tool result (a file read, a search, a web page) goes to the model. Longer results use up its memory. Anything cut says how much was left out.', (() => { const sel = h('select', { dataset: { toolCap: '1' } }, [[6000, 'Short (6,000 characters)'], [12000, 'Normal (12,000)'], [24000, 'Long (24,000)'], [50000, 'Very long (50,000)']].map(([v, l]) => h('option', { value: v, selected: v === (s.toolResultCap || 12000) }, l))); sel.addEventListener('change', () => set({ toolResultCap: Number(sel.value) })); return sel; })()),
       row('Use ComfyUI', 'Lets you draw pictures with /image and make clips with /video in any chat, and lets tool-capable models do it for you once “Images (ComfyUI)” is switched on under Connectors.', toggle(s.comfyEnabled !== false, (v) => set({ comfyEnabled: v }))),
       row('Address', 'Where ComfyUI listens. The default is ComfyUI’s own.', h('input', { value: s.comfyUrl || 'http://127.0.0.1:8188', onchange: (e) => set({ comfyUrl: e.target.value.trim() || 'http://127.0.0.1:8188' }) })),
       row('ComfyUI folder', 'The portable install folder (the one with run_nvidia_gpu.bat). Lets A. I. Studio start ComfyUI for you.', h('div', { class: 'row' },

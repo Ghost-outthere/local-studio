@@ -19,6 +19,20 @@ const runShell = ({ command, cwd }, { signal } = {}) => new Promise((resolve) =>
   ps.on('error', (e) => { clearTimeout(t); resolve('Error: ' + e.message); });
 });
 const clip = (s, n = 20000) => (s.length > n ? s.slice(0, n) + `\n…[truncated ${s.length - n} chars]` : s);
+// one tool result is cut to the user's limit, saying how much was left out and how to get the rest
+const capResult = (s, n) => (s.length > n ? s.slice(0, n) + `\n…[shortened: ${s.length - n} more characters not shown. Ask for a smaller part, such as a narrower search, or read_file with "start" set to ${n}.]` : s);
+const PIC = /\.(png|jpe?g|webp|gif|bmp)$/i, VID = /\.(mp4|mov|webm|mkv|avi|m4v)$/i, AUD = /\.(wav|mp3|flac|ogg|m4a)$/i;
+// a picture, made small enough to send to a model that can see (about 1280 px on the long side)
+function pictureFor(abs) {
+  const st = fs.statSync(abs);
+  if (st.size > 30 * 1024 * 1024) return { text: `This picture is ${Math.round(st.size / 1048576)} MB, too large to show the model.` };
+  const { nativeImage } = require('electron');
+  let img = nativeImage.createFromPath(abs);
+  if (img.isEmpty()) return { text: 'This picture could not be opened.' };
+  const s = img.getSize();
+  if (Math.max(s.width, s.height) > 1280) img = img.resize(s.width >= s.height ? { width: 1280, quality: 'good' } : { height: 1280, quality: 'good' });
+  return { text: `Picture ${path.basename(abs)} (${s.width}×${s.height}). It is attached so you can look at it, if you can see pictures.`, images: [img.toJPEG(82).toString('base64')], pic: true };
+}
 
 // ---------- built-in connectors ----------
 function stripHtml(html) {
@@ -172,13 +186,16 @@ const BUILTIN = {
         },
       },
       {
-        name: 'read_file', risk: 'read', description: 'Read a text file (first 60 KB).',
-        parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
-        run: async ({ path: p }, ctx) => {
+        name: 'read_file', risk: 'read', description: 'Read a text file (60 KB at a time; set start to continue). A picture file (png, jpg, webp) is shown to you if you can see pictures.',
+        parameters: { type: 'object', properties: { path: { type: 'string' }, start: { type: 'integer', description: 'Byte to start from, default 0' } }, required: ['path'] },
+        run: async ({ path: p, start }, ctx) => {
           const abs = safePath(p, ctx?.chat);
+          if (PIC.test(abs)) return pictureFor(abs);
+          if (VID.test(abs)) return `This is a video file (${Math.round(fs.statSync(abs).size / 1048576)} MB). Videos can't be read as text here; use list_dir to see it.`;
+          if (AUD.test(abs)) return `This is an audio file. It can't be read as text.`;
           const fd = fs.openSync(abs, 'r');
           const buf = Buffer.alloc(60000);
-          const n = fs.readSync(fd, buf, 0, 60000, 0);
+          const n = fs.readSync(fd, buf, 0, 60000, Math.max(0, Number(start) || 0));
           fs.closeSync(fd);
           if (buf.slice(0, n).includes(0)) return `This is a binary file (${path.extname(abs) || 'no extension'}, ${fs.statSync(abs).size} bytes), not text, so it can't be read as text. Use list_dir to see it; don't try to read pictures, videos or audio.`;
           return buf.slice(0, n).toString('utf8');
@@ -459,4 +476,4 @@ async function build({ chat, warn = () => {}, only, without = [] }) {
   return { defs, byName, skills: enabledSkills, left };
 }
 
-module.exports = { testTor, projectContext, build, allConnectors, BUILTIN, clip };
+module.exports = { testTor, projectContext, build, allConnectors, BUILTIN, clip, capResult };

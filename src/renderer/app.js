@@ -98,6 +98,7 @@ const NAV = [
   ['notes', 'bulb', 'Memory', () => ''],
   ['schedules', 'clock', 'Schedules', () => S.activeSchedules || ''],
   ['queue', 'send', 'Post queue', () => S.queued || ''],
+  ['gallery', 'image', 'Gallery', () => ''],
   ['library', 'book', 'Library', () => S.library.length || ''],
   ['connectors', 'plug', 'Connectors', () => S.connectors.filter((c) => c.enabled).length || ''],
   ['skills', 'sparkles', 'Skills', () => S.skills.filter?.((s) => s.enabled).length || ''],
@@ -141,7 +142,7 @@ function renderNav() {
   }
 }
 
-const VIEWS = { search: () => viewSearch(), audit: () => viewAudit(), queue: () => viewQueue(), usage: () => viewUsage(), compare: () => viewCompare(), notes: () => viewNotes(), schedules: () => viewSchedules(), library: () => viewLibrary(), connectors: () => viewConnectors(), skills: () => viewSkills(), plugins: () => viewPlugins(), models: () => viewModels(), settings: () => viewSettings() };
+const VIEWS = { gallery: () => viewGallery(), search: () => viewSearch(), audit: () => viewAudit(), queue: () => viewQueue(), usage: () => viewUsage(), compare: () => viewCompare(), notes: () => viewNotes(), schedules: () => viewSchedules(), library: () => viewLibrary(), connectors: () => viewConnectors(), skills: () => viewSkills(), plugins: () => viewPlugins(), models: () => viewModels(), settings: () => viewSettings() };
 async function openFromSearch(id, q) {
   await openChat(id);
   setTimeout(() => { try { window.getSelection().removeAllRanges(); window.find(q, false, false, true); } catch {} }, 250);

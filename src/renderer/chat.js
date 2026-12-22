@@ -796,7 +796,7 @@ function renderMsg(m, i, results, isLastAsst) {
         h('button', { class: 'icon-btn', title: 'Edit and resend', onclick: () => editFrom(i) }, icon('edit', 14))));
     return el;
   }
-  if (m.role === 'error') return h('div', {}, h('div', { class: 'errbox' }, m.content), m.ts ? h('div', { class: 'stats' }, msgTime(m.ts)) : null);
+  if (m.role === 'error') return h('div', {}, h('div', { class: 'errbox' }, m.content), h('div', { class: 'row', style: { margin: '4px 0' } }, h('button', { class: 'mini', dataset: { doctor: '1' }, title: 'Find out why this chat fails and repair it', onclick: () => doctorModal(S.chat.id) }, 'Check this chat')), m.ts ? h('div', { class: 'stats' }, msgTime(m.ts)) : null);
   if (m.role !== 'assistant') return null;
   const mm = modelByName(m.model);
   const el = h('div', { class: 'msg assistant' + (m.starred ? ' starred' : '') }, h('div', { class: 'who' }, icon('cpu', 12), mm ? mm.display : m.model || 'Assistant'));

@@ -192,6 +192,37 @@ const routes = {
     await deps.call('chats:update', { id, patch: { model: name } });
     return { model: name };
   },
+  // ---- gallery, making pictures and videos, and the chat doctor ----
+  galleryList: async ({ q, kind, fav, offset }) => {
+    const r = await deps.call('gallery:list', { q: clip(q, 100), kind: kind === 'image' || kind === 'video' ? kind : '', fav: !!fav, offset: Math.max(0, Number(offset) || 0), limit: 30 });
+    return { total: r.total, favourites: r.favourites, items: r.items.map((g) => ({ file: g.file, kind: g.kind, prompt: clip(g.prompt, 300), w: g.w, h: g.h, secs: g.secs, fav: g.fav, when: g.when, chatId: g.chatId, again: !!g.prompt })) };
+  },
+  galleryFav: async ({ file, on }) => ({ fav: await deps.call('gallery:fav', { file: need(file, 'The file'), on: !!on }) }),
+  galleryDelete: async ({ file }) => { await deps.call('gallery:delete', { file: need(file, 'The file') }); return true; },
+  galleryAgain: async ({ file, chatId }) => {
+    if (chatId) { chatOf(chatId); if (deps.runningIds().includes(chatId)) throw new Refused(409, 'This chat is already making something.'); }
+    const r = await deps.call('gallery:again', { file: need(file, 'The file'), chatId: chatId || '' });
+    phoneRuns.set(r.chatId, Date.now()); deps.external(r.chatId);
+    return r;
+  },
+  makeInfo: async () => {
+    const s = await deps.call('comfy:status').catch(() => null);
+    const pick = (l) => (l || []).map((p) => ({ id: p.id, label: clip(p.label, 40) }));
+    return { enabled: !!s && s.enabled !== false, running: !!s?.running, installed: !!s?.installed, image: pick(s?.presets?.image), video: pick(s?.presets?.video) };
+  },
+  make: async ({ chatId, prompt, kind, shape, preset }) => {
+    const t = String(prompt || '').trim();
+    if (!t) throw new Refused(400, 'Describe what to make first.');
+    const dims = { square: [1024, 1024], tall: [832, 1216], wide: [1216, 832] }[shape];
+    let id = chatId;
+    if (id) { chatOf(id); if (deps.runningIds().includes(id)) throw new Refused(409, 'This chat is still busy. Let it finish, or press Stop.'); }
+    else { const s = deps.settings(); id = (await deps.call('chats:create', { model: s.defaultModel || s.recentModels?.[0] || '' })).id; }
+    await deps.call('image:generate', { chatId: id, prompt: t, kind: kind === 'video' ? 'video' : 'image', ...(dims && kind !== 'video' ? { width: dims[0], height: dims[1] } : {}), ...(preset ? { preset: String(preset).slice(0, 200) } : {}) });
+    phoneRuns.set(id, Date.now()); deps.external(id);
+    return { chatId: id };
+  },
+  doctorCheck: async ({ chatId }) => { chatOf(chatId); return deps.call('doctor:check', { chatId }); },
+  doctorFix: async ({ chatId, ids }) => { chatOf(chatId); const r = await deps.call('doctor:fix', { chatId, ids: Array.isArray(ids) ? ids : [] }); deps.external(chatId); return r; },
   searchChats: async ({ q }) => {
     const t = String(q || '').trim().slice(0, 100);
     if (t.length < 2) return { items: [] };
@@ -529,9 +560,10 @@ function tidy(queued) {
 
 // a picture or video the model made, shown in the phone's chat; only files in the images folder, by plain name
 const MEDIA = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.mp4': 'video/mp4', '.webm': 'video/webm' };
-function sendMedia(res, { file }) {
+function sendMedia(res, { file, thumb }) {
   const name = path.basename(need(file, 'The file')), type = MEDIA[path.extname(name).toLowerCase()];
   if (!type) throw new Refused(400, 'That is not a picture or video.');
+  if (thumb && type.startsWith('image/') && deps.thumb) { const b = deps.thumb(name); if (b) { res.writeHead(200, { ...HEADERS, 'content-type': 'image/jpeg', 'content-length': b.length, 'cache-control': 'private, max-age=3600' }); return res.end(b); } }
   const f = deps.mediaPath(name);
   let st; try { st = fs.statSync(f); } catch {}
   if (!st || !st.isFile()) throw new Refused(404, 'That file is no longer on the PC.');
