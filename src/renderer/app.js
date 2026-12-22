@@ -93,56 +93,80 @@ function renderSidebar() {
   }
 }
 
+// page, icon, name, count, and the group it sits in ('' = always on show)
 const NAV = [
-  ['compare', 'branch', 'Compare', () => ''],
-  ['notes', 'bulb', 'Memory', () => ''],
-  ['schedules', 'clock', 'Schedules', () => S.activeSchedules || ''],
-  ['queue', 'send', 'Post queue', () => S.queued || ''],
-  ['gallery', 'image', 'Gallery', () => ''],
-  ['library', 'book', 'Library', () => S.library.length || ''],
-  ['connectors', 'plug', 'Connectors', () => S.connectors.filter((c) => c.enabled).length || ''],
-  ['skills', 'sparkles', 'Skills', () => S.skills.filter?.((s) => s.enabled).length || ''],
-  ['plugins', 'box', 'Plugins', () => ''],
-  ['search', 'search', 'Search all', () => ''],
-  ['audit', 'shield', 'Audit', () => S.auditFlagged || ''],
-  ['usage', 'bolt', 'Usage', () => ''],
-  ['models', 'cpu', 'Models', () => chatModels().length || ''],
-  ['settings', 'gear', 'Settings', () => ''],
+  ['home', 'home', 'Home', () => S.approvals.length || '', ''],
+  ['search', 'search', 'Search all', () => '', 'chat'],
+  ['notes', 'bulb', 'Memory', () => '', 'chat'],
+  ['library', 'book', 'Library', () => S.library.length || '', 'chat'],
+  ['compare', 'branch', 'Compare', () => '', 'chat'],
+  ['gallery', 'image', 'Gallery', () => '', 'create'],
+  ['queue', 'send', 'Post queue', () => S.queued || '', 'create'],
+  ['schedules', 'clock', 'Schedules', () => S.activeSchedules || '', 'auto'],
+  ['connectors', 'plug', 'Connectors', () => S.connectors.filter((c) => c.enabled).length || '', 'auto'],
+  ['skills', 'sparkles', 'Skills', () => S.skills.filter?.((s) => s.enabled).length || '', 'auto'],
+  ['plugins', 'box', 'Plugins', () => '', 'auto'],
+  ['models', 'cpu', 'Models', () => chatModels().length || '', 'manage'],
+  ['audit', 'shield', 'Audit', () => S.auditFlagged || '', 'manage'],
+  ['usage', 'bolt', 'Usage', () => '', 'manage'],
+  ['settings', 'gear', 'Settings', () => '', ''],
 ];
+const GROUPS = [['chat', 'chat', 'Chat'], ['create', 'image', 'Create'], ['auto', 'bolt', 'Automate'], ['manage', 'sliders', 'Manage']];
+const ALERTS = new Set(['queue', 'audit']); // counts that ask for attention also show on a folded group
+const openGroups = () => { try { return new Set(JSON.parse(localStorage.getItem('ls-navopen') || '[]')); } catch { return new Set(); } };
 // which menu items show, and in what order (Settings always shows; hidden ones are still in Ctrl+K)
-const navPrefs = () => { try { const o = JSON.parse(localStorage.getItem('ls-nav') || '{}') || {}; return { order: Array.isArray(o.order) ? o.order : [], hidden: Array.isArray(o.hidden) ? o.hidden : [] }; } catch { return { order: [], hidden: [] }; } };
+const navPrefs = () => { try { const o = JSON.parse(localStorage.getItem('ls-nav') || '{}') || {}; return { order: Array.isArray(o.order) ? o.order : [], hidden: Array.isArray(o.hidden) ? o.hidden : [], flat: !!o.flat }; } catch { return { order: [], hidden: [], flat: false }; } };
 function navOrdered() {
   const p = navPrefs(), by = new Map(NAV.map((x) => [x[0], x]));
-  return [...p.order.filter((i) => by.has(i)).filter((i, k, a) => a.indexOf(i) === k), ...NAV.map((x) => x[0]).filter((i) => !p.order.includes(i))].map((i) => by.get(i));
+  const all = [...p.order.filter((i) => by.has(i)).filter((i, k, a) => a.indexOf(i) === k), ...NAV.map((x) => x[0]).filter((i) => !p.order.includes(i))].map((i) => by.get(i));
+  if (p.flat) return all[0][0] === 'home' || p.order.includes('home') ? all : [by.get('home'), ...all.filter((x) => x[0] !== 'home')];
+  return [by.get('home'), ...GROUPS.flatMap(([g]) => all.filter((x) => x[4] === g)), by.get('settings')];
 }
 const flip = (svg) => { svg.style.transform = 'rotate(180deg)'; return svg; };
 function customizeNav() {
-  let rows = navOrdered().map((x) => ({ id: x[0], icon: x[1], label: x[2] })), hidden = new Set(navPrefs().hidden);
+  let flat = navPrefs().flat, rows = [], hidden = new Set(navPrefs().hidden);
+  const fill = () => { rows = navOrdered().map((x) => ({ id: x[0], icon: x[1], label: x[2], group: x[4] })); };
+  fill();
+  const apart = (a, b) => !flat && (!a || !b || a.group !== b.group || !a.group); // grouped: things move inside their own group
   const list = h('div', { dataset: { navEditor: '1' } });
   const draw = () => {
     clear(list);
     rows.forEach((r, i) => list.append(h('div', { class: 'navrow' + (hidden.has(r.id) ? ' off' : ''), dataset: { navrow: r.id } },
       r.id === 'settings' ? h('span', { style: { width: '20px' } }) : toggle(!hidden.has(r.id), (on) => { on ? hidden.delete(r.id) : hidden.add(r.id); draw(); }),
       icon(r.icon, 16), h('span', { class: 'nm' }, r.label),
-      h('button', { class: 'icon-btn', title: 'Move up', disabled: i === 0, dataset: { up: r.id }, onclick: () => { [rows[i - 1], rows[i]] = [rows[i], rows[i - 1]]; draw(); } }, flip(icon('down', 14))),
-      h('button', { class: 'icon-btn', title: 'Move down', disabled: i === rows.length - 1, dataset: { down: r.id }, onclick: () => { [rows[i + 1], rows[i]] = [rows[i], rows[i + 1]]; draw(); } }, icon('down', 14)))));
+      h('button', { class: 'icon-btn', title: 'Move up', disabled: i === 0 || apart(rows[i - 1], r), dataset: { up: r.id }, onclick: () => { [rows[i - 1], rows[i]] = [rows[i], rows[i - 1]]; draw(); } }, flip(icon('down', 14))),
+      h('button', { class: 'icon-btn', title: 'Move down', disabled: i === rows.length - 1 || apart(r, rows[i + 1]), dataset: { down: r.id }, onclick: () => { [rows[i + 1], rows[i]] = [rows[i], rows[i + 1]]; draw(); } }, icon('down', 14)))));
   };
   draw();
-  modal({ title: 'Customize the menu', body: h('div', {}, h('div', { class: 'faint', style: { marginBottom: '8px', fontSize: '13px' } }, 'Switch items off to hide them from the side menu and move the rest into the order you like. Hidden pages are still in the Ctrl+K search.'), list),
-    buttons: [{ label: 'Reset', onclick: () => { localStorage.removeItem('ls-nav'); renderNav(); } }, { label: 'Cancel' }, { label: 'Save', primary: true, onclick: () => { hidden.delete('settings'); localStorage.setItem('ls-nav', JSON.stringify({ order: rows.map((r) => r.id), hidden: [...hidden] })); renderNav(); } }] });
+  modal({ title: 'Customize the menu', body: h('div', {}, h('div', { class: 'faint', style: { marginBottom: '8px', fontSize: '13px' } }, 'Switch items off to hide them from the side menu and move the rest into the order you like. Hidden pages are still in the Ctrl+K search.'),
+    h('label', { class: 'row', style: { gap: '10px', marginBottom: '8px' }, dataset: { navFlat: '1' } }, toggle(!flat, (on) => { flat = !on; draw(); }), 'Group the menu into Chat, Create, Automate and Manage'), list),
+    buttons: [{ label: 'Reset', onclick: () => { localStorage.removeItem('ls-nav'); renderNav(); } }, { label: 'Cancel' }, { label: 'Save', primary: true, onclick: () => { hidden.delete('settings'); localStorage.setItem('ls-nav', JSON.stringify({ order: rows.map((r) => r.id), hidden: [...hidden], ...(flat ? { flat: true } : {}) })); renderNav(); } }] });
 }
 function renderNav() {
   const nav = clear($('#nav'));
   const hide = new Set(navPrefs().hidden);
-  for (const [id, ic, label, count] of navOrdered()) {
-    if (hide.has(id) && S.view !== id) continue;
+  const item = ([id, ic, label, count], sub) => {
+    if (hide.has(id) && S.view !== id) return null;
     const n = count();
-    nav.append(h('button', { class: 'nav-btn' + (S.view === id ? ' active' : ''), onclick: () => (S.view === id ? openChat(S.chatId) : go(id)) },
-      icon(ic, 17), label, n ? h('span', { class: 'n' }, n) : null));
+    return h('button', { class: 'nav-btn' + (sub ? ' sub' : '') + (S.view === id ? ' active' : ''), onclick: () => (S.view !== id ? go(id) : S.chatId ? openChat(S.chatId) : newChat()) },
+      icon(ic, sub ? 15 : 17), label, n ? h('span', { class: 'n' }, n) : null);
+  };
+  const all = navOrdered(), put = (x) => { if (x) nav.append(x); };
+  if (navPrefs().flat) return all.forEach((x) => put(item(x)));
+  const open = openGroups();
+  put(item(all[0]));
+  for (const [g, ic, name] of GROUPS) {
+    const kids = all.filter((x) => x[4] === g), shown = kids.filter((x) => !hide.has(x[0]) || S.view === x[0]);
+    if (!shown.length) continue;
+    const isOpen = open.has(g) || shown.some((x) => x[0] === S.view), n = isOpen ? 0 : shown.filter((x) => ALERTS.has(x[0])).reduce((a, x) => a + (Number(x[3]()) || 0), 0);
+    nav.append(h('button', { class: 'nav-grp', dataset: { navgroup: g }, 'aria-expanded': String(isOpen), onclick: () => { const o = openGroups(); isOpen ? o.delete(g) : o.add(g); localStorage.setItem('ls-navopen', JSON.stringify([...o])); if (isOpen && shown.some((x) => x[0] === S.view)) return; renderNav(); } },
+      icon(ic, 17), h('span', { class: 'grow' }, name), n ? h('span', { class: 'n' }, n) : null, icon(isOpen ? 'down' : 'right', 12)));
+    if (isOpen) shown.forEach((x) => put(item(x, true)));
   }
+  put(item(all.at(-1)));
 }
 
-const VIEWS = { gallery: () => viewGallery(), search: () => viewSearch(), audit: () => viewAudit(), queue: () => viewQueue(), usage: () => viewUsage(), compare: () => viewCompare(), notes: () => viewNotes(), schedules: () => viewSchedules(), library: () => viewLibrary(), connectors: () => viewConnectors(), skills: () => viewSkills(), plugins: () => viewPlugins(), models: () => viewModels(), settings: () => viewSettings() };
+const VIEWS = { home: () => viewHome(), gallery: () => viewGallery(), search: () => viewSearch(), audit: () => viewAudit(), queue: () => viewQueue(), usage: () => viewUsage(), compare: () => viewCompare(), notes: () => viewNotes(), schedules: () => viewSchedules(), library: () => viewLibrary(), connectors: () => viewConnectors(), skills: () => viewSkills(), plugins: () => viewPlugins(), models: () => viewModels(), settings: () => viewSettings() };
 async function openFromSearch(id, q) {
   await openChat(id);
   setTimeout(() => { try { window.getSelection().removeAllRanges(); window.find(q, false, false, true); } catch {} }, 250);
@@ -188,7 +212,7 @@ async function go(view) {
   api('update:state').then(onUpdateState).catch(() => {});
   window.ls.on('chats:changed', () => refreshChats());
   // a request answered on the phone, or one that no longer matters, leaves the screen here too
-  window.ls.on('tool:done', ({ id }) => { if (!S.approvals.some((a) => a.id === id)) return; S.approvals = S.approvals.filter((a) => a.id !== id); if (S.view === 'chat') renderThread(); });
+  window.ls.on('tool:done', ({ id }) => { if (!S.approvals.some((a) => a.id === id)) return; S.approvals = S.approvals.filter((a) => a.id !== id); if (S.view === 'chat') renderThread(); renderNav(); });
   window.ls.on('chat:external', async ({ chatId }) => { await refreshChats(); if (S.view === 'chat' && S.chatId === chatId) { S.chat = await api('chats:get', { id: chatId }); renderThread(); syncControls(); } });
   window.ls.on('remote:changed', () => { const box = document.querySelector('[data-phone]'); if (box) drawPhone(box); });
   window.ls.on('schedules:changed', () => { refreshScheduleCount(); if (S.view === 'schedules') viewSchedules(); });
@@ -199,7 +223,10 @@ async function go(view) {
   refreshQueueCount();
 
   const first = S.chats.find((c) => !c.scheduleId) || S.chats[0];
-  if (first) await openChat(first.id); else await newChat();
+  if (S.settings.startView !== 'chat' && !S.chatId && S.view === 'chat') await go('home');
+  else if (S.chatId) await openChat(S.chatId); // something was opened while the app was starting
+  else if (S.view !== 'chat') { /* a page was opened meanwhile */ }
+  else if (first) await openChat(first.id); else await newChat();
   renderNav();
 })();
 
@@ -268,11 +295,11 @@ document.addEventListener('click', (e) => {
   window.addEventListener('resize', apply);
   apply();
 
-  // the line above Compare, Memory, Library...: drag it to give the chats or the menu more room
+  // the line above the menu: drag it to give the chats or the menu more room
   const nav = $('#nav'), split = $('#navSplit'), HKEY = 'ls-navh';
   let nh = Number(localStorage.getItem(HKEY)) || 0;
-  const maxH = () => Math.max(80, side.clientHeight - 350);
-  const applyH = () => { if (!nh) { nav.classList.remove('sized'); nav.style.height = ''; } else { nav.classList.add('sized'); nav.style.height = Math.round(Math.max(60, Math.min(nh, maxH()))) + 'px'; } };
+  const maxH = () => Math.max(80, side.clientHeight - 390);
+  const applyH = () => { if (!nh) { nav.classList.remove('sized'); nav.style.maxHeight = ''; } else { nav.classList.add('sized'); nav.style.maxHeight = Math.round(Math.max(60, Math.min(nh, maxH()))) + 'px'; } };
   const saveH = () => { try { nh ? localStorage.setItem(HKEY, String(Math.round(nh))) : localStorage.removeItem(HKEY); } catch {} };
   split.addEventListener('pointerdown', (e) => {
     e.preventDefault(); try { split.setPointerCapture(e.pointerId); } catch {} document.body.classList.add('resizing-v');

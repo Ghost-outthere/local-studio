@@ -360,6 +360,8 @@ const run = (cmd, args) => new Promise((resolve) => {
   let out = ''; p.stdout.on('data', (d) => (out += d)); p.stderr.on('data', (d) => (out += d));
   p.on('close', (code) => resolve({ code, out: out.trim() })); p.on('error', (e) => resolve({ code: -1, out: String(e) }));
 });
+let beforeStart = async () => {}; // the picture side gives the card back first
+const setBeforeStart = (fn) => { beforeStart = fn; };
 function start(opts) {
   if (loading) return loading.promise; // e.g. a chat asking while the Models screen is loading one
   const chosen = modelsOnDisk().find((m) => m.id === store.getSettings().colibriModel) || modelsOnDisk().find((m) => m.isDefault);
@@ -369,6 +371,7 @@ async function launch({ quiet = false } = {}) {
   const inst = installInfo();
   if (!inst.installed) throw new Error('Colibri isn’t installed. Run START-HERE.bat in the Colibri folder first.');
   if ((await status({ quick: true })).running) return { already: true };
+  await beforeStart().catch(() => {});
   // already on its way up (started by hand, or before this app was restarted): wait for that one
   if (await runningDir()) {
     for (let i = 0; i < 450 && await runningDir(); i++) {
@@ -439,4 +442,4 @@ async function halt() {
   return { code: r.code, output: r.out.slice(-300) };
 }
 
-module.exports = { touch, idleFor, ensureRunning, PREFIX, owns, bare, listModels, info, markNoTools, markNoThinking, chat, status, start, stop, use, setOnLoad, _track: track, modelsOnDisk, installInfo, toOpenAI, watch, describe };
+module.exports = { setBeforeStart, touch, idleFor, ensureRunning, PREFIX, owns, bare, listModels, info, markNoTools, markNoThinking, chat, status, start, stop, use, setOnLoad, _track: track, modelsOnDisk, installInfo, toOpenAI, watch, describe };

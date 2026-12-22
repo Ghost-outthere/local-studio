@@ -712,12 +712,13 @@ function genImages(list, regen) {
       h('div', { class: 'cap' }, h('span', { class: 'faint' }, `${g.width}×${g.height}${vid ? ' · ' + g.secs + 's' : ''} · ${lbl} · seed ${g.seed} · ${Math.round(g.ms / 1000)}s`),
         h('span', { class: 'spacer' }),
         h('button', { class: 'mini', onclick: async () => { const f = await api('image:save', { file: g.file }); if (f) toast('Saved ' + f); } }, 'Save'),
-        regen ? h('button', { class: 'mini', disabled: S.running.has(S.chat.id), title: 'Make another with a new random seed', onclick: () => regen(g) }, 'Another') : null));
+        ...(vid ? [] : editButtons(g.file, { chatId: S.chat?.id, cls: 'mini' })),
+        regen && g.op !== 'upscale' ? h('button', { class: 'mini', disabled: S.running.has(S.chat.id), title: 'Make another with a new random seed', onclick: () => regen(g) }, 'Another') : null));
   }));
 }
 const regenImage = async (g) => {
   try { S.chat.messages.push({ id: 'tmp' + Date.now(), role: 'user', content: g.prompt, imageRequest: true, videoRequest: g.kind === 'video', ts: Date.now() }); S.running.add(S.chat.id); S.live[S.chat.id] = { content: '', thinking: '', t0: Date.now(), notices: [] }; renderThread(); syncControls();
-    await api('image:generate', { chatId: S.chat.id, prompt: g.prompt, negative: g.negative, width: g.width, height: g.height, kind: g.kind, preset: g.preset }); }
+    await api('image:generate', { chatId: S.chat.id, prompt: g.prompt, negative: g.negative, width: g.width, height: g.height, kind: g.kind, preset: g.preset, op: g.op, source: g.source }); }
   catch (e) { toast(cleanErr(e), 'err'); S.running.delete(S.chat.id); delete S.live[S.chat.id]; S.chat = await api('chats:get', { id: S.chat.id }); renderThread(); syncControls(); }
 };
 
@@ -784,6 +785,7 @@ function renderMsg(m, i, results, isLastAsst) {
     const shown = m._shown || (m.images || []).map((b) => 'data:image/png;base64,' + b);
     const el = h('div', { class: 'msg user' + (m.starred ? ' starred' : '') },
       shown.length ? h('div', { class: 'imgs' }, shown.map((u) => h('img', { src: u }))) : null,
+      m.source ? (() => { const im = h('img', { alt: 'The picture being worked on', dataset: { sourcePic: m.source } }); api('gallery:thumb', { file: m.source }).then((u) => { if (u) im.src = u; else im.remove(); }).catch(() => im.remove()); return h('div', { class: 'imgs' }, im); })() : null,
       m.imageRequest ? h('div', { class: 'chips', style: { justifyContent: 'flex-end', marginBottom: '4px' } }, h('span', { class: 'pill acc' }, icon('image', 11), m.videoRequest ? 'video request' : 'image request')) : null,
       m.files?.length ? h('div', { class: 'chips', style: { justifyContent: 'flex-end', marginBottom: '4px' } }, msgFileChips(m.files)) : null,
       m.skills?.length ? h('div', { class: 'chips', style: { justifyContent: 'flex-end', marginBottom: '4px' } }, m.skills.map((s) => h('span', { class: 'pill acc' }, icon('sparkles', 11), s))) : null,
@@ -882,8 +884,9 @@ function buildLive() {
   const prose = h('div', { class: 'prose' });
   const notes = h('div', { style: { display: 'grid', gap: '6px' } });
   const typing = h('div', { class: 'typing' }, h('span', { class: 'dots' }, h('i'), h('i'), h('i')), h('span', { class: 't' }));
-  el.append(who, notes, think, prose, typing);
-  return { el, who, think, prose, notes, typing, tl: $('.t', typing), thinkOpen: false, lastHtml: '' };
+  const prog = h('div');
+  el.append(who, notes, think, prose, prog, typing);
+  return { el, prog, who, think, prose, notes, typing, tl: $('.t', typing), thinkOpen: false, lastHtml: '' };
 }
 let liveRaf = 0;
 function scheduleLive() { if (!liveRaf) liveRaf = requestAnimationFrame(() => { liveRaf = 0; updateLive(); }); }
@@ -899,10 +902,11 @@ function updateLive() {
     if (L.content && !V.autoClosed) { V.thinkEl.open = false; V.autoClosed = true; V.thinkSecs = Math.max(1, Math.round((Date.now() - V.tl0) / 1000)); }
     $('summary', V.thinkEl).lastChild.textContent = V.autoClosed ? `Thought for ${V.thinkSecs}s` : `Thinking… ${Math.round((Date.now() - V.tl0) / 1000)}s`;
   }
+  if (L.progress !== V.shownProg) { V.shownProg = L.progress; clear(V.prog); if (L.progress) V.prog.append(progressEl(L.progress)); }
   if (L.content) { V.prose.innerHTML = md(L.content); V.prose.classList.add('cursor'); } else V.prose.classList.remove('cursor');
   const secs = Math.floor((Date.now() - L.t0) / 1000);
   const waitingApproval = S.approvals.some((a) => a.chatId === S.chatId);
-  V.typing.style.display = L.content && !L.status ? 'none' : '';
+  V.typing.style.display = (L.content || L.progress) && !L.status && !waitingApproval ? 'none' : '';
   V.tl.textContent = waitingApproval ? 'Waiting for your approval…' : L.status ? L.status :L.callId && !L.content ? 'Running tool…' : L.thinking ? 'Thinking…' : secs >= 3 ? `Waiting for ${m ? m.display : 'the model'}${secs >= 8 ? ' (large models take a while to load)' : ''}… ${secs}s` : 'Thinking…';
   if (C.stick) toBottom();
 }
@@ -948,6 +952,7 @@ function onChatEvent(e) {
     case 'start': S.running.add(id); S.live[id] = { content: '', thinking: '', t0: Date.now(), notices: [] }; renderSidebar(); break;
     case 'delta': { const l = L(); if (e.content) l.content += e.content; if (e.thinking) l.thinking += e.thinking; if (viewing) scheduleLive(); return; }
     case 'sources': L().notices.push(`Using ${e.sources.length} passage(s) from your documents: ` + [...new Set(e.sources.map((s) => s.name))].join(', ')); if (viewing) scheduleLive(); return;
+    case 'progress': L().progress = { pct: e.pct, eta: e.eta, stage: e.stage }; if (viewing) scheduleLive(); return; // the window may have opened after it began
     case 'notice': L().notices.push(e.text); if (viewing) scheduleLive(); return;
     case 'status': if (S.live[id]) { S.live[id].status = e.text; if (viewing) scheduleLive(); } return;
     case 'toolRunning': L().callId = e.callId; if (viewing) renderThread(); return;
@@ -968,7 +973,7 @@ function onChatEvent(e) {
 }
 
 function onToolRequest(r) {
-  S.approvals.push(r);
+  S.approvals.push(r); renderNav();
   if (S.view === 'chat' && S.chatId === r.chatId) { renderThread(); }
   else toast(`A chat is waiting for your approval: ${prettyTool(r.name)}`);
 }

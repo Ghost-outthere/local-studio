@@ -528,23 +528,26 @@ handle('comfy:browse', async () => {
   if (!ok) throw new Error('That folder has no run_nvidia_gpu.bat, run_cpu.bat or python_embeded — pick the ComfyUI_windows_portable folder.');
   return ok;
 });
+const galleryMod = require('./gallery');
 handle('image:get', ({ file }) => comfy.dataUrl(file));
 handle('image:save', async ({ file }) => {
-  const vid = /\.mp4$/i.test(String(file));
-  const r = await dialog.showSaveDialog(win, { defaultPath: vid ? 'video.mp4' : 'image.png', filters: [vid ? { name: 'MP4 video', extensions: ['mp4'] } : { name: 'PNG image', extensions: ['png'] }] });
+  const vid = /\.mp4$/i.test(String(file)), jpg = /\.jpe?g$/i.test(String(file));
+  const r = await dialog.showSaveDialog(win, { defaultPath: vid ? 'video.mp4' : jpg ? 'image.jpg' : 'image.png', filters: [vid ? { name: 'MP4 video', extensions: ['mp4'] } : jpg ? { name: 'JPEG image', extensions: ['jpg'] } : { name: 'PNG image', extensions: ['png'] }] });
   if (r.canceled || !r.filePath) return false;
   fs.copyFileSync(comfy.filePath(file), r.filePath);
   return r.filePath;
 });
-handle('image:generate', ({ chatId, prompt, negative, width, height, seed, kind, preset, frames }) => {
+handle('image:generate', ({ chatId, prompt, negative, width, height, seed, kind, preset, frames, op, source }) => {
   const chat = store.getChat(chatId);
   if (!chat) throw new Error('Chat not found');
   if (runs.has(chatId)) throw new Error('This chat is already generating.');
   prompt = String(prompt || '').trim();
-  if (!prompt) throw new Error('Describe what you want after /image or /video.');
+  if (op) { source = galleryMod.plain(source); kind = op === 'animate' ? 'video' : 'image'; if (galleryMod.KIND(source) !== 'image' || !fs.existsSync(comfy.filePath(source))) throw new Error('That picture is no longer on the PC.'); if (op === 'edit' && !prompt) throw new Error('Say what to change.'); }
+  else if (!prompt) throw new Error('Describe what you want after /image or /video.');
+  const said = op === 'upscale' ? 'Make this picture larger' : op === 'animate' ? 'Turn this picture into a video' + (prompt ? ': ' + prompt : '') : prompt;
   const emit = (e) => send('chat:event', { chatId, ...e });
-  chat.messages.push({ id: store.uid(), role: 'user', content: prompt, imageRequest: true, ...(kind === 'video' ? { videoRequest: true } : {}), ts: Date.now() });
-  if (!chat.title || chat.title === 'New chat') chat.title = prompt.length > 52 ? prompt.slice(0, 50).trimEnd() + '…' : prompt;
+  chat.messages.push({ id: store.uid(), role: 'user', content: said, imageRequest: true, ...(kind === 'video' ? { videoRequest: true } : {}), ...(op ? { source } : {}), ts: Date.now() });
+  if (!chat.title || chat.title === 'New chat') chat.title = said.length > 52 ? said.slice(0, 50).trimEnd() + '…' : said;
   store.saveChat(chat);
   const ac = new AbortController();
   runs.set(chatId, { ac });
@@ -553,9 +556,9 @@ handle('image:generate', ({ chatId, prompt, negative, width, height, seed, kind,
   (async () => {
     try {
       const notice = (text) => emit({ type: 'notice', text });
-      // free the graphics card first (Colibri, Ollama), start ComfyUI if needed, and close it again afterwards
-      const img = await gpu.withGpu({ chat, notice, signal: ac.signal, needComfy: store.getSettings().comfyEnabled !== false, label: kind === 'video' ? 'a video job' : 'a picture job' },
-        () => comfy.generate({ kind, prompt, negative, width, height, seed, preset, frames }, { signal: ac.signal, onStatus: notice }));
+      // free the graphics card first (Colibri, Ollama), start ComfyUI if needed, and keep it warm for the next one
+      const img = await gpu.withGpu({ chat, notice, signal: ac.signal, needComfy: store.getSettings().comfyEnabled !== false, label: kind === 'video' ? 'a video job' : 'a picture job', keep: true },
+        (d) => comfy.generate({ kind, prompt, negative, width, height, seed, preset, frames, op, source }, { signal: ac.signal, onStatus: notice, keep: d.kept, chatId, onProgress: (p) => emit({ type: 'progress', ...p }) }));
       const asst = { id: store.uid(), role: 'assistant', content: '', gen: [img], model: 'ComfyUI · ' + img.label, ts: Date.now(), stats: { totalMs: img.ms } };
       chat.messages.push(asst); store.saveChat(chat);
       emit({ type: 'assistant', message: asst });
@@ -1347,7 +1350,31 @@ handle('review:open', async ({ id, file }) => { const j = jobRaw(id); if (!j || 
 handle('review:toQueue', ({ id, file }) => reviewMod.forQueue(jobRaw(id), file));
 
 // ---- gallery: every picture and video the models made ----
-const galleryMod = require('./gallery');
+const chatFor = (chatId) => { if (chatId && store.getChat(chatId)) return chatId; const s = store.getSettings(), id = store.createChat({ model: s.defaultModel || s.recentModels?.[0] || '' }).id; send('chats:changed'); return id; };
+// change, enlarge or animate a picture from the images folder; the result lands in the given chat or a new one
+handle('image:edit', async ({ chatId, file, op, prompt, preset }) => {
+  if (!['edit', 'upscale', 'animate'].includes(op)) throw new Error('Unknown kind of change.');
+  const n = galleryMod.plain(file);
+  if (galleryMod.KIND(n) !== 'image' || !fs.existsSync(comfy.filePath(n))) throw new Error('That picture is no longer on the PC.');
+  if (op === 'edit' && !String(prompt || '').trim()) throw new Error('Say what to change.');
+  if (store.getSettings().comfyEnabled === false) throw new Error('ComfyUI is turned off in Settings.');
+  const id = chatFor(chatId);
+  await handlers.get('image:generate')({ chatId: id, prompt, op, source: n, preset });
+  return { chatId: id };
+});
+// a photo of your own, copied into the images folder so it can be worked on
+handle('image:import', ({ data }) => {
+  const buf = Buffer.from(String(data || '').replace(/^data:[^,]*,/, ''), 'base64');
+  if (buf.length > 40 * 1024 * 1024) throw new Error('That picture is too large (40 MB at most).');
+  let img = nativeImage.createFromBuffer(buf);
+  if (img.isEmpty()) throw new Error('That file is not a picture A. I. Studio can read. Use a PNG or JPEG.');
+  const s = img.getSize(), big = Math.max(s.width, s.height);
+  if (big > 2048) img = img.resize(s.width >= s.height ? { width: 2048 } : { height: 2048 });
+  const file = `photo-${store.uid()}.jpg`;
+  fs.mkdirSync(galleryMod.dir(), { recursive: true });
+  fs.writeFileSync(path.join(galleryMod.dir(), file), img.toJPEG(93));
+  return { file };
+});
 handle('gallery:list', (a) => galleryMod.list(a || {}));
 handle('gallery:thumb', ({ file, width }) => { const b = galleryMod.thumb(file, width === 480 ? 480 : 240); return b ? 'data:image/jpeg;base64,' + b.toString('base64') : null; });
 handle('gallery:fav', ({ file, on }) => galleryMod.setFav(file, !!on));
@@ -1356,8 +1383,9 @@ handle('gallery:open', ({ file }) => { const n = galleryMod.plain(file); if (!ga
 // "Make another": the same request again with a new random seed, in a given chat or a new one
 handle('gallery:again', async ({ file, chatId }) => {
   const info = galleryMod.meta(true).get(galleryMod.plain(file));
+  if (info?.op) return handlers.get('image:edit')({ chatId, file: info.source, op: info.op, prompt: info.prompt, preset: info.preset });
   if (!info || !info.prompt) throw new Error('The request for this file is not saved, so it cannot be repeated.');
-  let id = chatId; if (!id || !store.getChat(id)) { const s = store.getSettings(); id = store.createChat({ model: s.defaultModel || s.recentModels?.[0] || '' }).id; send('chats:changed'); }
+  const id = chatFor(chatId);
   await handlers.get('image:generate')({ chatId: id, prompt: info.prompt, negative: info.negative, width: info.w, height: info.h, kind: galleryMod.KIND(file) === 'video' ? 'video' : 'image', preset: info.preset });
   return { chatId: id };
 });
@@ -1718,6 +1746,7 @@ app.whenReady().then(() => {
   bindQuick();
   app.on('will-quit', () => globalShortcut.unregisterAll());
   if (process.argv.includes('--hidden')) win.once('ready-to-show', () => win.hide());
+  gpu.onChange(() => send('gpu:changed'));
   jobs.init({ chatRunning: (id) => runs.has(id), onChange: () => send('gpu:changed'), onFinish: jobFinished, onStall: jobStalled });
   if (!process.env.LS_TEST) { setInterval(idleCheck, 30000); setInterval(() => jobs.tick(), 30000); setInterval(() => guardCheck().catch(() => {}), 15000); setInterval(() => { try { watchTick(); } catch (e) { log('WARN', 'watch: ' + (e.message || e)); } }, 30000); }
   try { jobs.tick(); jobs.resumeInterrupted(); } catch (e) { log('WARN', 'jobs: ' + (e.message || e)); }
@@ -1739,5 +1768,5 @@ app.whenReady().then(() => {
   if (!process.env.LS_TEST) { setTimeout(backupCheck, 60000); setInterval(backupCheck, 3600000); setTimeout(backupWatch, 120000); setInterval(backupWatch, 3600000); setInterval(summaryCheck, 60000); setInterval(morningCheck, 60000); setTimeout(diskCheck, 30000); setInterval(diskCheck, 10 * 60000); setTimeout(tsCheck, 45000); setInterval(tsCheck, 30 * 60000); setTimeout(pauseCheck, 5000); setInterval(pauseCheck, 30000); }
   if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs, allowed, backupNow, backupCheck, summaryCheck, morningCheck, diskCheck, diskState, tsCheck, pauseCheck, backupWatch, backupHealth, watchTick, guardCheck, setGuardControl: (f) => { guardControl = f; }, safety, safetyTest: T_SAFE, offerRollback, diagBuild });
 });
-app.on('before-quit', () => { quitting = true; try { for (const p of jobs.pausedList()) if (p.pid) guardMod.controlSync('resume', p.pid); } catch {} try { safety.bootHealthy(); } catch {} activity.flush(); scheduler.stop(); postqueue.stop(); mcp.closeAll(); for (const r of runs.values()) r.ac.abort(); });
+app.on('before-quit', () => { quitting = true; try { for (const p of jobs.pausedList()) if (p.pid) guardMod.controlSync('resume', p.pid); } catch {} try { safety.bootHealthy(); } catch {} activity.flush(); scheduler.stop(); postqueue.stop(); mcp.closeAll(); for (const r of runs.values()) r.ac.abort(); gpu.quit(); });
 app.on('window-all-closed', () => { if (quitting || (scheduler.activeCount() === 0 && postqueue.pending() === 0 && !remote.on()) || !store.getSettings().trayMode) app.quit(); });

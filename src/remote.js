@@ -77,6 +77,7 @@ function message(m) {
     pictures: m.images?.length || undefined,
     files: m.files?.map((f) => f.name),
     made: m.gen?.map((g) => g.kind || 'picture'),
+    source: m.source ? path.basename(String(m.source)) : undefined,
     media: m.gen?.filter((g) => g && g.file).slice(0, 8).map((g) => ({ file: path.basename(String(g.file)), kind: g.kind === 'video' ? 'video' : 'image', prompt: clip(g.prompt, 200), w: g.width, h: g.height })),
   };
 }
@@ -175,7 +176,8 @@ const routes = {
     const end = Math.min(n, start + 60);
     return { id: c.id, title: c.title, model: c.model, pinned: !!c.pinned, taskId: c.scheduleId || '', messages: c.messages.slice(start, end).map(message), earlier: start, later: n - end };
   },
-  // rename, pin and the model, from the phone; deleting stays on the PC
+  // rename, pin, delete and the model, from the phone
+  chatDelete: async ({ id }) => { chatOf(id); if (deps.runningIds().includes(id)) throw new Refused(409, 'Wait for the reply to finish, or press Stop first.'); await deps.call('chats:delete', { id }); return true; },
   chatRename: async ({ id, title }) => {
     chatOf(id);
     const t = String(title || '').replace(/\s+/g, ' ').trim().slice(0, 120);
@@ -195,7 +197,7 @@ const routes = {
   // ---- gallery, making pictures and videos, and the chat doctor ----
   galleryList: async ({ q, kind, fav, offset }) => {
     const r = await deps.call('gallery:list', { q: clip(q, 100), kind: kind === 'image' || kind === 'video' ? kind : '', fav: !!fav, offset: Math.max(0, Number(offset) || 0), limit: 30 });
-    return { total: r.total, favourites: r.favourites, items: r.items.map((g) => ({ file: g.file, kind: g.kind, prompt: clip(g.prompt, 300), w: g.w, h: g.h, secs: g.secs, fav: g.fav, when: g.when, chatId: g.chatId, again: !!g.prompt })) };
+    return { total: r.total, favourites: r.favourites, items: r.items.map((g) => ({ file: g.file, kind: g.kind, prompt: clip(g.prompt, 300), w: g.w, h: g.h, secs: g.secs, fav: g.fav, when: g.when, chatId: g.chatId, again: g.again })) };
   },
   galleryFav: async ({ file, on }) => ({ fav: await deps.call('gallery:fav', { file: need(file, 'The file'), on: !!on }) }),
   galleryDelete: async ({ file }) => { await deps.call('gallery:delete', { file: need(file, 'The file') }); return true; },
@@ -208,7 +210,7 @@ const routes = {
   makeInfo: async () => {
     const s = await deps.call('comfy:status').catch(() => null);
     const pick = (l) => (l || []).map((p) => ({ id: p.id, label: clip(p.label, 40) }));
-    return { enabled: !!s && s.enabled !== false, running: !!s?.running, installed: !!s?.installed, image: pick(s?.presets?.image), video: pick(s?.presets?.video) };
+    return { enabled: !!s && s.enabled !== false, running: !!s?.running, installed: !!s?.installed, image: pick(s?.presets?.image), video: pick(s?.presets?.video), edit: pick(s?.presets?.edit), upscale: pick(s?.presets?.upscale), animate: pick(s?.presets?.animate) };
   },
   make: async ({ chatId, prompt, kind, shape, preset }) => {
     const t = String(prompt || '').trim();
@@ -220,6 +222,16 @@ const routes = {
     await deps.call('image:generate', { chatId: id, prompt: t, kind: kind === 'video' ? 'video' : 'image', ...(dims && kind !== 'video' ? { width: dims[0], height: dims[1] } : {}), ...(preset ? { preset: String(preset).slice(0, 200) } : {}) });
     phoneRuns.set(id, Date.now()); deps.external(id);
     return { chatId: id };
+  },
+  // work on a picture that exists: one the models made, or a photo from this phone
+  photoAdd: async ({ image }) => { const [b] = pictures([image]); if (!b) throw new Refused(400, 'Send a JPEG or PNG picture.'); return deps.call('image:import', { data: b }); },
+  edit: async ({ chatId, file, op, prompt, preset }) => {
+    if (!['edit', 'upscale', 'animate'].includes(op)) throw new Refused(400, 'Unknown kind of change.');
+    if (op === 'edit' && !String(prompt || '').trim()) throw new Refused(400, 'Say what to change first.');
+    if (chatId) { chatOf(chatId); if (deps.runningIds().includes(chatId)) throw new Refused(409, 'This chat is still busy. Let it finish, or press Stop.'); }
+    const r = await deps.call('image:edit', { chatId: chatId || '', file: need(file, 'The picture'), op, prompt: clip(prompt, 2000), ...(preset ? { preset: String(preset).slice(0, 200) } : {}) });
+    phoneRuns.set(r.chatId, Date.now()); deps.external(r.chatId);
+    return r;
   },
   doctorCheck: async ({ chatId }) => { chatOf(chatId); return deps.call('doctor:check', { chatId }); },
   doctorFix: async ({ chatId, ids }) => { chatOf(chatId); const r = await deps.call('doctor:fix', { chatId, ids: Array.isArray(ids) ? ids : [] }); deps.external(chatId); return r; },
@@ -489,9 +501,10 @@ function event(channel, p) {
     if (l && p.type === 'delta') { l.content += p.content || ''; l.thinking = clip(l.thinking + (p.thinking || ''), 4000); }
     if (l && p.type === 'status') l.status = p.text;
     if (l && p.type === 'notice') l.notices.push(p.text);
-    if (l && (p.type === 'assistant' || p.type === 'tool')) { l.content = ''; l.thinking = ''; l.status = ''; }
+    if (l && p.type === 'progress') l.progress = { pct: p.pct, eta: p.eta, stage: p.stage };
+    if (l && (p.type === 'assistant' || p.type === 'tool')) { l.content = ''; l.thinking = ''; l.status = ''; l.progress = null; }
     if (p.type === 'done' || p.type === 'stopped') live.delete(id);
-    out = { type: 'chat', chatId: id, kind: p.type, content: p.content, thinking: p.thinking, text: p.text, message: p.type === 'error' ? p.message : undefined };
+    out = { type: 'chat', chatId: id, kind: p.type, content: p.content, thinking: p.thinking, text: p.text, ...(p.type === 'progress' ? { progress: { pct: p.pct, eta: p.eta, stage: p.stage } } : {}), message: p.type === 'error' ? p.message : undefined };
   } else if (channel === 'tool:request' || channel === 'tool:done') out = { type: 'approvals' };
   else if (channel === 'chats:changed') out = { type: 'chats' };
   else if (channel === 'queue:changed') out = { type: 'queue' };
@@ -504,7 +517,7 @@ function event(channel, p) {
 // ---------------- http ----------------
 const PAGES = {
   '/': ['phone/index.html', 'text/html'], '/app.js': ['phone/app.js', 'text/javascript'], '/style.css': ['phone/style.css', 'text/css'],
-  '/util.js': ['renderer/util.js', 'text/javascript'], '/sw.js': ['phone/sw.js', 'text/javascript'],
+  '/util.js': ['renderer/util.js', 'text/javascript'], '/native.js': ['phone/native.js', 'text/javascript'], '/talk.js': ['phone/talk.js', 'text/javascript'], '/sw.js': ['phone/sw.js', 'text/javascript'],
 };
 const HEADERS = {
   'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY', 'cache-control': 'no-store',

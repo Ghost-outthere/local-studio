@@ -344,7 +344,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
           if (decision === 'deny') { result = policyNote ? 'Denied by this chat\'s shell limits: ' + policyNote : unattended ? (safe ? 'Denied: safe mode is on, so scheduled runs cannot take actions.' : 'Denied: this scheduled run is not allowed to take actions.') : 'The user denied this tool call.'; status = 'denied'; }
           else {
             emit({ type: 'toolRunning', callId: tc.id });
-            try { const rr = await t.run(tc.args || {}, { signal, chat, turn, notice: (text) => emit({ type: 'notice', text }) }); if (rr && typeof rr === 'object' && 'text' in rr) { gen = rr.gen; undo = rr.undo; ugroup = rr.undoGroup; ucount = rr.undoCount; frames = rr.images?.length ? rr.images : undefined; result = tools.capResult(String(rr.text), toolCap()); picFrames = !!rr.pic; } else result = tools.capResult(String(rr), toolCap()); }
+            try { const rr = await t.run(tc.args || {}, { signal, chat, turn, notice: (text) => emit({ type: 'notice', text }), progress: (p) => emit({ type: 'progress', ...p }) }); if (rr && typeof rr === 'object' && 'text' in rr) { gen = rr.gen; undo = rr.undo; ugroup = rr.undoGroup; ucount = rr.undoCount; frames = rr.images?.length ? rr.images : undefined; result = tools.capResult(String(rr.text), toolCap()); picFrames = !!rr.pic; } else result = tools.capResult(String(rr), toolCap()); }
             catch (e) { if (signal.aborted) throw e; result = 'Error: ' + (e.message || e); status = 'error'; }
           }
         }

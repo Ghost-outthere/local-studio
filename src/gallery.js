@@ -19,16 +19,22 @@ function meta(force) {
   for (const c of store.listChats()) {
     let chat; try { chat = store.getChat(c.id); } catch { continue; }
     for (const msg of chat?.messages || []) for (const g of msg.gen || []) {
-      if (g && g.file && !m.has(plain(g.file))) m.set(plain(g.file), { prompt: String(g.prompt || ''), w: g.width, h: g.height, secs: g.secs, chatId: chat.id, chat: chat.title || '', label: String(g.label || g.checkpoint || '').replace(/\.(safetensors|ckpt)$/i, ''), preset: g.preset, negative: g.negative });
+      if (g && g.file && !m.has(plain(g.file))) m.set(plain(g.file), { prompt: String(g.prompt || ''), w: g.width, h: g.height, secs: g.secs, chatId: chat.id, chat: chat.title || '', label: String(g.label || g.checkpoint || '').replace(/\.(safetensors|ckpt)$/i, ''), preset: g.preset, negative: g.negative, op: g.op, source: g.source });
     }
   }
   metaMap = m; metaAt = Date.now();
   return m;
 }
 
+// something made a moment ago is not in the remembered map yet, so look again rather than say its request is unknown
+function fresh(names) {
+  const m = meta(), now = Date.now();
+  const late = names.some((n) => KIND(n) && !m.has(n) && !/^photo-/.test(n) && (() => { try { return now - fs.statSync(path.join(dir(), n)).mtimeMs < 60000; } catch { return false; } })());
+  return late ? meta(true) : m;
+}
 function list({ q = '', kind = '', fav = false, offset = 0, limit = 40 } = {}) {
   let names = []; try { names = fs.readdirSync(dir()); } catch {}
-  const m = meta(), f = favs(), needle = String(q || '').trim().toLowerCase();
+  const m = fresh(names), f = favs(), needle = String(q || '').trim().toLowerCase();
   const all = [];
   for (const n of names) {
     const k = KIND(n); if (!k) continue;
@@ -37,7 +43,7 @@ function list({ q = '', kind = '', fav = false, offset = 0, limit = 40 } = {}) {
     const info = m.get(n) || {};
     if (needle && !(String(info.prompt || '').toLowerCase().includes(needle) || n.toLowerCase().includes(needle))) continue;
     let st; try { st = fs.statSync(path.join(dir(), n)); } catch { continue; }
-    all.push({ file: n, kind: k, prompt: info.prompt || '', w: info.w, h: info.h, secs: info.secs, chatId: info.chatId || '', chat: info.chat || '', label: info.label || '', preset: info.preset, negative: info.negative, fav: f.has(n), size: st.size, when: st.mtimeMs });
+    all.push({ file: n, kind: k, prompt: info.op === 'upscale' ? info.prompt || 'Made larger' : info.prompt || (/^photo-/.test(n) ? 'Your photo' : ''), op: info.op || '', again: !!(info.prompt || info.op), w: info.w, h: info.h, secs: info.secs, chatId: info.chatId || '', chat: info.chat || '', label: info.label || '', preset: info.preset, negative: info.negative, fav: f.has(n), size: st.size, when: st.mtimeMs });
   }
   all.sort((a, b) => b.when - a.when);
   const o = Math.max(0, Number(offset) || 0), l = Math.max(1, Math.min(100, Number(limit) || 40));

@@ -158,18 +158,18 @@ const BUILTIN = {
       name: 'generate_image', risk: 'act',
       description: 'Generate an image from a detailed text description using the local ComfyUI. The image is shown to the user automatically; do not try to display it yourself. Write a vivid prompt: subject, style, lighting, composition.',
       parameters: { type: 'object', properties: { prompt: { type: 'string', description: 'What to draw, in detail' }, negative_prompt: { type: 'string', description: 'What to avoid (optional)' }, width: { type: 'number', description: 'Pixels, multiple of 8 (optional)' }, height: { type: 'number', description: 'Pixels, multiple of 8 (optional)' } }, required: ['prompt'] },
-      run: async ({ prompt, negative_prompt, width, height }, { signal, chat, notice }) => {
+      run: async ({ prompt, negative_prompt, width, height }, { signal, chat, notice, progress }) => {
         const gpu = require('./gpu'); let did = {};
-        const img = await gpu.withGpu({ chat, notice, signal, label: 'a picture job' }, (d) => { did = d; return require('./comfy').generate({ prompt, negative: negative_prompt || '', width, height }, { signal, onStatus: notice }); });
+        const img = await gpu.withGpu({ chat, notice, signal, label: 'a picture job', keep: !require('./backends').owns(chat?.model) }, (d) => { did = d; return require('./comfy').generate({ prompt, negative: negative_prompt || '', width, height }, { signal, onStatus: notice, onProgress: progress, keep: d.kept, chatId: chat?.id }); });
         return { text: `Image generated and shown to the user (${img.width}x${img.height}, ${Math.round(img.ms / 1000)}s). Briefly say what you made. ${gpu.summary(did)}`.trim(), gen: [img] };
       },
     }, {
       name: 'generate_video', risk: 'act',
       description: 'Generate a short video clip (a few seconds) from a text description using the local ComfyUI. It takes 10 to 30 minutes and is shown to the user automatically. Describe the subject, action, camera and style.',
       parameters: { type: 'object', properties: { prompt: { type: 'string', description: 'What happens in the clip, in detail' }, negative_prompt: { type: 'string' } }, required: ['prompt'] },
-      run: async ({ prompt, negative_prompt }, { signal, chat, notice }) => {
+      run: async ({ prompt, negative_prompt }, { signal, chat, notice, progress }) => {
         const gpu = require('./gpu'); let did = {};
-        const v = await gpu.withGpu({ chat, notice, signal, label: 'a video job' }, (d) => { did = d; return require('./comfy').generate({ kind: 'video', prompt, negative: negative_prompt || '' }, { signal, onStatus: notice }); });
+        const v = await gpu.withGpu({ chat, notice, signal, label: 'a video job', keep: !require('./backends').owns(chat?.model) }, (d) => { did = d; return require('./comfy').generate({ kind: 'video', prompt, negative: negative_prompt || '' }, { signal, onStatus: notice, onProgress: progress, keep: d.kept, chatId: chat?.id }); });
         return { text: `Video generated and shown to the user (${v.secs}s, ${v.width}x${v.height}). Briefly say what you made. ${gpu.summary(did)}`.trim(), gen: [v] };
       },
     }],

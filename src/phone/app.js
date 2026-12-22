@@ -75,9 +75,11 @@ function onEvent(e) {
     if (l && e.kind === 'delta') { l.content += e.content || ''; l.thinking += e.thinking || ''; }
     if (l && e.kind === 'status') l.status = e.text;
     if (l && e.kind === 'notice') l.notices.push(e.text);
+    if (l && e.kind === 'progress') { l.progress = e.progress; drawMaking(); }
+    Talk.event(e, l);
     if (e.kind === 'error') toast(e.message || 'The model reported an error.', 'err');
-    if (['done', 'stopped'].includes(e.kind)) { delete live[e.chatId]; P.state.running = P.state.running.filter((x) => x !== e.chatId); }
-    if (['assistant', 'tool'].includes(e.kind) && l) { l.content = ''; l.thinking = ''; l.status = ''; }
+    if (['done', 'stopped'].includes(e.kind)) { delete live[e.chatId]; drawMaking(); P.state.running = P.state.running.filter((x) => x !== e.chatId); }
+    if (['assistant', 'tool'].includes(e.kind) && l) { l.content = ''; l.thinking = ''; l.status = ''; l.progress = null; }
     if (e.chatId !== P.chatId) return;
     if (['start', 'done', 'stopped', 'assistant', 'tool'].includes(e.kind)) openChat(P.chatId, true); else drawSoon();
   } else if (e.type === 'approvals') refresh();
@@ -87,7 +89,7 @@ function onEvent(e) {
 }
 async function refresh() {
   try { P.state = await call('state'); } catch { return; }
-  drawTabs();
+  drawTabs(); Talk.approvals();
   if (P.chatId) await openChat(P.chatId, true);
   else if (P.tab === 'chats') await viewChats();
 }
@@ -95,23 +97,33 @@ async function refresh() {
 // ---------------- frame ----------------
 function frame(title, { back, action } = {}) {
   put(clear($('#bar')), back ? h('button', { class: 'icon-btn', title: 'Back', onclick: back }, '‹ Back') : null, h('h1', {}, title), action);
-  clear($('#foot'));
+  clear($('#foot')); drawSub(!!back);
+  if (back) guard();
   return clear($('#main'));
 }
-const TABS = [['chats', 'Chats'], ['gallery', 'Gallery'], ['queue', 'Posts'], ['tasks', 'Tasks'], ['tools', 'Tools'], ['models', 'Models']];
+// four tabs; a tab with more than one screen shows them as a row under the title
+const TABS = [['chats', 'Chats', 'chat', [['chats', 'Chats']]], ['create', 'Create', 'image', [['gallery', 'Gallery'], ['queue', 'Posts']]], ['auto', 'Automate', 'bolt', [['tasks', 'Tasks'], ['tools', 'Tools']]], ['more', 'More', 'dots', [['models', 'Models'], ['phone', 'This phone']]]];
+const groupOf = (tab) => TABS.find((t) => t[3].some(([id]) => id === tab)) || TABS[0];
+function drawSub(hide) {
+  const subs = groupOf(P.tab)[3], el = clear($('#sub'));
+  if (hide || !P.token || subs.length < 2) return;
+  el.append(...subs.map(([id, label]) => h('button', { class: P.tab === id ? 'on' : '', 'aria-current': P.tab === id ? 'page' : null, onclick: () => go(id) }, label)));
+}
 function drawTabs() {
   const n = P.state.approvals.length;
-  clear($('#tabs')).append(...TABS.map(([id, label]) => h('button', { class: P.tab === id ? 'on' : '', onclick: () => go(id) }, label, id === 'chats' && n ? ` (${n} to approve)` : '')));
+  const now = groupOf(P.tab)[0];
+  clear($('#tabs')).append(...TABS.map(([id, label, ic, subs]) => h('button', { class: now === id ? 'on' : '', dataset: { tab: id }, 'aria-label': label + (id === 'chats' && n ? `, ${n} to approve` : ''), onclick: () => go(now === id && !P.chatId ? P.tab : P.last?.[id] || subs[0][0]) },
+    h('span', { class: 'tabico' }, icon(ic, 22), id === 'chats' && n ? h('i', { class: 'dot', dataset: { asks: String(n) } }, String(n)) : null), h('span', { class: 'tablabel' }, label))));
 }
 function go(tab) {
-  P.tab = tab; P.chatId = null; P.chat = null; P.editing = false; drawTabs();
-  ({ chats: viewChats, gallery: viewGallery, queue: viewQueue, tasks: viewTasks, tools: viewTools, models: viewModels })[tab]();
+  P.tab = tab; (P.last ||= {})[groupOf(tab)[0]] = tab; P.chatId = null; P.chat = null; P.editing = false; drawTabs();
+  return ({ phone: viewPhone, chats: viewChats, gallery: viewGallery, queue: viewQueue, tasks: viewTasks, tools: viewTools, models: viewModels })[tab]();
 }
 
 // ---------------- pairing ----------------
 function showPair() {
   P.chatId = null;
-  clear($('#tabs'));
+  clear($('#tabs')); clear($('#sub'));
   const code = h('input', { type: 'text', placeholder: 'ABCD-2345', autocapitalize: 'characters', autocomplete: 'off', maxLength: 9 });
   const name = h('input', { type: 'text', value: 'My phone' });
   const btn = h('button', { class: 'btn primary wide', onclick: () => attempt(async () => {
@@ -394,9 +406,10 @@ async function viewChats() {
   const showList = () => {
     clear(found); clear(rows);
     if (!list.length) rows.append(h('div', { class: 'muted' }, 'No chats yet.'));
-    rows.append(...list.map((c) => h('button', { class: 'card tap', onclick: () => openChat(c.id) },
+    rows.append(...list.map((c) => swipeRow(c, h('button', { class: 'card tap', onclick: () => openChat(c.id) },
       h('div', { class: 'row' }, h('b', { class: 'grow one' }, (c.pinned ? '📌 ' : '') + c.title), P.state.running.includes(c.id) ? h('span', { class: 'pill warn' }, 'Replying') : h('span', { class: 'muted' }, ago(c.updated))),
-      h('div', { class: 'muted one' }, c.preview || 'No reply yet'))));
+      h('div', { class: 'muted one' }, c.preview || 'No reply yet')))));
+    if (list.length && !localStorage.getItem('ls-swiped')) rows.prepend(h('div', { class: 'muted', dataset: { swipeTip: '1' } }, 'Swipe a chat right to pin it, left to delete it. Pull down to refresh.'));
   };
   const runSearch = async () => {
     const term = q.value.trim(), mine = ++seq;
@@ -452,6 +465,8 @@ function mediaEl(list) {
     const el = vid ? h('video', { controls: true, loop: true, muted: true, playsinline: true, preload: 'metadata', title: g.prompt || '' }) : h('img', { alt: g.prompt || 'Picture', title: g.prompt || '' });
     const note = h('div', { class: 'muted' }, vid ? 'Loading video…' : 'Loading picture…');
     const wrap = h('div', { class: 'gen' }, note, el);
+    if (!vid) el.addEventListener('click', () => galleryViewer(g, null, (list || []).filter((x) => x.kind !== 'video')));
+    if (!vid) wrap.append(h('div', { class: 'row', style: { marginTop: '6px' } }, ...editRow(g, P.chatId)));
     el.hidden = true;
     (async () => {
       try {
@@ -476,29 +491,12 @@ async function mediaUrl(file, thumb) {
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Could not load it.');
   const u = URL.createObjectURL(await r.blob()); blobCache.set(key, u); return u;
 }
-const overlay = (name) => h('div', { dataset: { [name]: '1' }, style: { position: 'fixed', inset: 0, background: 'var(--bg, #111)', zIndex: 50, display: 'flex', flexDirection: 'column', padding: '12px', gap: '10px', overflow: 'auto' } });
-
-// full screen: look at it, favorite, save to the phone, make another, delete
-function galleryViewer(g, after) {
-  const vid = g.kind === 'video';
-  const big = vid ? h('video', { controls: true, loop: true, playsinline: true, style: { width: '100%', maxHeight: '60vh', borderRadius: '10px' } }) : h('img', { style: { width: '100%', maxHeight: '60vh', objectFit: 'contain', borderRadius: '10px' } });
-  const note = h('div', { class: 'muted' }, 'Loading…');
-  const back = overlay('galleryViewer');
-  mediaUrl(g.file).then((u) => { big.src = u; note.remove(); }).catch((e) => { note.textContent = e.message; });
-  const star = h('button', { class: 'btn sm' + (g.fav ? ' primary' : ''), dataset: { gvFav: '1' }, onclick: () => attempt(async () => { const r = await call('galleryFav', { file: g.file, on: !g.fav }); g.fav = r.fav; star.className = 'btn sm' + (g.fav ? ' primary' : ''); star.textContent = g.fav ? '♥ Favorite' : '♡ Favorite'; }) }, g.fav ? '♥ Favorite' : '♡ Favorite');
-  const save = h('button', { class: 'btn sm', dataset: { gvSave: '1' }, onclick: () => attempt(async () => { const a = h('a', { href: await mediaUrl(g.file), download: g.file }); document.body.append(a); a.click(); a.remove(); toast('Saving to your phone…'); }) }, 'Save to phone');
-  put(back, h('div', { class: 'row' }, h('b', { class: 'grow one' }, vid ? 'Video' : 'Picture'), h('button', { class: 'btn sm', onclick: () => { back.remove(); after && after(); } }, 'Close')),
-    big, note, h('div', {}, g.prompt || h('span', { class: 'muted' }, 'The request for this file is not saved.')),
-    h('div', { class: 'row', style: { flexWrap: 'wrap' } }, star, save,
-      g.again ? h('button', { class: 'btn sm', dataset: { gvAgain: '1' }, onclick: () => attempt(async () => { const r = await call('galleryAgain', { file: g.file }); back.remove(); toast('Making another. It appears in the chat when ready.'); await openChat(r.chatId, false, ''); }) }, 'Make another') : null,
-      g.chatId ? h('button', { class: 'btn sm', onclick: () => { back.remove(); openChat(g.chatId, false, ''); } }, 'Open chat') : null,
-      h('button', { class: 'btn sm danger', dataset: { gvDelete: '1' }, onclick: () => attempt(async () => { if (!(await confirmBox('Delete this ' + (vid ? 'video' : 'picture') + '?', 'It moves to the PC’s Recycle Bin.', 'Delete', true))) return; await call('galleryDelete', { file: g.file }); back.remove(); toast('Moved to the PC’s Recycle Bin.'); after && after(true); }) }, 'Delete')));
-  document.body.append(back);
-}
+const overlay = (name) => (guard(), h('div', { role: 'dialog', dataset: { [name]: '1' }, style: { position: 'fixed', inset: 0, background: 'var(--bg, #111)', zIndex: 50, display: 'flex', flexDirection: 'column', padding: '12px', gap: '10px', overflow: 'auto' } }));
 
 async function viewGallery() {
   P.gal ||= { q: '', kind: '', fav: false };
-  const main = frame('Gallery', { action: h('button', { class: 'btn sm primary', dataset: { createOpen: '1' }, onclick: () => phoneCreate('') }, '🎨 Create') });
+  const main = frame('Gallery', { action: h('div', { class: 'row' }, h('button', { class: 'btn sm', dataset: { editPhoto: '1' }, onclick: () => photoStart() }, 'Edit a photo'), h('button', { class: 'btn sm primary', dataset: { createOpen: '1' }, onclick: () => phoneCreate('') }, 'Create')) });
+  main.append(h('div', { id: 'making' })); drawMaking();
   const grid = h('div', { dataset: { galGrid: '1' }, style: { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px' } });
   const info = h('div', { class: 'muted' });
   const more = h('button', { class: 'btn', style: { display: 'none' }, dataset: { galMore: '1' }, onclick: () => load(false) }, 'Show more');
@@ -506,20 +504,21 @@ async function viewGallery() {
   let timer = 0, offset = 0, token = 0;
   q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { P.gal.q = q.value; load(true); }, 300); });
   const chip = (label, on, set, key) => h('button', { class: 'btn sm' + (on ? ' primary' : ''), dataset: { galChip: key }, onclick: () => { set(); viewGallery(); } }, label);
+  const shownItems = [];
   const tile = (g) => {
     const img = g.kind === 'video' ? null : h('img', { alt: g.prompt, style: { width: '100%', height: '100%', objectFit: 'cover', display: 'block' } });
     const box = h('button', { dataset: { galFile: g.file }, style: { aspectRatio: '1', padding: 0, border: '1px solid var(--border)', borderRadius: '8px', overflow: 'hidden', position: 'relative', background: 'var(--panel2)', color: 'var(--muted)' },
-      onclick: () => galleryViewer(g, (gone) => { if (gone) load(true); else box.style.outline = g.fav ? '2px solid var(--accent)' : ''; }) },
+      onclick: () => galleryViewer(g, (gone) => { if (gone) load(true); else box.style.outline = g.fav ? '2px solid var(--accent)' : ''; }, shownItems) },
       img || h('span', { style: { fontSize: '12px' } }, '▶ Video' + (g.secs ? ' ' + g.secs + 's' : '')), g.fav ? h('span', { style: { position: 'absolute', top: '3px', right: '5px', color: '#f5c542' } }, '★') : null);
     if (img) mediaUrl(g.file, true).then((u) => { img.src = u; }).catch(() => {});
     return box;
   };
   async function load(reset) {
     const mine = ++token;
-    if (reset) { offset = 0; clear(grid); }
+    if (reset) { offset = 0; clear(grid); shownItems.length = 0; }
     const r = await attempt(() => call('galleryList', { q: P.gal.q, kind: P.gal.kind, fav: P.gal.fav, offset }));
     if (!r || mine !== token || P.tab !== 'gallery') return;
-    r.items.forEach((g) => grid.append(tile(g)));
+    shownItems.push(...r.items); r.items.forEach((g) => grid.append(tile(g)));
     offset += r.items.length;
     info.textContent = r.total ? `${r.total} file${r.total === 1 ? '' : 's'}${r.favourites ? ' · ' + r.favourites + ' favorite' + (r.favourites === 1 ? '' : 's') : ''}` : (P.gal.q || P.gal.kind || P.gal.fav ? 'Nothing matches.' : 'Nothing made yet. Tap Create, or type /image in a chat.');
     more.style.display = offset < r.total ? '' : 'none';
@@ -573,10 +572,10 @@ async function phoneDoctor(chatId) {
   document.body.append(back);
 }
 function bubble(m) {
-  if (m.role === 'user') return h('div', { class: 'msg user' }, m.content, m.pictures ? h('div', { class: 'muted' }, `${m.pictures} picture(s)`) : null, m.files?.length ? h('div', { class: 'muted' }, m.files.join(', ')) : null);
+  if (m.role === 'user') return h('div', { class: 'msg user' }, m.source ? sourcePic(m.source) : null, m.content, m.pictures ? h('div', { class: 'muted' }, `${m.pictures} picture(s)`) : null, m.files?.length ? h('div', { class: 'muted' }, m.files.join(', ')) : null);
   if (m.role === 'tool') { const d = h('details', { class: 'msg tool' }, h('summary', {}, `Used ${String(m.name || 'a tool').replace('__', ' · ')}`), h('pre', {}, m.content)); return m.media?.length ? h('div', {}, d, mediaEl(m.media)) : d; }
   if (m.role === 'error') return h('div', { class: 'msg err' }, m.content, h('div', {}, h('button', { class: 'btn sm', dataset: { doctor: '1' }, onclick: () => phoneDoctor(P.chatId) }, 'Check this chat')));
-  return h('div', { class: 'msg' }, m.content ? h('div', { html: md(m.content) }) : null, m.media?.length ? mediaEl(m.media) : m.made?.length ? h('div', { class: 'muted' }, `Made a ${m.made[0]}. Open it on your PC.`) : null);
+  return h('div', { class: 'msg' }, m.content ? h('div', { html: md(m.content) }) : null, m.content && canSpeak ? h('button', { class: 'icon-btn say', dataset: { readAloud: '1' }, 'aria-label': 'Read aloud', onclick: (e) => readAloud(m.content, e.currentTarget) }, icon('speaker', 16)) : null, m.media?.length ? mediaEl(m.media) : m.made?.length ? h('div', { class: 'muted' }, `Made a ${m.made[0]}. Open it on your PC.`) : null);
 }
 const atBottom = () => { const m = $('#main'); return m.scrollHeight - m.scrollTop - m.clientHeight < 80; };
 const toBottom = () => { const m = $('#main'); m.scrollTop = m.scrollHeight; };
@@ -604,7 +603,8 @@ async function openChat(id, keep, find) {
   main.append(h('div', { class: 'row', dataset: { chatbar: '1' } },
     h('button', { class: 'btn sm', dataset: { rename: '1' }, onclick: () => renameChat(chat) }, '✎ Rename'),
     chat.taskId ? h('button', { class: 'btn sm', dataset: { rerun: '1' }, disabled: running, onclick: () => attempt(async () => { if (!(await confirmBox('Run this task again?', 'It starts now on your PC, as if its time had come.', 'Run again', false))) return; await call('runTask', { id: chat.taskId }); toast('The task has started. Its result will show in Tasks.'); }) }, '▶ Run again') : null,
-    h('button', { class: 'btn sm', dataset: { pin: '1' }, onclick: () => attempt(async () => { await call('chatPin', { id, pinned: !chat.pinned }); toast(chat.pinned ? 'Unpinned.' : 'Pinned to the top of your chats.'); await openChat(id, true); }) }, chat.pinned ? '📌 Unpin' : '📌 Pin')));
+    h('button', { class: 'btn sm', dataset: { pin: '1' }, onclick: () => attempt(async () => { await call('chatPin', { id, pinned: !chat.pinned }); toast(chat.pinned ? 'Unpinned.' : 'Pinned to the top of your chats.'); await openChat(id, true); }) }, chat.pinned ? '📌 Unpin' : '📌 Pin'),
+    h('button', { class: 'btn sm danger', dataset: { chatDelete: '1' }, disabled: running, onclick: () => deleteChat(chat) }, 'Delete')));
   if (chat.earlier) main.append(h('div', { class: 'muted' }, `${chat.earlier} earlier messages are on your PC.`));
   main.append(...chat.messages.map(bubble));
   if (chat.later) main.append(h('button', { class: 'btn sm', onclick: () => openChat(id, false, '') }, `${chat.later} later messages. Jump to the latest`));
@@ -630,15 +630,16 @@ function drawLive(stick = atBottom()) {
   if (l) put(box,
     ...l.notices.map((t) => h('div', { class: 'muted' }, t)),
     l.content ? h('div', { class: 'msg', html: md(l.content) }) : null,
-    asks.length ? null : h('div', { class: 'waiting' }, l.status || (l.content ? 'Writing…' : l.thinking ? 'Thinking…' : 'Waiting for the model…')));
+    l.progress ? progressEl(l.progress) : null,
+    asks.length || (l.progress && !l.status) ? null : h('div', { class: 'waiting' }, l.status || (l.content ? 'Writing…' : l.thinking ? 'Thinking…' : 'Waiting for the model…')));
   box.append(...asks.map((a) => askCard(a)));
   if (stick) toBottom();
 }
 
 // a phone photo is several megabytes: make it small enough to send and for the model to read
-async function smaller(f) {
+async function smaller(f, max = 1280) {
   const img = await createImageBitmap(f);
-  const k = Math.min(1, 1280 / Math.max(img.width, img.height));
+  const k = Math.min(1, max / Math.max(img.width, img.height));
   const c = h('canvas', { width: Math.round(img.width * k), height: Math.round(img.height * k) });
   c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
   return c.toDataURL('image/jpeg', 0.85);
@@ -652,7 +653,7 @@ function composer(running) {
   const note = h('div', { class: 'muted' });
   const showThumbs = () => {
     clear(thumbs).append(...P.attach.map((url, i) => h('img', { src: url, title: 'Tap to remove', onclick: () => { P.attach.splice(i, 1); showThumbs(); } })));
-    clear(note); if (P.attach.length && !sees()) note.append('This model can’t see pictures, so it will only get your words. Pick a model marked vision in the Models tab, or start a new chat with one.');
+    clear(note); if (P.attach.length && !sees()) note.append('This model can’t see pictures, so it will only get your words. Pick a model marked vision (More, then Models), or start a new chat with one.');
   };
   const take = (input) => attempt(async () => {
     if (!P.models.length) await loadModels();
@@ -686,10 +687,10 @@ function composer(running) {
     }) }, 'Send');
   const panel = h('div', { class: 'stack' });
   const create = h('button', { class: 'btn', title: 'Make a picture or video', dataset: { create: '1' }, onclick: () => phoneCreate(id, say.value.trim()) }, '🎨');
-  const tools = h('button', { class: 'btn', title: 'Choose which connectors this chat can use', onclick: () => attempt(async () => {
+  const tools = h('button', { class: 'btn', 'aria-label': 'Connectors for this chat', title: 'Choose which connectors this chat can use', onclick: () => attempt(async () => {
     if (panel.children.length) return clear(panel);
     const list = await call('chatTools', { id });
-    put(clear(panel), h('div', { class: 'muted' }, list.length ? 'Connectors this chat can use' : 'No connectors are switched on. Use the Tools tab.'),
+    put(clear(panel), h('div', { class: 'muted' }, list.length ? 'Connectors this chat can use' : 'No connectors are switched on. See Automate, then Tools.'),
       ...list.map((c) => { const b = h('button', { class: 'btn sm' + (c.on ? ' primary' : ''), onclick: () => attempt(async () => { c.on = !c.on; await call('setChatTool', { chatId: id, id: c.id, on: c.on }); b.className = 'btn sm' + (c.on ? ' primary' : ''); b.textContent = c.on ? 'On' : 'Off'; }) }, c.on ? 'On' : 'Off'); return h('div', { class: 'row' }, h('span', { class: 'grow one' }, `${c.icon || ''} ${c.name}`), b); }));
   }) }, '🔌');
   // dictate: the phone's own speech recognition types into the box; nothing is sent until you press Send
@@ -709,7 +710,7 @@ function composer(running) {
     mic.classList.add('listening'); mic.textContent = '⏹';
     try { rec.start(); } catch { rec = null; mic.classList.remove('listening'); mic.textContent = '🎤'; }
   } }, '🎤');
-  clear($('#foot')).append(panel, ...(chips ? [chips] : []), photoMenu, docsRow, thumbs, note, h('div', { class: 'row' }, h('button', { class: 'btn', title: 'Add a photo', onclick: () => { if (photoMenu.children.length) return clear(photoMenu); put(photoMenu, h('button', { class: 'btn sm', onclick: () => { clear(photoMenu); camera.click(); } }, '📷 Take a photo'), h('button', { class: 'btn sm', onclick: () => { clear(photoMenu); pick.click(); } }, '🖼 Choose photos'), h('button', { class: 'btn sm', dataset: { sendfile: '1' }, onclick: () => { clear(photoMenu); docPick.click(); } }, '📄 Send a file')); } }, '+'), create, tools, mic, h('div', { class: 'grow' }, say), main), pick, camera, docPick);
+  clear($('#foot')).append(panel, ...(chips ? [chips] : []), photoMenu, docsRow, thumbs, note, h('div', { class: 'row' }, h('button', { class: 'btn', title: 'Add a photo', onclick: () => { if (photoMenu.children.length) return clear(photoMenu); put(photoMenu, h('button', { class: 'btn sm', onclick: () => { clear(photoMenu); camera.click(); } }, '📷 Take a photo'), h('button', { class: 'btn sm', onclick: () => { clear(photoMenu); pick.click(); } }, '🖼 Choose photos'), h('button', { class: 'btn sm', dataset: { sendfile: '1' }, onclick: () => { clear(photoMenu); docPick.click(); } }, '📄 Send a file')); } }, '+'), create, tools, mic, running ? null : talkButton(id), main), h('div', { style: { marginTop: '8px' } }, say), pick, camera, docPick);
   showThumbs(); showDocs();
 }
 
@@ -1062,8 +1063,11 @@ async function viewModels() {
   main.append(h('h3', {}, 'In memory now'), ...(loaded.length ? loaded.map((m) => h('div', { class: 'card row' }, h('span', { class: 'grow one' }, m.display),
     h('button', { class: 'btn sm', onclick: () => attempt(async () => { if (!(await confirmBox('Unload this model?', m.provider === 'colibri' ? 'This stops Colibri.' : 'It loads again the next time you use it.', 'Unload', false))) return; await call('unload', { name: m.name }); await viewModels(); }) }, 'Unload'))) : [h('div', { class: 'muted' }, 'Nothing is loaded.')]));
   main.append(h('div', { class: 'muted', style: { marginTop: '16px' } }, `${models.length} models on your PC. Pick one inside a chat.`));
+}
+function viewPhone() {
+  const main = frame('This phone');
   const alerts = h('div', { class: 'card stack' }), install = h('div', { class: 'card stack' });
-  main.append(h('h3', {}, 'This phone'), alerts, install);
+  main.append(textSizeCard(), voiceCard(), alerts, install);
   drawAlerts(alerts); drawInstall(install);
   main.append(
     h('button', { class: 'btn danger', style: { marginTop: '16px' }, onclick: async () => { if (await confirmBox('Unpair this phone?', 'You will need a new code from the PC to use it again.', 'Unpair', true)) forget(); } }, 'Unpair this phone'));

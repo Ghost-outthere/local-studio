@@ -71,7 +71,7 @@ body.side-closed #rail { display: flex; }
 .chat-item:hover .badge-run { display: none; }
 .badge-run { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: pulse 1.2s infinite; flex: none; }
 @keyframes pulse { 50% { opacity: .3; } }
-#nav { padding-top: 2px; display: grid; gap: 2px; align-content: start; }
+#nav { padding-top: 2px; display: grid; gap: 2px; align-content: start; flex: none; max-height: max(200px, calc(100vh - 390px)); overflow-y: auto; }
 #nav.sized { overflow-y: auto; flex: none; }
 #navSplit { flex: none; height: 11px; margin: -6px -10px -4px; cursor: row-resize; position: relative; z-index: 6; touch-action: none; }
 #navSplit::before { content: ''; position: absolute; left: 10px; right: 10px; top: 5px; height: 1px; background: var(--border); }
@@ -329,7 +329,7 @@ input.title-edit:focus { border-color: var(--accent); background: var(--bg); }
 
 .palette { width: min(620px, 92vw); background: var(--panel); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 18px 60px rgba(0,0,0,.45); overflow: hidden; }
 .palette > input { width: 100%; padding: 14px 16px; border: 0; border-bottom: 1px solid var(--border); background: transparent; outline: none; font-size: 15px; }
-.pal-list { max-height: 52vh; overflow: auto; padding: 6px; }
+.pal-list { max-height: max(200px, calc(100vh - 390px)); overflow: auto; padding: 6px; }
 
 .genimgs { display: grid; gap: 10px; margin: 8px 0; }
 .gen { max-width: 520px; } .genimg { display: block; max-width: 100%; max-height: 60vh; border-radius: 12px; border: 1px solid var(--border); background: var(--hover); min-height: 120px; }
@@ -356,3 +356,22 @@ input.title-edit:focus { border-color: var(--accent); background: var(--bg); }
 .galstar { position: absolute; top: 6px; right: 6px; border: 0; border-radius: 999px; width: 28px; height: 28px; display: grid; place-items: center; cursor: pointer; background: rgba(0,0,0,.45); color: #ddd; }
 .galstar.on { color: #f5c542; }
 .galbig { max-width: 100%; max-height: 62vh; border-radius: 10px; justify-self: center; }
+
+/* grouped menu */
+.nav-grp { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 0; background: none; border-radius: 9px; text-align: left; color: var(--muted); }
+.nav-grp:hover { background: var(--hover); color: var(--text); } .nav-grp .grow { flex: 1; }
+.nav-grp .n { font-size: 11px; background: var(--panel2); border-radius: 10px; padding: 0 7px; }
+.nav-btn.sub { padding: 6px 10px 6px 24px; font-size: 13.5px; }
+/* home */
+.homeacts { display: grid; align-items: stretch; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin: 4px 0 16px; }
+.homeact { display: grid; align-content: start; gap: 3px; justify-items: start; text-align: left; padding: 14px; border-radius: 14px; border: 1px solid var(--border); background: var(--panel); color: var(--text); }
+.homeact:hover { border-color: var(--accent); } .homeact .ico { color: var(--accent); margin-bottom: 4px; } .homeact .faint { font-size: 12.5px; }
+.homegrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 10px; align-items: start; }
+.homecard { margin: 0; } .homecard h3 { margin: 0 0 6px; font-size: 14px; }
+.homeline { display: flex; width: 100%; align-items: center; gap: 8px; padding: 7px 8px; margin: 0 -8px; width: calc(100% + 16px); border: 0; border-radius: 8px; background: none; color: var(--text); text-align: left; }
+.homeline:hover { background: var(--hover); } .homeline .grow, .homeline .one { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .homeline .faint { font-size: 12px; white-space: nowrap; }
+.homepics { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; }
+.homepics button { aspect-ratio: 1; padding: 0; overflow: hidden; border-radius: 10px; border: 1px solid var(--border); background: var(--panel2); } .homepics button:hover { border-color: var(--accent); }
+.homepics img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.setupstep { gap: 12px; padding: 8px 0; } .setupstep .grow { flex: 1; } .setupstep .pill { min-width: 74px; justify-content: center; }
+.making { margin: 8px 0; max-width: 460px; } .making .bar > i { transition: width .5s; }

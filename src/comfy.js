@@ -7,6 +7,7 @@ const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const store = require('./store');
 const ollama = require('./ollama');
+const edits = require('./edits');
 
 const cfg = () => {
   const s = store.getSettings();
@@ -93,7 +94,8 @@ function stop() {
 async function nodeInfo(name) {
   try { const r = await api('/object_info/' + name, {}, 6000); if (!r.ok) return null; const j = await r.json(); return j[name] || null; } catch { return null; }
 }
-const listOf = (info, field) => { const v = info?.input?.required?.[field]?.[0]; return Array.isArray(v) ? v : []; };
+// a list of choices is written two ways, depending on how new the node is
+const listOf = (info, field) => { const f = info?.input?.required?.[field], v = f?.[0]; return Array.isArray(v) ? v : Array.isArray(f?.[1]?.options) ? f[1].options : []; };
 async function inventory() {
   const [gguf, unet, vae, clip, ckpt, vhs, ltxLat, wan22Lat] = await Promise.all(['UnetLoaderGGUF', 'UNETLoader', 'VAELoader', 'CLIPLoader', 'CheckpointLoaderSimple', 'VHS_VideoCombine', 'EmptyLTXVLatentVideo', 'Wan22ImageToVideoLatent'].map(nodeInfo));
   return { gguf: listOf(gguf, 'unet_name'), unet: listOf(unet, 'unet_name'), vae: listOf(vae, 'vae_name'), clip: listOf(clip, 'clip_name'), ckpt: listOf(ckpt, 'ckpt_name'), vhs: !!vhs, ltxLat: !!ltxLat, wan22Lat: !!wan22Lat, hasGguf: !!gguf };
@@ -188,14 +190,15 @@ function recipe(name) {
 }
 async function available() {
   const v = await inventory();
-  v.sd3Latent = !!(await nodeInfo('EmptySD3LatentImage'));
+  const [sd3, up, ...known] = await Promise.all(['EmptySD3LatentImage', 'UpscaleModelLoader', ...edits.NODES].map(nodeInfo));
+  v.sd3Latent = !!sd3; v.upscale = listOf(up, 'model_name'); v.has = Object.fromEntries(edits.NODES.map((n, i) => [n, !!known[i]]));
   const all = [...PRESETS.filter((x) => x.ok(v)), ...v.ckpt.filter((n) => !/3d|trellis|triposr|hunyuan3d/i.test(n)).map(ckptPreset)];
-  return { v, all };
+  return { v, all, ed: edits.EDITS.filter((x) => x.ok(v)) };
 }
 async function presets() {
-  const { all } = await available();
+  const { all, ed } = await available();
   const pub = (x) => ({ id: x.id, label: x.label });
-  return { image: all.filter((x) => x.kind === 'image').map(pub), video: all.filter((x) => x.kind === 'video').map(pub) };
+  return { image: all.filter((x) => x.kind === 'image').map(pub), video: all.filter((x) => x.kind === 'video').map(pub), ...Object.fromEntries(edits.OPS.map((op) => [op, ed.filter((x) => x.op === op).map(pub)])) };
 }
 // Video models for the model picker: live when ComfyUI is running, otherwise the last list we saw.
 async function videoModels() {
@@ -221,31 +224,88 @@ async function freeLlmMemory(onStatus) {
   } catch {}
 }
 
-async function generate({ kind = 'image', prompt, negative = '', width, height, steps, seed, preset, frames }, { signal, onStatus } = {}) {
+// ---------- how far along it is: ComfyUI reports each step over a socket ----------
+const SAMPLER = /^(KSampler|KSamplerAdvanced|SamplerCustom|SamplerCustomAdvanced|ImageUpscaleWithModel)$/;
+// Turns ComfyUI's messages into one 0-99 figure. Loading a model reports nothing, so the time left counts from the first step.
+function progressOf(wf, now = Date.now) {
+  const total = Math.max(1, Object.values(wf).filter((n) => SAMPLER.test(n.class_type)).length), done = new Set();
+  let cur = '', t0 = null, p0 = 0, last = 0;
+  return (type, d) => {
+    if (type === 'executing') { if (cur && SAMPLER.test(wf[cur]?.class_type || '') && d.node !== cur) done.add(cur); cur = String(d.node ?? ''); const c = wf[cur]?.class_type || '';
+      if (/Loader|TextEncode/.test(c) && !done.size) return { pct: last, eta: 0, stage: 'Loading the model' };
+      if (/VAEDecode|VideoCombine/.test(c)) { last = Math.max(last, 95); return { pct: last, eta: 0, stage: 'Finishing' }; }
+      return null; }
+    const node = String(d.node ?? cur);
+    if (type === 'progress' && node !== cur) { if (SAMPLER.test(wf[cur]?.class_type || '')) done.add(cur); cur = node; }
+    if (type !== 'progress' || !(d.max > 0) || !SAMPLER.test(wf[node]?.class_type || '')) return null;
+    const f = Math.min(1, (done.size + Math.min(1, d.value / d.max)) / total);
+    if (t0 === null) { t0 = now(); p0 = f; }
+    last = Math.max(last, Math.round(f * 95));
+    const gone = now() - t0;
+    return { pct: last, eta: f > p0 && gone > 1500 ? Math.round(((gone / (f - p0)) * (1 - f)) / 1000) : 0, stage: 'Drawing' };
+  };
+}
+let job = null; // what is being made right now, for the Home screen and the phone
+const current = () => (job ? { ...job } : null);
+function follow(wf, clientId, tell) {
+  let ws = null; const read = progressOf(wf);
+  try {
+    ws = new WebSocket(cfg().url.replace(/^http/, 'ws') + '/ws?clientId=' + clientId);
+    ws.onmessage = (m) => { if (typeof m.data !== 'string') return; try { const j = JSON.parse(m.data), r = read(j.type, j.data || {}); if (r) tell(r); } catch {} };
+    ws.onerror = () => {};
+  } catch {}
+  return () => { try { ws?.close(); } catch {} };
+}
+// a picture from the images folder, put in ComfyUI's temporary folder so a workflow can read it
+async function lend(file) {
+  const p = filePath(file);
+  if (!/\.(png|jpe?g|webp)$/i.test(p) || !fs.existsSync(p)) throw new Error('That picture is no longer on the PC.');
+  const fd = new FormData();
+  fd.append('image', new Blob([fs.readFileSync(p)]), 'aistudio-' + path.basename(p)); fd.append('type', 'temp'); fd.append('overwrite', 'true');
+  const r = await api('/upload/image', { method: 'POST', body: fd }, 60000);
+  if (!r.ok) throw new Error('ComfyUI would not take the picture (HTTP ' + r.status + ').');
+  const j = await r.json(), { nativeImage } = require('electron'), size = nativeImage.createFromPath(p).getSize();
+  return { image: `${j.subfolder ? j.subfolder + '/' : ''}${j.name} [${j.type || 'temp'}]`, ...size };
+}
+
+async function generate(ask, opts = {}) {
+  const mine = (job = { kind: ask.op === 'animate' ? 'video' : ask.kind || 'image', op: ask.op || '', prompt: String(ask.prompt || '').slice(0, 200), pct: 0, eta: 0, stage: 'Getting ready', since: Date.now(), chatId: opts.chatId || '' });
+  const tell = (p) => { Object.assign(mine, p); try { opts.onProgress?.(p); } catch {} };
+  try { return await make(ask, { ...opts, tell }); } finally { if (job === mine) job = null; }
+}
+async function make({ kind = 'image', op = '', source = '', prompt, negative = '', width, height, steps, seed, preset, frames }, { signal, onStatus, keep, tell } = {}) {
   const c = cfg();
   if (!c.enabled) throw new Error('ComfyUI is turned off in Settings.');
   prompt = String(prompt || '').trim();
-  if (!prompt) throw new Error('Describe what you want.');
-  const isVideo = kind === 'video';
+  if (op && !edits.OPS.includes(op)) throw new Error('Unknown kind of change.');
+  if (!prompt && op === 'animate') prompt = 'Subtle, natural movement. The camera moves slowly.';
+  if (!prompt && op !== 'upscale') throw new Error('Describe what you want.');
+  const isVideo = op ? op === 'animate' : kind === 'video';
   const t0 = Date.now();
   if (!(await status()).running) await start(onStatus);
-  const { v, all } = await available();
-  const pool = all.filter((x) => x.kind === (isVideo ? 'video' : 'image'));
-  if (!pool.length) throw new Error(isVideo
+  const { v, all, ed } = await available();
+  const pool = op ? ed.filter((x) => x.op === op) : all.filter((x) => x.kind === (isVideo ? 'video' : 'image'));
+  if (!pool.length) throw new Error(op ? edits.MISSING[op] : isVideo
     ? 'This ComfyUI has no video model set up that A. I. Studio knows (Wan 2.2 5B or 14B, LTX-Video 13B), or the VideoHelperSuite node is missing.'
     : 'ComfyUI has no image models A. I. Studio can use. Put a checkpoint in models/checkpoints, or install Z-Image Turbo.');
-  const want = [preset, isVideo ? c.videoPreset : c.imagePreset, !isVideo && c.checkpoint ? 'ckpt:' + c.checkpoint : ''].find((id) => id && pool.some((x) => x.id === id));
+  const want = op ? preset : [preset, isVideo ? c.videoPreset : c.imagePreset, !isVideo && c.checkpoint ? 'ckpt:' + c.checkpoint : ''].find((id) => id && pool.some((x) => x.id === id));
   const pr = pool.find((x) => x.id === want) || pool[0];
   const round8 = (n) => Math.max(256, Math.min(2048, Math.round(n / 8) * 8));
-  const w = round8(width || (isVideo ? pr.size[0] : c.size)), h = round8(height || (isVideo ? pr.size[1] : c.size));
+  let w = 0, h = 0;
+  if (!op) { w = round8(width || (isVideo ? pr.size[0] : c.size)); h = round8(height || (isVideo ? pr.size[1] : c.size)); }
   const nFrames = isVideo ? (() => { const f = Math.max(9, Math.min(161, Math.round(((frames || pr.frames) - 1) / 4) * 4 + 1)); return f; })() : 1;
   seed = Number.isFinite(+seed) && seed !== undefined && seed !== null && seed !== '' ? Math.floor(+seed) : crypto.randomInt(0, 2 ** 31);
   if (c.free) await freeLlmMemory(onStatus);
-  const wf = pr.build({ prompt, negative, width: w, height: h, steps, seed, frames: nFrames }, v);
-  onStatus?.(isVideo
+  const src = op ? await lend(source) : null;
+  if (op) ({ width: w, height: h } = edits.fit(op, src, pr));
+  const wf = pr.build({ prompt, negative, width: w, height: h, steps, seed, frames: nFrames, image: src?.image }, v);
+  const clientId = 'ai-studio-' + crypto.randomUUID();
+  onStatus?.(op === 'upscale' ? `Making it larger (${w}×${h})…` : op === 'edit' ? `Changing the picture with ${pr.label}…` : isVideo
     ? `Making a ${(nFrames / pr.fps).toFixed(1)}s video with ${pr.label} (${w}×${h})… this can take 10–30 minutes on a graphics card with limited memory. You can keep using A. I. Studio meanwhile.`
     : `Generating with ${pr.label} (${w}×${h})… the first image also loads the model, which can take a while.`);
-  const r = await api('/prompt', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: wf, client_id: 'local-studio' }), signal }, 30000);
+  const unfollow = follow(wf, clientId, tell);
+  try {
+  const r = await api('/prompt', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: wf, client_id: clientId }), signal }, 30000);
   if (!r.ok) {
     let msg = await r.text(); try { const j = JSON.parse(msg); msg = Object.values(j.node_errors || {}).map((n) => (n.errors || []).map((e) => e.message + (e.details ? ' (' + e.details + ')' : '')).join('; ')).filter(Boolean).join(' | ') || j.error?.message || msg; } catch {}
     throw new Error('ComfyUI rejected the job: ' + String(msg).slice(0, 400));
@@ -276,15 +336,16 @@ async function generate({ kind = 'image', prompt, negative = '', width, height, 
   if (!vr.ok) throw new Error('Could not download the result from ComfyUI (HTTP ' + vr.status + ').');
   const file = crypto.randomUUID() + (isVideo ? '.mp4' : '.png');
   fs.writeFileSync(path.join(imgDir(), file), Buffer.from(await vr.arrayBuffer()));
-  if (c.free) api('/free', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ unload_models: true, free_memory: true }) }, 5000).catch(() => {});
-  return { file, kind: isVideo ? 'video' : 'image', prompt, negative, width: w, height: h, seed, preset: pr.id, label: pr.label, checkpoint: pr.ckpt || pr.label, frames: isVideo ? nFrames : undefined, secs: isVideo ? +(nFrames / pr.fps).toFixed(1) : undefined, ms: Date.now() - t0 };
+  if (c.free && !keep) freeModels().catch(() => {}); // a warm session keeps the model for the next picture
+  return { file, kind: isVideo ? 'video' : 'image', prompt, negative, width: w, height: h, seed, preset: pr.id, label: pr.label, checkpoint: pr.ckpt || pr.label, frames: isVideo ? nFrames : undefined, secs: isVideo ? +(nFrames / pr.fps).toFixed(1) : undefined, ms: Date.now() - t0, ...(op ? { op, source: path.basename(source) } : {}) };
+  } finally { unfollow(); }
 }
 
 function dataUrl(file) {
   const p = path.join(imgDir(), path.basename(String(file)));
   if (!fs.existsSync(p)) return '';
-  return (/\.mp4$/i.test(p) ? 'data:video/mp4;base64,' : 'data:image/png;base64,') + fs.readFileSync(p).toString('base64');
+  return (/\.mp4$/i.test(p) ? 'data:video/mp4;base64,' : /\.jpe?g$/i.test(p) ? 'data:image/jpeg;base64,' : 'data:image/png;base64,') + fs.readFileSync(p).toString('base64');
 }
 const filePath = (file) => path.join(imgDir(), path.basename(String(file)));
 
-module.exports = { videoModels, freeModels, status, start, stop, find, generate, dataUrl, filePath, launcherIn, checkpoints, presets };
+module.exports = { current, progressOf, videoModels, freeModels, status, start, stop, find, generate, dataUrl, filePath, launcherIn, checkpoints, presets };

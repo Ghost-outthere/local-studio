@@ -36,12 +36,38 @@ async function waitIdle({ signal, notice } = {}) {
   }
 }
 
+// ---- keeping ComfyUI warm between pictures ----
+// Starting ComfyUI and loading a model takes far longer than drawing. After a picture it stays ready for a few minutes,
+// then hands the card back. A chat model that needs the card ends it at once.
+let session = null, changed = () => {}; // session: { mine: we started this ComfyUI, warm: its model is still loaded, until, timer }
+const onChange = (fn) => { changed = fn; };
+const keepMin = () => { const n = Number(store.getSettings().comfyKeepMin); return Number.isFinite(n) ? Math.max(0, Math.min(60, n)) : 5; };
+const frees = () => store.getSettings().comfyFree !== false;
+function takeSession() { const s = session; if (s) clearTimeout(s.timer); session = null; return s; }
+async function closeSession(s) {
+  if (s.mine) { await comfy.stop().catch(() => {}); await sleep(1500); }
+  else if (s.warm && frees()) await comfy.freeModels().catch(() => {});
+}
+async function endSession() { const s = takeSession(); if (!s) return false; await closeSession(s); vramAt = 0; changed(); return true; }
+function startSession(mine) {
+  const ms = keepMin() * 60000;
+  session = { mine, warm: true, until: Date.now() + ms };
+  session.timer = setTimeout(() => { endSession().catch(() => {}); }, ms); session.timer.unref?.();
+  changed();
+}
+// an Ollama model is about to answer: ComfyUI may stay open, but its model gives the memory back
+async function yieldToChat() { if (!session?.warm || busy()) return; session.warm = false; if (frees()) await comfy.freeModels().catch(() => {}); }
+backends.setBeforeStart(async () => { if (!busy()) await endSession(); });
+require('./ollama').setBeforeChat(yieldToChat);
+// closing the app: do not leave the ComfyUI we opened behind
+const quit = () => { const s = takeSession(); if (s?.mine) comfy.stop().catch(() => {}); };
+
 // Make room for ComfyUI. Returns what was unloaded, for the message that goes back to the model.
 async function makeRoom({ chat, notice } = {}) {
   const did = { colibri: false, ollama: 0, note: '' };
   if (!enabled()) return did;
   // Ollama keeps its model in memory for minutes after a reply; give that memory back too (it reloads on next use)
-  try {
+  if (frees()) try {
     const ollama = require('./ollama'); const loaded = (await ollama.ps()).models || [];
     if (loaded.length) { notice?.('Unloading the chat model so ComfyUI can use the graphics card…'); for (const m of loaded) await ollama.unload(m.name).catch(() => {}); did.ollama = loaded.length; await sleep(1000); }
   } catch {}
@@ -60,17 +86,21 @@ async function makeRoom({ chat, notice } = {}) {
 }
 
 // Run fn with the graphics card to ComfyUI. needComfy starts the configured ComfyUI if it is not already up,
-// and closes it again afterwards only if this call started it.
-async function withGpu({ chat, notice, needComfy = true, label = 'a ComfyUI job', signal }, fn) {
+// and closes it again afterwards only if this app started it. With keep, it stays warm for the next picture instead.
+async function withGpu({ chat, notice, needComfy = true, label = 'a ComfyUI job', signal, keep = false }, fn) {
   const release = await acquire(label, { signal, notice });
   let did;
-  try { did = await makeRoom({ chat, notice }); } catch (e) { release(); throw e; }
-  did.startedComfy = false;
+  const had = takeSession();
+  try { if (had && !needComfy) await closeSession(had); did = await makeRoom({ chat, notice }); } catch (e) { if (had && needComfy) await closeSession(had); release(); throw e; }
+  did.startedComfy = !!had?.mine && needComfy; did.kept = keep && needComfy && keepMin() > 0;
+  let up = false;
   try {
     if (needComfy && !(await comfy.status()).running) { await comfy.start(notice); did.startedComfy = true; }
+    up = needComfy;
     return await fn(did);
   } finally {
-    if (did.startedComfy) { notice?.('Closing ComfyUI so the chat model can come back…'); await comfy.stop().catch(() => {}); await sleep(1500); }
+    if (did.kept && up) startSession(did.startedComfy);
+    else if (did.startedComfy) { notice?.('Closing ComfyUI so the chat model can come back…'); await comfy.stop().catch(() => {}); await sleep(1500); }
     release();
   }
 }
@@ -80,7 +110,8 @@ function summary(did) {
   const bits = [];
   if (did.ollama) bits.push('The Ollama model was unloaded for this job and reloads by itself on your next message');
   if (did.colibri) bits.push('Colibri was unloaded for this job and reloads by itself before your next step');
-  if (did.startedComfy) bits.push('ComfyUI was started for it and has been closed again');
+  if (did.kept) bits.push('ComfyUI stays ready for a few minutes in case more pictures are wanted');
+  else if (did.startedComfy) bits.push('ComfyUI was started for it and has been closed again');
   if (did.note) bits.push(did.note);
   return bits.length ? `[${bits.join('; ')}.]` : '';
 }
@@ -137,6 +168,7 @@ function vram() {
 async function status() {
   const [col, cmf, mem] = await Promise.all([backends.status({ quick: true }).catch(() => ({ running: false })), comfy.status().catch(() => ({ running: false })), vram()]);
   return {
+    making: comfy.current(), session: session ? { until: session.until, warm: session.warm } : null,
     vram: mem, handoff: enabled(), holder: holderLabel(), busy: busy(),
     colibri: { running: !!col.running, active: col.health?.active || 0, queued: col.health?.queued || 0, model: (col.models || [])[0] || '' },
     comfy: { running: !!cmf.running },
@@ -158,6 +190,7 @@ async function idleCheck(usedByChat = () => false) {
 // "Free the GPU now": unload everything that is not in the middle of work
 async function freeNow({ force = false } = {}) {
   const did = [];
+  if (!busy() && await endSession()) did.push('ComfyUI session closed');
   if (busy() && !force) return { ok: false, error: `${holderLabel()} is using the graphics card. Stop it first, or wait until it finishes.`, did };
   const col = await backends.status({ quick: true }).catch(() => ({ running: false }));
   if (col.running) {
@@ -177,6 +210,7 @@ async function selfTest({ chatRunning = () => false, notice } = {}) {
   if (testing) return { ok: false, error: 'A test is already running.', steps: [] };
   if (busy()) return { ok: false, error: `${holderLabel()} is using the graphics card. Try again when it finishes.`, steps: [] };
   if (chatRunning()) return { ok: false, error: 'A chat is answering right now. Try again when it finishes.', steps: [] };
+  await endSession();
   const before = await backends.status({ quick: true }).catch(() => ({ running: false }));
   if (before.health?.active || before.health?.queued) return { ok: false, error: 'Colibri is answering a request right now. Try again when it finishes.', steps: [] };
   testing = true;
@@ -216,4 +250,4 @@ async function selfTest({ chatRunning = () => false, notice } = {}) {
   return { ok: steps.every((s) => s.ok !== false), steps };
 }
 
-module.exports = { selfTest, idleCheck, enabled, makeRoom, withGpu, summary, runCommand, runJob, acquire, waitIdle, busy, holderLabel, status, freeNow };
+module.exports = { onChange, endSession, keepMin, quit, selfTest, idleCheck, enabled, makeRoom, withGpu, summary, runCommand, runJob, acquire, waitIdle, busy, holderLabel, status, freeNow };

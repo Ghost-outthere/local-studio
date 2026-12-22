@@ -50,7 +50,10 @@ async function* ndjson(path, body, signal) {
   }
 }
 
-const chat = (body, signal) => (backends.owns(body.model) ? backends.chat(body, signal) : ndjson('/api/chat', { stream: true, ...body }, signal));
+let beforeChat = async () => {};
+const setBeforeChat = (fn) => { beforeChat = fn; };
+async function* own(body, signal) { await beforeChat().catch(() => {}); yield* ndjson('/api/chat', { stream: true, ...body }, signal); }
+const chat = (body, signal) => (backends.owns(body.model) ? backends.chat(body, signal) : own(body, signal));
 const pull = (name, signal) => ndjson('/api/pull', { model: name, stream: true }, signal);
 const embed = async (model, input) => (await post('/api/embed', { model, input, truncate: true })).embeddings;
 const ps = () => j('/api/ps');
@@ -115,4 +118,4 @@ async function modelInfo(name) {
 const markNoTools = (name) => { if (backends.owns(name)) return backends.markNoTools(name); const m = modelsCache.find((x) => x.name === name); if (m) m.tools = false; };
 const markNoThinking = (name) => { if (backends.owns(name)) return backends.markNoThinking(name); const m = modelsCache.find((x) => x.name === name); if (m) m.thinking = false; };
 
-module.exports = { setHost, getHost, chat, embed, pull, ps, version, remove, unload, listModels, modelInfo, markNoTools, markNoThinking };
+module.exports = { setBeforeChat, setHost, getHost, chat, embed, pull, ps, version, remove, unload, listModels, modelInfo, markNoTools, markNoThinking };

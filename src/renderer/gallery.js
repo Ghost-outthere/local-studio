@@ -40,10 +40,10 @@ async function viewGallery() {
     const body = h('div', { style: { display: 'grid', gap: '10px' } }, big,
       h('div', {}, g.prompt || h('span', { class: 'faint' }, 'The request for this file is not saved.')),
       h('div', { class: 'faint', style: { fontSize: '12px' } }, [g.w && g.h ? `${g.w}×${g.h}` : '', g.label, fmtBytes(g.size), new Date(g.when).toLocaleString()].filter(Boolean).join(' · ')),
-      h('div', { class: 'row', style: { gap: '8px', flexWrap: 'wrap' } }, star,
+      h('div', { class: 'row', style: { gap: '8px', flexWrap: 'wrap' } }, star, ...(vid ? [] : editButtons(g.file)),
         h('button', { class: 'btn', onclick: async () => { try { const f = await api('image:save', { file: g.file }); if (f) toast('Saved ' + f); } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Save as…'),
         h('button', { class: 'btn', onclick: () => api('gallery:open', { file: g.file }).catch((e) => toast(cleanErr(e), 'err')) }, 'Show in folder'),
-        g.prompt ? h('button', { class: 'btn', dataset: { galAgain: '1' }, onclick: async () => { try { const r = await api('gallery:again', { file: g.file }); document.querySelector('.backdrop')?.remove(); await refreshChats(); openChat(r.chatId); toast('Making another in a new chat.'); } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Make another') : null,
+        g.again && g.op !== 'upscale' ? h('button', { class: 'btn', dataset: { galAgain: '1' }, onclick: async () => { try { const r = await api('gallery:again', { file: g.file }); document.querySelector('.backdrop')?.remove(); await refreshChats(); openChat(r.chatId); toast('Making another in a new chat.'); } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Make another') : null,
         g.chatId ? h('button', { class: 'btn', onclick: () => { document.querySelector('.backdrop')?.remove(); openChat(g.chatId); } }, 'Open the chat') : null,
         h('span', { class: 'spacer' }),
         h('button', { class: 'btn danger', dataset: { galDelete: '1' }, onclick: async () => {
@@ -51,7 +51,7 @@ async function viewGallery() {
           try { await api('gallery:delete', { file: g.file }); cardEl?.remove(); document.querySelector('.backdrop')?.remove(); toast('Moved to the Recycle Bin.'); load(true); } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Delete')));
     modal({ title: vid ? 'Video' : 'Picture', body, wide: true, buttons: [{ label: 'Close' }] });
   }
-  page('Gallery', 'Every picture and video your models made, newest first.', null,
+  page('Gallery', 'Every picture and video your models made, newest first.', [h('button', { class: 'btn', dataset: { galPhoto: '1' }, onclick: pickPhoto }, 'Edit a photo'), h('button', { class: 'btn primary', dataset: { galMake: '1' }, onclick: makeModal }, 'Make a picture')],
     h('div', { class: 'row', style: { gap: '8px', flexWrap: 'wrap', margin: '4px 0 12px' } }, q, kind, favBtn, count), grid, h('div', { style: { margin: '14px 0' } }, more));
   await load(true);
 }
