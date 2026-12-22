@@ -552,7 +552,10 @@ handle('image:generate', ({ chatId, prompt, negative, width, height, seed, kind,
   emit({ type: 'start', model: 'ComfyUI' });
   (async () => {
     try {
-      const img = await comfy.generate({ kind, prompt, negative, width, height, seed, preset, frames }, { signal: ac.signal, onStatus: (text) => emit({ type: 'notice', text }) });
+      const notice = (text) => emit({ type: 'notice', text });
+      // free the graphics card first (Colibri, Ollama), start ComfyUI if needed, and close it again afterwards
+      const img = await gpu.withGpu({ chat, notice, signal: ac.signal, needComfy: store.getSettings().comfyEnabled !== false, label: kind === 'video' ? 'a video job' : 'a picture job' },
+        () => comfy.generate({ kind, prompt, negative, width, height, seed, preset, frames }, { signal: ac.signal, onStatus: notice }));
       const asst = { id: store.uid(), role: 'assistant', content: '', gen: [img], model: 'ComfyUI · ' + img.label, ts: Date.now(), stats: { totalMs: img.ms } };
       chat.messages.push(asst); store.saveChat(chat);
       emit({ type: 'assistant', message: asst });
