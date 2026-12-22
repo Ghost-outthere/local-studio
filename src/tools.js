@@ -180,6 +180,7 @@ const BUILTIN = {
           const buf = Buffer.alloc(60000);
           const n = fs.readSync(fd, buf, 0, 60000, 0);
           fs.closeSync(fd);
+          if (buf.slice(0, n).includes(0)) return `This is a binary file (${path.extname(abs) || 'no extension'}, ${fs.statSync(abs).size} bytes), not text, so it can't be read as text. Use list_dir to see it; don't try to read pictures, videos or audio.`;
           return buf.slice(0, n).toString('utf8');
         },
       },

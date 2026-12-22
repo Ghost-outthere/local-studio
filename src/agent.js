@@ -116,7 +116,7 @@ function toWire(chat, canSee = true) {
     }
   }
   showFrames();
-  for (const o of out) delete o.appNote;
+  for (const o of out) { delete o.appNote; if (typeof o.content === 'string') o.content = o.content.replace(/\u0000/g, ''); } // the model refuses NUL bytes, e.g. from a binary file read earlier
   return out;
 }
 
