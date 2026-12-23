@@ -1494,7 +1494,7 @@ async function askModel(prompt, { model = 'auto', schema, images = [], signal, n
   for (let go = 0; ; go++) {
     let out = ''; for await (const part of ollama.chat(body, sig)) out += part.message?.content || '';
     try { return JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)); } catch {}
-    if (go) throw new Error('The model did not answer in the expected form. Try again, or choose another model.');
+    if (go) throw Object.assign(new Error('The model did not answer in the expected form. Try again, or choose another model.'), { code: 'FORM' });
   }
 }
 // ---- the best moments of a long video ----
