@@ -224,11 +224,19 @@ function spans(pcm, rate = 16000, longest = 4.2) {
     for (let i = Math.max(x + 10, Math.round(want) - r); i < Math.min(y - 10, want + r); i++) { const q = e[i - 1] + e[i] + (e[i + 1] || 0); if (q < low) { low = q; best = i; } }
     return [[x, best], ...cut([best, y])];
   };
-  return out.filter(([x, y]) => (y - x) * 0.03 >= 0.2).flatMap(cut).map(([x, y]) => ({ from: Math.max(0, x * 0.03 - 0.06), to: Math.min(pcm.length / rate, y * 0.03 + 0.12) }));
+  // a single word is hard to make out by itself, and a poor caption: it goes with the line next to it
+  const list = out.filter(([x, y]) => (y - x) * 0.03 >= 0.2).flatMap(cut), near = (p, q) => p && q && (q[0] - p[1]) * 0.03 < 0.9 && (q[1] - p[0]) * 0.03 <= longest + 0.6;
+  for (let i = 0; i < list.length; i++) {
+    if ((list[i][1] - list[i][0]) * 0.03 >= 1.2) continue;
+    if (near(list[i], list[i + 1])) list.splice(i, 2, [list[i][0], list[i + 1][1]]);
+    else if (near(list[i - 1], list[i])) list.splice(i - 1, 2, [list[i - 1][0], list[i][1]]);
+    else continue;
+    i = Math.max(-1, i - 2);
+  }
+  return list.map(([x, y]) => ({ from: Math.max(0, x * 0.03 - 0.06), to: Math.min(pcm.length / rate, y * 0.03 + 0.12) }));
 }
 const wav = (pcm, rate = 16000) => { const b = Buffer.alloc(44 + pcm.length * 2); b.write('RIFF', 0); b.writeUInt32LE(36 + pcm.length * 2, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(rate, 24); b.writeUInt32LE(rate * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(pcm.length * 2, 40); Buffer.from(pcm.buffer, pcm.byteOffset, pcm.length * 2).copy(b, 44); return b; };
-// a model asked to write down music or noise likes to say so; that is not a caption
-const spoken = (t) => { const s = String(t || '').replace(/\s+/g, ' ').trim().replace(/^[[(*♪].*[\])*♪]$/, ''); return /^(\W*|(there (is|are|was) no|i('m| am) sorry|i can('|no)t|no (speech|audible|spoken)|the audio|this audio|silence|inaudible).*)$/i.test(s) ? '' : s; };
+const { spoken } = require('./voice');
 async function hear(p, listen) {
   const file = source(p), i = await probe(file), from = num(p.from, 0, i.secs, 0), to = num(p.to, 0, i.secs, i.secs);
   if (!i.audio) throw new Error('This video has no sound.');

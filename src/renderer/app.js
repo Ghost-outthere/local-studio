@@ -236,7 +236,7 @@ async function go(view) {
   speechSynthesis.getVoices();
   window.ls.on('update:state', onUpdateState);
   api('update:state').then(onUpdateState).catch(() => {});
-  window.ls.on('chats:changed', () => refreshChats());
+  window.ls.on('chats:changed', (e) => { refreshChats(); if (e?.deleted) chatGone(e.deleted); });
   window.ls.on('models:changed', () => refreshModels().catch(() => {}));
   // a request answered on the phone, or one that no longer matters, leaves the screen here too
   window.ls.on('tool:done', ({ id }) => { if (!S.approvals.some((a) => a.id === id)) return; S.approvals = S.approvals.filter((a) => a.id !== id); if (S.view === 'chat') renderThread(); renderNav(); });

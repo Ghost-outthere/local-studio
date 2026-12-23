@@ -552,7 +552,7 @@ function event(channel, p) {
     if (p.type === 'done' || p.type === 'stopped') live.delete(id);
     out = { type: 'chat', chatId: id, kind: p.type, content: p.content, thinking: p.thinking, text: p.text, ...(p.type === 'progress' ? { progress: { pct: p.pct, eta: p.eta, stage: p.stage }, about: p.about ? clip(p.about, 120) : undefined } : {}), message: p.type === 'error' ? p.message : undefined };
   } else if (channel === 'tool:request' || channel === 'tool:done') out = { type: 'approvals' };
-  else if (channel === 'chats:changed') out = { type: 'chats' };
+  else if (channel === 'chats:changed') out = { type: 'chats', deleted: p?.deleted };
   else if (channel === 'queue:changed') out = { type: 'queue' };
   else if (channel === 'schedules:changed') out = { type: 'tasks' };
   if (!out || !streams.size) return;

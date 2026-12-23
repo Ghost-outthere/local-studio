@@ -732,8 +732,9 @@ function genImages(list, regen) {
   }));
 }
 const regenImage = async (g) => {
-  try { S.chat.messages.push({ id: 'tmp' + Date.now(), role: 'user', content: g.prompt, imageRequest: true, videoRequest: g.kind === 'video', ts: Date.now() }); S.running.add(S.chat.id); S.live[S.chat.id] = { content: '', thinking: '', t0: Date.now(), notices: [] }; renderThread(); syncControls();
-    await api('image:generate', { chatId: S.chat.id, prompt: g.prompt, negative: g.negative, width: g.width, height: g.height, kind: g.kind, preset: g.preset, op: g.op, source: g.source }); }
+  const said = g.paint ? (g.prompt ? 'Change the painted part: ' + g.prompt : 'Remove the painted part') : g.prompt; // the same words the finished request gets
+  try { S.chat.messages.push({ id: 'tmp' + Date.now(), role: 'user', content: said, imageRequest: true, videoRequest: g.kind === 'video', ts: Date.now() }); S.running.add(S.chat.id); S.live[S.chat.id] = { content: '', thinking: '', t0: Date.now(), notices: [] }; renderThread(); syncControls();
+    await api('image:generate', { chatId: S.chat.id, prompt: g.prompt, negative: g.negative, width: g.width, height: g.height, kind: g.kind, preset: g.preset, op: g.op, source: g.source, paint: g.paint }); }
   catch (e) { toast(cleanErr(e), 'err'); S.running.delete(S.chat.id); delete S.live[S.chat.id]; S.chat = await api('chats:get', { id: S.chat.id }); renderThread(); syncControls(); }
 };
 
@@ -974,9 +975,19 @@ async function regenerate(resume) {
   const now = await api('chats:get', { id: chat.id }); if (now && S.chatId === chat.id) { S.chat = now; if (S.view === 'chat') { renderThread(); syncControls(); } } renderSidebar();
 }
 
+// the open chat was deleted from somewhere else, such as the phone: say so, and keep what was being typed
+async function chatGone(id) {
+  delete S.drafts[id];
+  if (S.chatId !== id || S.deleting === id) return;
+  S.chats = S.chats.filter((c) => c.id !== id);
+  const typed = C.ta?.value || '', here = S.view === 'chat';
+  if (!here) { S.chatId = null; return; } // opening the chats again starts with a new one
+  S.chatId = null; await newChat(); if (typed.trim() && C.ta) { C.ta.value = typed; autosize(); }
+  toast('This chat was deleted from another device. It is in Recently deleted, at the bottom of your chats.');
+}
 async function deleteChat(id) {
   if (!(await confirmBox('Delete this chat?', 'It moves to Recently deleted, at the bottom of your chats. You can put it back for 30 days. After that it is removed for good.'))) return;
-  await api('chats:delete', { id });
+  S.deleting = id; try { await api('chats:delete', { id }); } finally { S.deleting = null; }
   delete S.drafts[id];
   await refreshChats();
   if (S.chatId === id) { S.chatId = null; S.chat = null; await newChat(); } else renderSidebar();
@@ -1007,7 +1018,7 @@ function onChatEvent(e) {
       S.running.delete(id); delete S.live[id];
       S.approvals = S.approvals.filter((a) => a.chatId !== id);
       refreshChats();
-      if (viewing) api('chats:get', { id }).then((c) => { if (S.chatId === id) { S.chat = c; renderThread(); syncControls(); if (S.settings.autoRead && e.type === 'done') { const la = [...c.messages].reverse().find((m) => m.role === 'assistant' && m.content); if (la) Speech.speak(la.content); } } });
+      if (viewing) api('chats:get', { id }).then((c) => { if (c && S.chatId === id) { S.chat = c; renderThread(); syncControls(); if (S.settings.autoRead && e.type === 'done') { const la = [...c.messages].reverse().find((m) => m.role === 'assistant' && m.content); if (la) Speech.speak(la.content); } } });
       return;
     case 'error': if (viewing && !C.stick) toast(e.message.slice(0, 180), 'err'); return; // it shows at the end of the chat; say it here only to someone reading further up
   }

@@ -40,7 +40,7 @@ window.addEventListener('popstate', () => {
 // ---------------- swipe a chat: right pins, left deletes ----------------
 async function deleteChat(c) {
   if (!(await confirmBox('Delete this chat?', `“${c.title}” moves to Recently deleted. You can put it back for 30 days.`, 'Delete', true))) return false;
-  await attempt(async () => { await call('chatDelete', { id: c.id }); delete P.draft[c.id]; toast('Chat deleted.'); await go('chats'); });
+  await attempt(async () => { P.deleting = c.id; try { await call('chatDelete', { id: c.id }); } finally { P.deleting = null; } delete P.draft[c.id]; toast('Chat deleted.'); await go('chats'); });
   return true;
 }
 // chats deleted in the last 30 days, on the PC or here

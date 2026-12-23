@@ -839,7 +839,7 @@ handle('chats:update', ({ id, patch }) => {
   send('chats:changed');
   return c;
 });
-handle('chats:delete', ({ id }) => { runs.get(id)?.ac.abort(); store.deleteChat(id); allowed.delete(id); send('chats:changed'); });
+handle('chats:delete', ({ id }) => { runs.get(id)?.ac.abort(); store.deleteChat(id); allowed.delete(id); send('chats:changed', { deleted: id }); });
 // deleted chats: kept for 30 days, then removed for good
 handle('chats:deleted', () => store.listDeleted());
 handle('chats:putBack', ({ id }) => { const c = store.putBack(id); if (!c) throw new Error('That chat is no longer in Recently deleted.'); send('chats:changed'); return { id: c.id, title: c.title }; });

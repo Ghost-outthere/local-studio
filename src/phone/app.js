@@ -85,6 +85,7 @@ function onEvent(e) {
     if (['start', 'done', 'stopped', 'assistant', 'tool'].includes(e.kind)) openChat(P.chatId, true); else drawSoon();
   } else if (e.type === 'clip') { clipLive?.(e); if (!e.busy && e.kind === 'make' && e.result) { if (P.tab === 'gallery') P.galFresh?.(); if (P.tab !== 'clips' && e.result.ok) toast('Your clip is ready. It is in the Gallery.'); } }
   else if (e.type === 'approvals') refresh();
+  else if (e.type === 'chats' && e.deleted && e.deleted === P.chatId && P.deleting !== e.deleted) { P.chatId = null; P.chat = null; toast('This chat was deleted on the PC. It is in Recently deleted, below your chats.'); if (P.tab === 'chats') go('chats'); }
   else if (e.type === 'chats' && P.tab === 'chats' && !P.chatId) viewChats();
   else if (e.type === 'queue' && P.tab === 'queue' && !P.editing) viewQueue();
   else if (e.type === 'tasks' && P.tab === 'tasks') viewTasks();
