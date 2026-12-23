@@ -203,11 +203,11 @@ function modal({ title, body, buttons, wide = false, onClose }) {
   if (first) first.focus();
   return { close, box };
 }
-const confirmBox = (title, text, okLabel = 'Delete', danger = true) =>
+const confirmBox = (title, text, okLabel = 'Delete', danger = true, noLabel = 'Cancel') =>
   new Promise((res) => {
     let done = false;
     modal({ title, body: h('p', { class: 'muted' }, text), buttons: [
-      { label: 'Cancel', onclick: () => { done = true; res(false); } },
+      { label: noLabel, onclick: () => { done = true; res(false); } },
       { label: okLabel, primary: !danger, danger, onclick: () => { done = true; res(true); } },
     ], onClose: () => { if (!done) res(false); } });
   });

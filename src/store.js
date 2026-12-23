@@ -92,12 +92,14 @@ function setSettings(patch) {
 }
 
 // ---- chats ----
+// one plain line of a reply for the chat lists: no code blocks, bold marks or headings
+const oneLine = (t) => String(t || '').replace(/```[\s\S]*?(```|$)/g, ' ').replace(/^\s*(#{1,6}|>|[-*])\s+/gm, '').replace(/\*\*|__|`/g, '').replace(/\s+/g, ' ').trim().slice(0, 110);
 function meta(c) {
   const last = [...(c.messages || [])].reverse().find((m) => m.role === 'assistant' && m.content);
   return {
     id: c.id, title: c.title, model: c.model, updated: c.updated, created: c.created,
     pinned: !!c.pinned, scheduleId: c.scheduleId || null,
-    preview: last ? last.content.replace(/\s+/g, ' ').slice(0, 110) : '',
+    preview: last ? oneLine(last.content) : '',
     count: (c.messages || []).length,
   };
 }
@@ -145,7 +147,7 @@ const saveSchedules = (a) => writeJSON(p('schedules.json'), a);
 const modelCache = () => readJSON(p('model-cache.json'), {});
 const saveModelCache = (o) => writeJSON(p('model-cache.json'), o);
 
-module.exports = {
+module.exports = { oneLine,
   init, uid, dataDir, p, readJSON, writeJSON, getSettings, setSettings,
   listChats, getChat, createChat, importChat, saveChat, deleteChat,
   connectors, saveConnectors, schedules, saveSchedules, modelCache, saveModelCache,

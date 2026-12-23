@@ -501,7 +501,7 @@ handle('backup:chats', ({ file }) => {
   const b = readBackup(file);
   return b.chats.filter((c) => c && c.id).map((c) => {
     const last = [...(c.messages || [])].reverse().find((m) => m && typeof m.content === 'string' && m.content.trim());
-    return { id: c.id, title: String(c.title || 'Untitled'), model: String(c.model || ''), updated: c.updated || c.created || 0, count: (c.messages || []).length, preview: last ? last.content.replace(/\s+/g, ' ').slice(0, 110) : '', exists: !!store.getChat(c.id) };
+    return { id: c.id, title: String(c.title || 'Untitled'), model: String(c.model || ''), updated: c.updated || c.created || 0, count: (c.messages || []).length, preview: last ? store.oneLine(last.content) : '', exists: !!store.getChat(c.id) };
   }).sort((a, b2) => b2.updated - a.updated);
 });
 handle('backup:restoreChat', ({ file, id }) => {
@@ -554,18 +554,19 @@ handle('image:generate', ({ chatId, prompt, negative, width, height, seed, kind,
   send('chats:changed');
   emit({ type: 'start', model: 'ComfyUI' });
   (async () => {
+    const onProgress = (p) => emit({ type: 'progress', ...p }), over = comfy.announce({ kind, op, prompt }, { chatId, onProgress });
     try {
       const notice = (text) => emit({ type: 'notice', text });
       // free the graphics card first (Colibri, Ollama), start ComfyUI if needed, and keep it warm for the next one
       const img = await gpu.withGpu({ chat, notice, signal: ac.signal, needComfy: store.getSettings().comfyEnabled !== false, label: kind === 'video' ? 'a video job' : 'a picture job', keep: true },
-        (d) => comfy.generate({ kind, prompt, negative, width, height, seed, preset, frames, op, source }, { signal: ac.signal, onStatus: notice, keep: d.kept, chatId, onProgress: (p) => emit({ type: 'progress', ...p }) }));
+        (d) => comfy.generate({ kind, prompt, negative, width, height, seed, preset, frames, op, source }, { signal: ac.signal, onStatus: notice, keep: d.kept, chatId, onProgress }));
       const asst = { id: store.uid(), role: 'assistant', content: '', gen: [img], model: 'ComfyUI · ' + img.label, ts: Date.now(), stats: { totalMs: img.ms } };
       chat.messages.push(asst); store.saveChat(chat);
       emit({ type: 'assistant', message: asst });
     } catch (e) {
       if (ac.signal.aborted) emit({ type: 'stopped' });
       else { const msg = String(e.message || e); chat.messages.push({ id: store.uid(), role: 'error', content: msg, ts: Date.now() }); store.saveChat(chat); emit({ type: 'error', message: msg }); }
-    } finally { emit({ type: 'done' }); runs.delete(chatId); send('chats:changed'); }
+    } finally { over(); emit({ type: 'done' }); runs.delete(chatId); send('chats:changed'); }
   })();
   return true;
 });

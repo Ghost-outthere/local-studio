@@ -197,7 +197,7 @@ const routes = {
   // ---- gallery, making pictures and videos, and the chat doctor ----
   galleryList: async ({ q, kind, fav, offset }) => {
     const r = await deps.call('gallery:list', { q: clip(q, 100), kind: kind === 'image' || kind === 'video' ? kind : '', fav: !!fav, offset: Math.max(0, Number(offset) || 0), limit: 30 });
-    return { total: r.total, favourites: r.favourites, items: r.items.map((g) => ({ file: g.file, kind: g.kind, prompt: clip(g.prompt, 300), w: g.w, h: g.h, secs: g.secs, fav: g.fav, when: g.when, chatId: g.chatId, again: g.again })) };
+    return { total: r.total, favourites: r.favourites, items: r.items.map((g) => ({ file: g.file, kind: g.kind, prompt: clip(g.prompt, 300), w: g.w, h: g.h, secs: g.secs, fav: g.fav, when: g.when, chatId: g.chatId, again: g.again && g.op !== 'upscale' })) };
   },
   galleryFav: async ({ file, on }) => ({ fav: await deps.call('gallery:fav', { file: need(file, 'The file'), on: !!on }) }),
   galleryDelete: async ({ file }) => { await deps.call('gallery:delete', { file: need(file, 'The file') }); return true; },

@@ -1,6 +1,26 @@
 // Gallery: every picture and video the models made, plus the chat doctor window.
 const GalleryState = { q: '', kind: '', fav: false };
 
+// one picture or video, large, with everything you can do with it (also opened from Home)
+async function galleryViewer(g, cardEl, onGone) {
+  const vid = g.kind === 'video';
+  const big = vid ? h('video', { controls: true, loop: true, class: 'galbig' }) : h('img', { class: 'galbig', alt: g.prompt });
+  api('image:get', { file: g.file }).then((u) => { big.src = u; }).catch((e) => toast(cleanErr(e), 'err'));
+  const star = h('button', { class: 'btn' + (g.fav ? ' primary' : ''), onclick: async () => { try { g.fav = await api('gallery:fav', { file: g.file, on: !g.fav }); star.classList.toggle('primary', g.fav); cardEl?.querySelector('.galstar')?.classList.toggle('on', g.fav); } catch (e) { toast(cleanErr(e), 'err'); } } }, icon('star', 14), ' Favorite');
+  const body = h('div', { style: { display: 'grid', gap: '10px' } }, big,
+    h('div', {}, g.prompt || h('span', { class: 'faint' }, 'The request for this file is not saved.')),
+    h('div', { class: 'faint', style: { fontSize: '12px' } }, [g.w && g.h ? `${g.w}×${g.h}` : '', g.label, fmtBytes(g.size), new Date(g.when).toLocaleString()].filter(Boolean).join(' · ')),
+    h('div', { class: 'row', style: { gap: '8px', flexWrap: 'wrap' } }, star, ...(vid ? [] : editButtons(g.file)),
+      h('button', { class: 'btn', onclick: async () => { try { const f = await api('image:save', { file: g.file }); if (f) toast('Saved ' + f); } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Save as…'),
+      h('button', { class: 'btn', onclick: () => api('gallery:open', { file: g.file }).catch((e) => toast(cleanErr(e), 'err')) }, 'Show in folder'),
+      g.again && g.op !== 'upscale' ? h('button', { class: 'btn', dataset: { galAgain: '1' }, onclick: async () => { try { const r = await api('gallery:again', { file: g.file }); document.querySelector('.backdrop')?.remove(); await refreshChats(); openChat(r.chatId); toast('Making another in a new chat.'); } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Make another') : null,
+      g.chatId ? h('button', { class: 'btn', onclick: () => { document.querySelector('.backdrop')?.remove(); openChat(g.chatId); } }, 'Open the chat') : null,
+      h('span', { class: 'spacer' }),
+      h('button', { class: 'btn danger', dataset: { galDelete: '1' }, onclick: async () => {
+        if (!(await confirmBox('Move to the Recycle Bin?', 'This ' + (vid ? 'video' : 'picture') + ' goes to the Recycle Bin. You can restore it from there. Chats that show it will say it is no longer on the PC.', 'Move to Recycle Bin', true))) return;
+        try { await api('gallery:delete', { file: g.file }); cardEl?.remove(); document.querySelector('.backdrop')?.remove(); toast('Moved to the Recycle Bin.'); onGone?.(); } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Delete')));
+  modal({ title: vid ? 'Video' : 'Picture', body, wide: true, buttons: [{ label: 'Close' }] });
+}
 async function viewGallery() {
   const grid = h('div', { class: 'galgrid', dataset: { gallery: '1' } });
   const count = h('span', { class: 'faint' });
@@ -17,7 +37,7 @@ async function viewGallery() {
     const star = h('button', { class: 'galstar' + (g.fav ? ' on' : ''), title: g.fav ? 'Remove from favorites' : 'Add to favorites', onclick: async (e) => { e.stopPropagation(); try { g.fav = await api('gallery:fav', { file: g.file, on: !g.fav }); star.classList.toggle('on', g.fav); } catch (er) { toast(cleanErr(er), 'err'); } } }, icon('star', 14));
     const pic = h('div', { class: 'galpic' }, vid ? h('div', { class: 'galvid' }, icon('image', 24), h('span', {}, `Video${g.secs ? ' · ' + g.secs + 's' : ''}`)) : null);
     if (!vid) pic._load = async () => { try { const u = await api('gallery:thumb', { file: g.file }); if (u) pic.append(h('img', { src: u, alt: g.prompt })); } catch {} };
-    const el = h('div', { class: 'galcard', dataset: { galFile: g.file }, onclick: () => viewer(g, el), title: g.prompt }, pic, star, h('div', { class: 'galcap' }, g.prompt || g.file));
+    const el = h('div', { class: 'galcard', dataset: { galFile: g.file }, onclick: () => galleryViewer(g, el, () => load(true)), title: g.prompt }, pic, star, h('div', { class: 'galcap' }, g.prompt || g.file));
     if (!vid) thumbs.observe(pic);
     return el;
   };
@@ -31,25 +51,6 @@ async function viewGallery() {
     count.textContent = `${r.total} ${r.total === 1 ? 'file' : 'files'}${r.favourites ? ' · ' + r.favourites + ' favorite' + (r.favourites === 1 ? '' : 's') : ''}`;
     more.style.display = offset < r.total ? '' : 'none';
     if (!r.total && reset) grid.append(emptyState(GalleryState.q || GalleryState.fav || GalleryState.kind ? 'Nothing matches' : 'No pictures or videos yet', GalleryState.q || GalleryState.fav || GalleryState.kind ? 'Try a different search or filter.' : 'Type /image or /video and a description in any chat. What the models make appears here.'));
-  }
-  async function viewer(g, cardEl) {
-    const vid = g.kind === 'video';
-    const big = vid ? h('video', { controls: true, loop: true, class: 'galbig' }) : h('img', { class: 'galbig', alt: g.prompt });
-    api('image:get', { file: g.file }).then((u) => { big.src = u; }).catch((e) => toast(cleanErr(e), 'err'));
-    const star = h('button', { class: 'btn' + (g.fav ? ' primary' : ''), onclick: async () => { try { g.fav = await api('gallery:fav', { file: g.file, on: !g.fav }); star.classList.toggle('primary', g.fav); cardEl?.querySelector('.galstar')?.classList.toggle('on', g.fav); } catch (e) { toast(cleanErr(e), 'err'); } } }, icon('star', 14), ' Favorite');
-    const body = h('div', { style: { display: 'grid', gap: '10px' } }, big,
-      h('div', {}, g.prompt || h('span', { class: 'faint' }, 'The request for this file is not saved.')),
-      h('div', { class: 'faint', style: { fontSize: '12px' } }, [g.w && g.h ? `${g.w}×${g.h}` : '', g.label, fmtBytes(g.size), new Date(g.when).toLocaleString()].filter(Boolean).join(' · ')),
-      h('div', { class: 'row', style: { gap: '8px', flexWrap: 'wrap' } }, star, ...(vid ? [] : editButtons(g.file)),
-        h('button', { class: 'btn', onclick: async () => { try { const f = await api('image:save', { file: g.file }); if (f) toast('Saved ' + f); } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Save as…'),
-        h('button', { class: 'btn', onclick: () => api('gallery:open', { file: g.file }).catch((e) => toast(cleanErr(e), 'err')) }, 'Show in folder'),
-        g.again && g.op !== 'upscale' ? h('button', { class: 'btn', dataset: { galAgain: '1' }, onclick: async () => { try { const r = await api('gallery:again', { file: g.file }); document.querySelector('.backdrop')?.remove(); await refreshChats(); openChat(r.chatId); toast('Making another in a new chat.'); } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Make another') : null,
-        g.chatId ? h('button', { class: 'btn', onclick: () => { document.querySelector('.backdrop')?.remove(); openChat(g.chatId); } }, 'Open the chat') : null,
-        h('span', { class: 'spacer' }),
-        h('button', { class: 'btn danger', dataset: { galDelete: '1' }, onclick: async () => {
-          if (!(await confirmBox('Move to the Recycle Bin?', 'This ' + (vid ? 'video' : 'picture') + ' goes to the Recycle Bin. You can restore it from there. Chats that show it will say it is no longer on the PC.', 'Move to Recycle Bin', true))) return;
-          try { await api('gallery:delete', { file: g.file }); cardEl?.remove(); document.querySelector('.backdrop')?.remove(); toast('Moved to the Recycle Bin.'); load(true); } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Delete')));
-    modal({ title: vid ? 'Video' : 'Picture', body, wide: true, buttons: [{ label: 'Close' }] });
   }
   page('Gallery', 'Every picture and video your models made, newest first.', [h('button', { class: 'btn', dataset: { galPhoto: '1' }, onclick: pickPhoto }, 'Edit a photo'), h('button', { class: 'btn primary', dataset: { galMake: '1' }, onclick: makeModal }, 'Make a picture')],
     h('div', { class: 'row', style: { gap: '8px', flexWrap: 'wrap', margin: '4px 0 12px' } }, q, kind, favBtn, count), grid, h('div', { style: { margin: '14px 0' } }, more));

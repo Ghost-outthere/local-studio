@@ -113,7 +113,7 @@ const GPU = { st: null, timer: 0 };
 const mb = (n) => (n >= 1024 ? (n / 1024).toFixed(1) + ' GB' : n + ' MB');
 function gpuLine(st) {
   if (!st) return 'GPU';
-  const who = st.busy ? 'job running' : st.colibri.running ? 'Colibri' : st.comfy.running ? 'ComfyUI' : 'free';
+  const who = st.busy ? 'job running' : st.colibri.running ? 'Colibri' : st.comfy.running ? 'ComfyUI' : st.vram?.usedMB > 2048 ? 'GPU in use' : 'GPU free'; // a chat model or another program holds it
   return `GPU · ${who}${st.vram ? ` · ${(st.vram.usedMB / 1024).toFixed(1)}/${(st.vram.totalMB / 1024).toFixed(0)} GB` : ''}`;
 }
 async function refreshGpuChip() {

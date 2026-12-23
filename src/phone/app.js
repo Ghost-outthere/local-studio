@@ -523,7 +523,8 @@ async function viewGallery() {
     info.textContent = r.total ? `${r.total} file${r.total === 1 ? '' : 's'}${r.favourites ? ' · ' + r.favourites + ' favorite' + (r.favourites === 1 ? '' : 's') : ''}` : (P.gal.q || P.gal.kind || P.gal.fav ? 'Nothing matches.' : 'Nothing made yet. Tap Create, or type /image in a chat.');
     more.style.display = offset < r.total ? '' : 'none';
   }
-  put(main, q, h('div', { class: 'row', style: { flexWrap: 'wrap' } }, chip('All', !P.gal.kind && !P.gal.fav, () => { P.gal.kind = ''; P.gal.fav = false; }, 'all'), chip('Pictures', P.gal.kind === 'image', () => { P.gal.kind = 'image'; }, 'image'), chip('Videos', P.gal.kind === 'video', () => { P.gal.kind = 'video'; }, 'video'), chip('★ Favorites', P.gal.fav, () => { P.gal.fav = !P.gal.fav; }, 'fav')), info, grid, more);
+  info.style.margin = '6px 0';
+  put(main, q, h('div', { class: 'row', style: { flexWrap: 'wrap', marginTop: '10px' } }, chip('All', !P.gal.kind && !P.gal.fav, () => { P.gal.kind = ''; P.gal.fav = false; }, 'all'), chip('Pictures', P.gal.kind === 'image', () => { P.gal.kind = 'image'; }, 'image'), chip('Videos', P.gal.kind === 'video', () => { P.gal.kind = 'video'; }, 'video'), chip('★ Favorites', P.gal.fav, () => { P.gal.fav = !P.gal.fav; }, 'fav')), info, grid, more);
   await load(true);
 }
 

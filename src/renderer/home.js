@@ -1,5 +1,10 @@
 // Home: what is running, what needs you, what is coming up and what was made lately. Plus the setup guide.
 let homeT = 0;
+// at most two rows of pictures, and never a last row with one or two left over
+function wholeRows(grid) {
+  const cols = getComputedStyle(grid).gridTemplateColumns.split(' ').length, n = grid.children.length, show = n <= cols ? n : Math.min(2, Math.floor(n / cols)) * cols;
+  [...grid.children].forEach((b, i) => { b.style.display = i < show ? '' : 'none'; });
+}
 async function viewHome() {
   const hour = new Date().getHours();
   const live = h('div', { class: 'homegrid' }), recent = h('div'), setup = h('div');
@@ -14,7 +19,7 @@ async function viewHome() {
   const el = live;
   const draw = async () => {
     const quiet = (p, d) => p.catch(() => d);
-    const [gpu, queue, sched, gal, digest] = await Promise.all([quiet(api('gpu:status'), null), quiet(api('queue:list'), []), quiet(api('schedules:list'), []), quiet(api('gallery:list', { limit: 8 }), { items: [] }), quiet(api('digest:list'), [])]);
+    const [gpu, queue, sched, gal, digest] = await Promise.all([quiet(api('gpu:status'), null), quiet(api('queue:list'), []), quiet(api('schedules:list'), []), quiet(api('gallery:list', { limit: 24 }), { items: [] }), quiet(api('digest:list'), [])]);
     if (!el.isConnected) return;
     const title = (id) => S.chats.find((c) => c.id === id)?.title || 'A chat';
     const line = (text, sub, run, key) => h('button', { class: 'homeline', dataset: { homeLine: key || '' }, onclick: run }, h('span', { class: 'grow' }, text), sub ? h('span', { class: 'faint' }, sub) : null, icon('right', 13));
@@ -27,7 +32,7 @@ async function viewHome() {
       S.update?.status === 'ready' ? line(`Update ${S.update.version} is ready`, 'Settings', () => go('settings'), 'update') : null].filter(Boolean);
     // running now
     const making = gpu?.making, jobs = (gpu?.jobs || []).filter((j) => ['waiting', 'queued', 'running'].includes(j.status));
-    const now = [making ? h('button', { class: 'homeline', style: { display: 'block' }, dataset: { homeLine: 'making' }, onclick: () => making.chatId && openChat(making.chatId) }, h('div', { class: 'one' }, (making.kind === 'video' ? 'Making a video: ' : 'Making a picture: ') + (making.prompt || making.op)), progressEl(making)) : null,
+    const now = [making ? h('button', { class: 'homeline', style: { display: 'block' }, dataset: { homeLine: 'making' }, onclick: () => making.chatId && openChat(making.chatId) }, h('div', { class: 'one' }, making.op === 'upscale' ? 'Making a picture larger' : (making.op === 'edit' ? 'Changing a picture' : making.kind === 'video' ? 'Making a video' : 'Making a picture') + (making.prompt ? ': ' + making.prompt : '')), progressEl(making)) : null,
       ...[...S.running].filter((id) => id !== making?.chatId).map((id) => line(title(id), 'Replying', () => openChat(id), 'reply')),
       ...jobs.slice(0, 5).map((j) => line(j.title, j.status === 'running' ? (j.progress != null ? j.progress + '%' : 'Running') : 'Waiting', () => $('#gpuChip')?.click(), 'job')),
       gpu?.session && !making ? h('div', { class: 'row', dataset: { homeLine: 'session' } }, h('span', { class: 'grow' }, 'ComfyUI is ready for the next picture'), h('button', { class: 'btn sm', onclick: async () => { await api('gpu:free', {}); draw(); } }, 'Free the card now')) : null].filter(Boolean);
@@ -38,12 +43,13 @@ async function viewHome() {
     clear(live).append(card('Needs you', 'needs', needs, 'Nothing is waiting for you.'), card('Running now', 'now', now, 'Nothing is running.'), card('Coming up', 'next', next, 'No tasks or posts are planned.'));
     if (news.length) live.append(card('Finished tasks', 'news', news, ''));
     // latest creations: only redrawn when they changed, so pictures do not flicker
-    const key = gal.items.map((g) => g.file).join();
+    const key = gal.items.map((g) => g.file).join(); let pics;
     if (recent._key !== key) {
       recent._key = key;
       clear(recent);
       if (gal.items.length) recent.append(h('div', { class: 'row', style: { margin: '20px 0 8px' } }, h('h3', { style: { flex: 1, margin: 0 } }, 'Latest creations'), h('button', { class: 'btn sm', onclick: () => go('gallery') }, 'Open the Gallery')),
-        h('div', { class: 'homepics', dataset: { homePics: '1' } }, gal.items.map((g) => { const b = h('button', { title: g.prompt, 'aria-label': g.prompt || 'Creation', onclick: () => go('gallery') }, g.kind === 'video' ? h('span', { class: 'faint' }, icon('play', 18)) : null); if (g.kind !== 'video') api('gallery:thumb', { file: g.file }).then((u) => { if (u) b.append(h('img', { src: u, alt: '' })); }).catch(() => {}); return b; })));
+        pics = h('div', { class: 'homepics', dataset: { homePics: '1' } }, gal.items.map((g) => { const b = h('button', { title: g.prompt, 'aria-label': g.prompt || 'Creation', dataset: { homePic: g.file }, onclick: () => galleryViewer(g, null, draw) }, g.kind === 'video' ? h('span', { class: 'faint' }, icon('play', 18)) : null); if (g.kind !== 'video') api('gallery:thumb', { file: g.file }).then((u) => { if (u) b.append(h('img', { src: u, alt: '' })); }).catch(() => {}); return b; })));
+      if (gal.items.length) new ResizeObserver(() => setTimeout(() => wholeRows(pics), 0)).observe(pics);
     }
   };
   await draw();

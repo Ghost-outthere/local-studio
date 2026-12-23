@@ -232,7 +232,7 @@ function progressOf(wf, now = Date.now) {
   let cur = '', t0 = null, p0 = 0, last = 0;
   return (type, d) => {
     if (type === 'executing') { if (cur && SAMPLER.test(wf[cur]?.class_type || '') && d.node !== cur) done.add(cur); cur = String(d.node ?? ''); const c = wf[cur]?.class_type || '';
-      if (/Loader|TextEncode/.test(c) && !done.size) return { pct: last, eta: 0, stage: 'Loading the model' };
+      if (/Loader|TextEncode/.test(c) && !done.size) return { pct: last, eta: 0, stage: 'Loading the model (can take a few minutes)' };
       if (/VAEDecode|VideoCombine/.test(c)) { last = Math.max(last, 95); return { pct: last, eta: 0, stage: 'Finishing' }; }
       return null; }
     const node = String(d.node ?? cur);
@@ -268,8 +268,15 @@ async function lend(file) {
   return { image: `${j.subfolder ? j.subfolder + '/' : ''}${j.name} [${j.type || 'temp'}]`, ...size };
 }
 
+const jobFor = (ask, chatId) => ({ kind: ask.op === 'animate' ? 'video' : ask.kind || 'image', op: ask.op || '', prompt: String(ask.prompt || '').slice(0, 200), pct: 0, eta: 0, stage: 'Getting ready', since: Date.now(), chatId: chatId || '' });
+// said before the graphics card is freed and ComfyUI is started, so the wait shows as work; call the result when it is over
+function announce(ask, { chatId, onProgress } = {}) {
+  const mine = jobFor(ask, chatId); if (!job) job = mine;
+  try { onProgress?.({ pct: 0, eta: 0, stage: mine.stage }); } catch {}
+  return () => { if (job === mine) job = null; };
+}
 async function generate(ask, opts = {}) {
-  const mine = (job = { kind: ask.op === 'animate' ? 'video' : ask.kind || 'image', op: ask.op || '', prompt: String(ask.prompt || '').slice(0, 200), pct: 0, eta: 0, stage: 'Getting ready', since: Date.now(), chatId: opts.chatId || '' });
+  const mine = (job = jobFor(ask, opts.chatId));
   const tell = (p) => { Object.assign(mine, p); try { opts.onProgress?.(p); } catch {} };
   try { return await make(ask, { ...opts, tell }); } finally { if (job === mine) job = null; }
 }
@@ -348,4 +355,4 @@ function dataUrl(file) {
 }
 const filePath = (file) => path.join(imgDir(), path.basename(String(file)));
 
-module.exports = { current, progressOf, videoModels, freeModels, status, start, stop, find, generate, dataUrl, filePath, launcherIn, checkpoints, presets };
+module.exports = { announce, current, progressOf, videoModels, freeModels, status, start, stop, find, generate, dataUrl, filePath, launcherIn, checkpoints, presets };

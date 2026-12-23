@@ -594,7 +594,7 @@ async function sendMessage() {
   if (!/^\//.test(text) && !S.attach.length && !S.files.length && S.settings.comfyEnabled !== false && S.settings.comfyDir
       && (/^\s*(please\s+)?(can you\s+|could you\s+)?(draw|paint|sketch)\b/i.test(text) || /\b(generate|create|make|render|design|draw|paint|animate)\b[^.\n]{0,40}\b(image|picture|photo|illustration|artwork|drawing|painting|wallpaper|video|clip|animation)\b/i.test(text))) {
     const isVid = /\b(video|clip|animation|animate)\b/i.test(text);
-    const yes = await confirmBox(isVid ? 'Make this video with ComfyUI?' : 'Draw this with ComfyUI?', isVid ? 'This sounds like a request for a video. Language models can’t make one, but ComfyUI can (it takes 10–30 minutes). You can also type /video and a description any time.' : 'This sounds like a request for a picture. Language models can’t draw, but ComfyUI can. (You can also type /image and a description any time.)', isVid ? 'Make it' : 'Draw it', false);
+    const yes = await confirmBox(isVid ? 'Make this video with ComfyUI?' : 'Draw this with ComfyUI?', isVid ? 'This sounds like a request for a video. Language models can’t make one, but ComfyUI can (it takes 10–30 minutes). You can also type /video and a description any time.' : 'This sounds like a request for a picture. Language models can’t draw, but ComfyUI can. (You can also type /image and a description any time.)', isVid ? 'Make it' : 'Draw it', false, 'Ask the model instead');
     if (yes) { text = (isVid ? '/video ' : '/image ') + text.replace(/^\s*(please\s+)?(can you\s+|could you\s+)?(draw|paint|sketch|generate|create|make|render|animate)( me)?( an?| the)?( image| picture| photo| illustration| drawing| video| clip| animation)?( of)?\s*/i, '').trim(); C.ta.value = text; }
   }
   // /image <prompt>: draw with ComfyUI instead of asking the language model
@@ -710,7 +710,7 @@ function genImages(list, regen) {
     const lbl = (g.label || g.checkpoint || '').replace(/\.(safetensors|ckpt)$/i, '');
     return h('div', { class: 'gen' }, el,
       h('div', { class: 'cap' }, h('span', { class: 'faint' }, `${g.width}×${g.height}${vid ? ' · ' + g.secs + 's' : ''} · ${lbl} · seed ${g.seed} · ${Math.round(g.ms / 1000)}s`),
-        h('span', { class: 'spacer' }),
+        h('span', { class: 'brk' }),
         h('button', { class: 'mini', onclick: async () => { const f = await api('image:save', { file: g.file }); if (f) toast('Saved ' + f); } }, 'Save'),
         ...(vid ? [] : editButtons(g.file, { chatId: S.chat?.id, cls: 'mini' })),
         regen && g.op !== 'upscale' ? h('button', { class: 'mini', disabled: S.running.has(S.chat.id), title: 'Make another with a new random seed', onclick: () => regen(g) }, 'Another') : null));
