@@ -722,6 +722,11 @@ const regenImage = async (g) => {
   catch (e) { toast(cleanErr(e), 'err'); S.running.delete(S.chat.id); delete S.live[S.chat.id]; S.chat = await api('chats:get', { id: S.chat.id }); renderThread(); syncControls(); }
 };
 
+async function retryImage(m) {
+  const id = S.chat.id;
+  try { await api('image:generate', { chatId: id, ...m.ask, retry: m.id }); } catch (e) { toast(cleanErr(e), 'err'); }
+}
+
 // ---------- branch & star ----------
 async function branchFrom(m) {
   if (!m.id || String(m.id).startsWith('tmp')) return toast('Wait for the reply to finish first.', 'err');
@@ -842,6 +847,8 @@ function renderThread(forceBottom) {
   if (!msgs.length && !running) { C.thread.append(welcome()); }
   msgs.forEach((m, i) => { const el = renderMsg(m, i, results, i === lastAsst); if (el) C.thread.append(el); });
   for (const a of S.approvals.filter((x) => x.chatId === chat.id)) C.thread.append(approvalCard(a));
+  const last = msgs.at(-1);
+  if (!running && last?.imageRequest) C.thread.append(h('div', { class: 'row', dataset: { unfinished: '1' }, style: { justifyContent: 'flex-end', gap: '8px', marginTop: '4px' } }, h('span', { class: 'faint' }, 'Stopped before it was finished.'), last.ask ? h('button', { class: 'mini', dataset: { retry: '1' }, onclick: () => retryImage(last) }, 'Try again') : null));
   if (running) { C.live = buildLive(); C.thread.append(C.live.el); updateLive(); } else C.live = null;
   if (forceBottom || C.stick) toBottom();
 }
@@ -958,10 +965,12 @@ function onChatEvent(e) {
     case 'toolRunning': L().callId = e.callId; if (viewing) renderThread(); return;
     case 'assistant': case 'tool':
       if (viewing && !S.chat.messages.some((m) => m.id === e.message.id)) S.chat.messages.push(e.message);
+      if (S.live[id]?.progress && S.view === 'gallery') GalleryState.fresh?.();
       if (S.live[id]) { const l = S.live[id]; S.live[id] = { content: '', thinking: '', t0: Date.now(), notices: l.notices, callId: null }; }
       if (viewing) renderThread();
       return;
     case 'stopped': case 'done':
+      if (S.live[id]?.progress) setTimeout(refreshGpuChip, 600); // the label under the chats follows at once
       S.running.delete(id); delete S.live[id];
       S.approvals = S.approvals.filter((a) => a.chatId !== id);
       refreshChats();

@@ -41,15 +41,27 @@ async function viewGallery() {
     if (!vid) thumbs.observe(pic);
     return el;
   };
+  const say = (r) => {
+    count.textContent = `${r.total} ${r.total === 1 ? 'file' : 'files'}${r.favourites ? ' · ' + r.favourites + ' favorite' + (r.favourites === 1 ? '' : 's') : ''}`;
+    more.style.display = offset < r.total ? '' : 'none';
+  };
+  // a picture that was just finished shows by itself, without losing your place
+  GalleryState.fresh = async () => {
+    if (!grid.isConnected) return;
+    const r = await api('gallery:list', { q: GalleryState.q, kind: GalleryState.kind, fav: GalleryState.fav, offset: 0, limit: 40 }).catch(() => null);
+    if (!r || !grid.isConnected) return;
+    const have = new Set([...grid.querySelectorAll('[data-gal-file]')].map((x) => x.dataset.galFile)), fresh = r.items.filter((g) => !have.has(g.file));
+    if (!fresh.length) return;
+    if (!have.size) clear(grid);
+    grid.prepend(...fresh.map(card)); offset += fresh.length; say(r);
+  };
   async function load(reset) {
     const mine = ++token;
     if (reset) { offset = 0; clear(grid); }
     let r; try { r = await api('gallery:list', { q: GalleryState.q, kind: GalleryState.kind, fav: GalleryState.fav, offset, limit: 40 }); } catch (e) { return toast(cleanErr(e), 'err'); }
     if (mine !== token) return;
     r.items.forEach((g) => grid.append(card(g)));
-    offset += r.items.length;
-    count.textContent = `${r.total} ${r.total === 1 ? 'file' : 'files'}${r.favourites ? ' · ' + r.favourites + ' favorite' + (r.favourites === 1 ? '' : 's') : ''}`;
-    more.style.display = offset < r.total ? '' : 'none';
+    offset += r.items.length; say(r);
     if (!r.total && reset) grid.append(emptyState(GalleryState.q || GalleryState.fav || GalleryState.kind ? 'Nothing matches' : 'No pictures or videos yet', GalleryState.q || GalleryState.fav || GalleryState.kind ? 'Try a different search or filter.' : 'Type /image or /video and a description in any chat. What the models make appears here.'));
   }
   page('Gallery', 'Every picture and video your models made, newest first.', [h('button', { class: 'btn', dataset: { galPhoto: '1' }, onclick: pickPhoto }, 'Edit a photo'), h('button', { class: 'btn primary', dataset: { galMake: '1' }, onclick: makeModal }, 'Make a picture')],

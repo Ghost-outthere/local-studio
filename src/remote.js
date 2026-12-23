@@ -77,7 +77,7 @@ function message(m) {
     pictures: m.images?.length || undefined,
     files: m.files?.map((f) => f.name),
     made: m.gen?.map((g) => g.kind || 'picture'),
-    source: m.source ? path.basename(String(m.source)) : undefined,
+    source: m.source ? path.basename(String(m.source)) : undefined, making: m.imageRequest ? true : undefined,
     media: m.gen?.filter((g) => g && g.file).slice(0, 8).map((g) => ({ file: path.basename(String(g.file)), kind: g.kind === 'video' ? 'video' : 'image', prompt: clip(g.prompt, 200), w: g.width, h: g.height })),
   };
 }
@@ -501,10 +501,10 @@ function event(channel, p) {
     if (l && p.type === 'delta') { l.content += p.content || ''; l.thinking = clip(l.thinking + (p.thinking || ''), 4000); }
     if (l && p.type === 'status') l.status = p.text;
     if (l && p.type === 'notice') l.notices.push(p.text);
-    if (l && p.type === 'progress') l.progress = { pct: p.pct, eta: p.eta, stage: p.stage };
+    if (l && p.type === 'progress') { l.progress = { pct: p.pct, eta: p.eta, stage: p.stage }; if (p.about) l.about = clip(p.about, 120); }
     if (l && (p.type === 'assistant' || p.type === 'tool')) { l.content = ''; l.thinking = ''; l.status = ''; l.progress = null; }
     if (p.type === 'done' || p.type === 'stopped') live.delete(id);
-    out = { type: 'chat', chatId: id, kind: p.type, content: p.content, thinking: p.thinking, text: p.text, ...(p.type === 'progress' ? { progress: { pct: p.pct, eta: p.eta, stage: p.stage } } : {}), message: p.type === 'error' ? p.message : undefined };
+    out = { type: 'chat', chatId: id, kind: p.type, content: p.content, thinking: p.thinking, text: p.text, ...(p.type === 'progress' ? { progress: { pct: p.pct, eta: p.eta, stage: p.stage }, about: p.about ? clip(p.about, 120) : undefined } : {}), message: p.type === 'error' ? p.message : undefined };
   } else if (channel === 'tool:request' || channel === 'tool:done') out = { type: 'approvals' };
   else if (channel === 'chats:changed') out = { type: 'chats' };
   else if (channel === 'queue:changed') out = { type: 'queue' };

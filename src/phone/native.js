@@ -71,7 +71,7 @@ const etaText = (s) => (!s ? '' : s >= 90 ? `about ${Math.round(s / 60)} min lef
 const progressEl = (p) => h('div', { class: 'making', dataset: { making: String(p.pct) }, role: 'progressbar', 'aria-valuenow': String(p.pct), 'aria-valuemin': '0', 'aria-valuemax': '100' }, h('div', { class: 'bar' }, h('i', { style: { width: p.pct + '%' } })), h('div', { class: 'muted' }, [p.stage, p.pct ? p.pct + '%' : '', etaText(p.eta)].filter(Boolean).join(' · ')));
 function drawMaking() {
   const box = $('#making'); if (!box) return;
-  clear(box).append(...Object.entries(P.state.live || {}).filter(([, l]) => l.progress).map(([id, l]) => h('button', { class: 'card tap', dataset: { makingCard: id }, onclick: () => openChat(id, false, '') }, h('b', {}, 'Being made now'), progressEl(l.progress))));
+  clear(box).append(...Object.entries(P.state.live || {}).filter(([, l]) => l.progress).map(([id, l]) => h('button', { class: 'card tap', dataset: { makingCard: id }, onclick: () => openChat(id, false, '') }, h('b', { class: 'one', style: { display: 'block' } }, l.about || 'Being made now'), progressEl(l.progress))));
 }
 
 // ---------------- change, enlarge, animate ----------------

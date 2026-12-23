@@ -69,7 +69,7 @@ async function status() {
   } catch (e) { out.error = String(e.message || e); }
   return out;
 }
-async function start(onStatus) {
+async function start(onStatus, signal) {
   if ((await status()).running) return { already: true };
   const c = cfg(), L = launcherIn(c.dir);
   if (!L) throw new Error('ComfyUI isn’t running and no ComfyUI folder is set. Choose its folder in Settings → ComfyUI.');
@@ -78,7 +78,13 @@ async function start(onStatus) {
   if (L.kind === 'bat') started = spawn('cmd.exe', ['/c', L.file], { cwd: L.cwd, windowsHide: true, detached: true, stdio: 'ignore' });
   else started = spawn(L.py, ['-s', L.main, '--windows-standalone-build', '--port', port], { cwd: L.cwd, windowsHide: true, detached: true, stdio: 'ignore' });
   started.unref();
-  for (let i = 0; i < 120; i++) { await sleep(2500); if ((await status()).running) return { started: true }; }
+  let up = false, asking = false; // asked on the side: a ComfyUI that is still opening can take seconds to say no
+  for (let i = 1; i <= 1200; i++) {
+    await sleep(250);
+    if (signal?.aborted) { await stop(); throw Object.assign(new Error('Stopped'), { name: 'AbortError' }); } // Stop does not wait for ComfyUI to finish opening
+    if (up) return { started: true };
+    if (!asking && i % 8 === 0) { asking = true; status().then((s) => { up = !!s.running; }).catch(() => {}).finally(() => { asking = false; }); }
+  }
   throw new Error('ComfyUI was started but did not answer within 5 minutes.');
 }
 // ask ComfyUI to drop the models it holds in memory
@@ -245,8 +251,10 @@ function progressOf(wf, now = Date.now) {
     return { pct: last, eta: f > p0 && gone > 1500 ? Math.round(((gone / (f - p0)) * (1 - f)) / 1000) : 0, stage: 'Drawing' };
   };
 }
-let job = null; // what is being made right now, for the Home screen and the phone
-const current = () => (job ? { ...job } : null);
+let job = null; const asks = []; // what is being made right now, and everything asked for that is not finished, for the Home screen and the phone
+const first = () => job || asks[0] || null;
+const current = () => { const j = first(); return j ? { ...j } : null; };
+const waiting = () => asks.filter((a) => a !== first()).map((a) => ({ ...a }));
 function follow(wf, clientId, tell) {
   let ws = null; const read = progressOf(wf);
   try {
@@ -268,16 +276,22 @@ async function lend(file) {
   return { image: `${j.subfolder ? j.subfolder + '/' : ''}${j.name} [${j.type || 'temp'}]`, ...size };
 }
 
-const jobFor = (ask, chatId) => ({ kind: ask.op === 'animate' ? 'video' : ask.kind || 'image', op: ask.op || '', prompt: String(ask.prompt || '').slice(0, 200), pct: 0, eta: 0, stage: 'Getting ready', since: Date.now(), chatId: chatId || '' });
+const jobFor = (ask, chatId) => {
+  const kind = ask.op === 'animate' ? 'video' : ask.kind || 'image', prompt = String(ask.prompt || '').slice(0, 200);
+  const about = ask.op === 'upscale' ? 'Making a picture larger' : (ask.op === 'edit' ? 'Changing a picture' : kind === 'video' ? 'Making a video' : 'Making a picture') + (prompt ? ': ' + prompt : '');
+  return { kind, op: ask.op || '', prompt, about, pct: 0, eta: 0, stage: 'Getting ready', since: Date.now(), chatId: chatId || '' };
+};
 // said before the graphics card is freed and ComfyUI is started, so the wait shows as work; call the result when it is over
 function announce(ask, { chatId, onProgress } = {}) {
-  const mine = jobFor(ask, chatId); if (!job) job = mine;
-  try { onProgress?.({ pct: 0, eta: 0, stage: mine.stage }); } catch {}
-  return () => { if (job === mine) job = null; };
+  const mine = jobFor(ask, chatId); if (asks.length) mine.stage = 'Waiting for its turn';
+  asks.push(mine);
+  try { onProgress?.({ pct: 0, eta: 0, stage: mine.stage, about: mine.about }); } catch {}
+  return () => { const i = asks.indexOf(mine); if (i >= 0) asks.splice(i, 1); };
 }
 async function generate(ask, opts = {}) {
-  const mine = (job = jobFor(ask, opts.chatId));
+  const mine = (job = asks.find((a) => a.chatId && a.chatId === opts.chatId) || jobFor(ask, opts.chatId));
   const tell = (p) => { Object.assign(mine, p); try { opts.onProgress?.(p); } catch {} };
+  if (mine.stage !== 'Getting ready') tell({ pct: 0, eta: 0, stage: 'Getting ready' }); // its turn has come
   try { return await make(ask, { ...opts, tell }); } finally { if (job === mine) job = null; }
 }
 async function make({ kind = 'image', op = '', source = '', prompt, negative = '', width, height, steps, seed, preset, frames }, { signal, onStatus, keep, tell } = {}) {
@@ -289,7 +303,7 @@ async function make({ kind = 'image', op = '', source = '', prompt, negative = '
   if (!prompt && op !== 'upscale') throw new Error('Describe what you want.');
   const isVideo = op ? op === 'animate' : kind === 'video';
   const t0 = Date.now();
-  if (!(await status()).running) await start(onStatus);
+  if (!(await status()).running) await start(onStatus, signal);
   const { v, all, ed } = await available();
   const pool = op ? ed.filter((x) => x.op === op) : all.filter((x) => x.kind === (isVideo ? 'video' : 'image'));
   if (!pool.length) throw new Error(op ? edits.MISSING[op] : isVideo
@@ -355,4 +369,4 @@ function dataUrl(file) {
 }
 const filePath = (file) => path.join(imgDir(), path.basename(String(file)));
 
-module.exports = { announce, current, progressOf, videoModels, freeModels, status, start, stop, find, generate, dataUrl, filePath, launcherIn, checkpoints, presets };
+module.exports = { announce, current, waiting, progressOf, videoModels, freeModels, status, start, stop, find, generate, dataUrl, filePath, launcherIn, checkpoints, presets };

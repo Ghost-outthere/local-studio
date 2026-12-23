@@ -537,7 +537,7 @@ handle('image:save', async ({ file }) => {
   fs.copyFileSync(comfy.filePath(file), r.filePath);
   return r.filePath;
 });
-handle('image:generate', ({ chatId, prompt, negative, width, height, seed, kind, preset, frames, op, source }) => {
+handle('image:generate', ({ chatId, prompt, negative, width, height, seed, kind, preset, frames, op, source, retry }) => {
   const chat = store.getChat(chatId);
   if (!chat) throw new Error('Chat not found');
   if (runs.has(chatId)) throw new Error('This chat is already generating.');
@@ -546,7 +546,9 @@ handle('image:generate', ({ chatId, prompt, negative, width, height, seed, kind,
   else if (!prompt) throw new Error('Describe what you want after /image or /video.');
   const said = op === 'upscale' ? 'Make this picture larger' : op === 'animate' ? 'Turn this picture into a video' + (prompt ? ': ' + prompt : '') : prompt;
   const emit = (e) => send('chat:event', { chatId, ...e });
-  chat.messages.push({ id: store.uid(), role: 'user', content: said, imageRequest: true, ...(kind === 'video' ? { videoRequest: true } : {}), ...(op ? { source } : {}), ts: Date.now() });
+  // everything needed to ask again, for a request that was stopped; asking again does not repeat the message
+  const ask = JSON.parse(JSON.stringify({ prompt, negative, width, height, kind, preset, frames, op, source })), last = chat.messages.at(-1);
+  if (!(retry && last?.id === retry && last.imageRequest)) chat.messages.push({ id: store.uid(), role: 'user', content: said, imageRequest: true, ...(kind === 'video' ? { videoRequest: true } : {}), ...(op ? { source } : {}), ask, ts: Date.now() });
   if (!chat.title || chat.title === 'New chat') chat.title = said.length > 52 ? said.slice(0, 50).trimEnd() + '…' : said;
   store.saveChat(chat);
   const ac = new AbortController();

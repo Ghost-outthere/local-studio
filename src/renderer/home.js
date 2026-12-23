@@ -31,9 +31,10 @@ async function viewHome() {
       S.auditFlagged ? line(`${S.auditFlagged} action${S.auditFlagged === 1 ? '' : 's'} worth a look`, 'Audit', () => go('audit'), 'audit') : null,
       S.update?.status === 'ready' ? line(`Update ${S.update.version} is ready`, 'Settings', () => go('settings'), 'update') : null].filter(Boolean);
     // running now
-    const making = gpu?.making, jobs = (gpu?.jobs || []).filter((j) => ['waiting', 'queued', 'running'].includes(j.status));
-    const now = [making ? h('button', { class: 'homeline', style: { display: 'block' }, dataset: { homeLine: 'making' }, onclick: () => making.chatId && openChat(making.chatId) }, h('div', { class: 'one' }, making.op === 'upscale' ? 'Making a picture larger' : (making.op === 'edit' ? 'Changing a picture' : making.kind === 'video' ? 'Making a video' : 'Making a picture') + (making.prompt ? ': ' + making.prompt : '')), progressEl(making)) : null,
-      ...[...S.running].filter((id) => id !== making?.chatId).map((id) => line(title(id), 'Replying', () => openChat(id), 'reply')),
+    const making = gpu?.making, waits = gpu?.waiting || [], jobs = (gpu?.jobs || []).filter((j) => ['waiting', 'queued', 'running'].includes(j.status));
+    const now = [making ? h('button', { class: 'homeline', style: { display: 'block' }, dataset: { homeLine: 'making' }, onclick: () => making.chatId && openChat(making.chatId) }, h('div', { class: 'one' }, making.about), progressEl(making)) : null,
+      ...waits.map((w) => line(w.prompt || w.about, 'Waiting', () => w.chatId && openChat(w.chatId), 'waiting')),
+      ...[...S.running].filter((id) => id !== making?.chatId && !waits.some((w) => w.chatId === id)).map((id) => line(title(id), 'Replying', () => openChat(id), 'reply')),
       ...jobs.slice(0, 5).map((j) => line(j.title, j.status === 'running' ? (j.progress != null ? j.progress + '%' : 'Running') : 'Waiting', () => $('#gpuChip')?.click(), 'job')),
       gpu?.session && !making ? h('div', { class: 'row', dataset: { homeLine: 'session' } }, h('span', { class: 'grow' }, 'ComfyUI is ready for the next picture'), h('button', { class: 'btn sm', onclick: async () => { await api('gpu:free', {}); draw(); } }, 'Free the card now')) : null].filter(Boolean);
     const whenAt = (t) => new Date(t).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });

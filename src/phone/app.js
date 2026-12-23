@@ -75,10 +75,11 @@ function onEvent(e) {
     if (l && e.kind === 'delta') { l.content += e.content || ''; l.thinking += e.thinking || ''; }
     if (l && e.kind === 'status') l.status = e.text;
     if (l && e.kind === 'notice') l.notices.push(e.text);
-    if (l && e.kind === 'progress') { l.progress = e.progress; drawMaking(); }
+    if (l && e.kind === 'progress') { l.progress = e.progress; if (e.about) l.about = e.about; drawMaking(); }
     Talk.event(e, l);
     if (e.kind === 'error') toast(e.message || 'The model reported an error.', 'err');
     if (['done', 'stopped'].includes(e.kind)) { delete live[e.chatId]; drawMaking(); P.state.running = P.state.running.filter((x) => x !== e.chatId); }
+    if (['assistant', 'tool'].includes(e.kind) && l?.progress && P.tab === 'gallery') P.galFresh?.(); // a new picture shows in the open Gallery by itself
     if (['assistant', 'tool'].includes(e.kind) && l) { l.content = ''; l.thinking = ''; l.status = ''; l.progress = null; }
     if (e.chatId !== P.chatId) return;
     if (['start', 'done', 'stopped', 'assistant', 'tool'].includes(e.kind)) openChat(P.chatId, true); else drawSoon();
@@ -508,7 +509,7 @@ async function viewGallery() {
   const tile = (g) => {
     const img = g.kind === 'video' ? null : h('img', { alt: g.prompt, style: { width: '100%', height: '100%', objectFit: 'cover', display: 'block' } });
     const box = h('button', { dataset: { galFile: g.file }, style: { aspectRatio: '1', padding: 0, border: '1px solid var(--border)', borderRadius: '8px', overflow: 'hidden', position: 'relative', background: 'var(--panel2)', color: 'var(--muted)' },
-      onclick: () => galleryViewer(g, (gone) => { if (gone) load(true); else box.style.outline = g.fav ? '2px solid var(--accent)' : ''; }, shownItems) },
+      onclick: () => galleryViewer(g, (gone) => { if (gone) load(true); else box.style.outline = g.fav ? '2px solid var(--accent)' : ''; }, shownItems.slice()) },
       img || h('span', { style: { fontSize: '12px' } }, '▶ Video' + (g.secs ? ' ' + g.secs + 's' : '')), g.fav ? h('span', { style: { position: 'absolute', top: '3px', right: '5px', color: '#f5c542' } }, '★') : null);
     if (img) mediaUrl(g.file, true).then((u) => { img.src = u; }).catch(() => {});
     return box;
@@ -520,9 +521,19 @@ async function viewGallery() {
     if (!r || mine !== token || P.tab !== 'gallery') return;
     shownItems.push(...r.items); r.items.forEach((g) => grid.append(tile(g)));
     offset += r.items.length;
+    say(r);
+  }
+  const say = (r) => {
     info.textContent = r.total ? `${r.total} file${r.total === 1 ? '' : 's'}${r.favourites ? ' · ' + r.favourites + ' favorite' + (r.favourites === 1 ? '' : 's') : ''}` : (P.gal.q || P.gal.kind || P.gal.fav ? 'Nothing matches.' : 'Nothing made yet. Tap Create, or type /image in a chat.');
     more.style.display = offset < r.total ? '' : 'none';
-  }
+  };
+  P.galFresh = async () => {
+    const r = await call('galleryList', { q: P.gal.q, kind: P.gal.kind, fav: P.gal.fav, offset: 0 }).catch(() => null);
+    if (!r || !grid.isConnected) return;
+    const have = new Set(shownItems.map((g) => g.file)), fresh = r.items.filter((g) => !have.has(g.file));
+    if (!fresh.length) return;
+    shownItems.unshift(...fresh); grid.prepend(...fresh.map(tile)); offset += fresh.length; say(r);
+  };
   info.style.margin = '6px 0';
   put(main, q, h('div', { class: 'row', style: { flexWrap: 'wrap', marginTop: '10px' } }, chip('All', !P.gal.kind && !P.gal.fav, () => { P.gal.kind = ''; P.gal.fav = false; }, 'all'), chip('Pictures', P.gal.kind === 'image', () => { P.gal.kind = 'image'; }, 'image'), chip('Videos', P.gal.kind === 'video', () => { P.gal.kind = 'video'; }, 'video'), chip('★ Favorites', P.gal.fav, () => { P.gal.fav = !P.gal.fav; }, 'fav')), info, grid, more);
   await load(true);
@@ -608,6 +619,7 @@ async function openChat(id, keep, find) {
     h('button', { class: 'btn sm danger', dataset: { chatDelete: '1' }, disabled: running, onclick: () => deleteChat(chat) }, 'Delete')));
   if (chat.earlier) main.append(h('div', { class: 'muted' }, `${chat.earlier} earlier messages are on your PC.`));
   main.append(...chat.messages.map(bubble));
+  if (chat.messages.at(-1)?.making && !chat.later && !P.state.running.includes(id)) main.append(h('div', { class: 'muted', dataset: { unfinished: '1' }, style: { textAlign: 'right' } }, 'Stopped before it was finished.'));
   if (chat.later) main.append(h('button', { class: 'btn sm', onclick: () => openChat(id, false, '') }, `${chat.later} later messages. Jump to the latest`));
   main.append(h('div', { id: 'live' }));
   const hit = P.find ? markHits(main, P.find) : null;

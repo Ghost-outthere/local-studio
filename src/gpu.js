@@ -95,7 +95,7 @@ async function withGpu({ chat, notice, needComfy = true, label = 'a ComfyUI job'
   did.startedComfy = !!had?.mine && needComfy; did.kept = keep && needComfy && keepMin() > 0;
   let up = false;
   try {
-    if (needComfy && !(await comfy.status()).running) { await comfy.start(notice); did.startedComfy = true; }
+    if (needComfy && !(await comfy.status()).running) { await comfy.start(notice, signal); did.startedComfy = true; }
     up = needComfy;
     return await fn(did);
   } finally {
@@ -168,7 +168,7 @@ function vram() {
 async function status() {
   const [col, cmf, mem] = await Promise.all([backends.status({ quick: true }).catch(() => ({ running: false })), comfy.status().catch(() => ({ running: false })), vram()]);
   return {
-    making: comfy.current(), session: session ? { until: session.until, warm: session.warm } : null,
+    making: comfy.current(), waiting: comfy.waiting(), session: session ? { until: session.until, warm: session.warm } : null,
     vram: mem, handoff: enabled(), holder: holderLabel(), busy: busy(),
     colibri: { running: !!col.running, active: col.health?.active || 0, queued: col.health?.queued || 0, model: (col.models || [])[0] || '' },
     comfy: { running: !!cmf.running },
