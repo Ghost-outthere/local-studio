@@ -125,6 +125,7 @@ const NAV = [
   ['library', 'book', 'Library', () => S.library.length || '', 'chat'],
   ['compare', 'branch', 'Compare', () => '', 'chat'],
   ['gallery', 'image', 'Gallery', () => '', 'create'],
+  ['shorts', 'sparkles', 'Make a short', () => '', 'create'],
   ['clips', 'film', 'Clip editor', () => '', 'create'],
   ['queue', 'send', 'Post queue', () => S.queued || '', 'create'],
   ['schedules', 'clock', 'Schedules', () => S.activeSchedules || '', 'auto'],
@@ -191,7 +192,7 @@ function renderNav() {
   put(item(all.at(-1)));
 }
 
-const VIEWS = { home: () => viewHome(), gallery: () => viewGallery(), clips: () => viewClips(), search: () => viewSearch(), audit: () => viewAudit(), queue: () => viewQueue(), usage: () => viewUsage(), compare: () => viewCompare(), notes: () => viewNotes(), schedules: () => viewSchedules(), library: () => viewLibrary(), connectors: () => viewConnectors(), skills: () => viewSkills(), plugins: () => viewPlugins(), models: () => viewModels(), settings: () => viewSettings() };
+const VIEWS = { home: () => viewHome(), gallery: () => viewGallery(), clips: () => viewClips(), shorts: () => viewShorts(), search: () => viewSearch(), audit: () => viewAudit(), queue: () => viewQueue(), usage: () => viewUsage(), compare: () => viewCompare(), notes: () => viewNotes(), schedules: () => viewSchedules(), library: () => viewLibrary(), connectors: () => viewConnectors(), skills: () => viewSkills(), plugins: () => viewPlugins(), models: () => viewModels(), settings: () => viewSettings() };
 async function openFromSearch(id, q) {
   await openChat(id);
   setTimeout(() => { try { window.getSelection().removeAllRanges(); window.find(q, false, false, true); } catch {} }, 250);
@@ -230,6 +231,7 @@ async function go(view) {
   window.ls.on('chat:event', onChatEvent);
   window.ls.on('compare:event', onCompareEvent);
   window.ls.on('clips:event', onClipEvent);
+  window.ls.on('shorts:event', onShortEvent);
   window.ls.on('tool:request', onToolRequest);
   window.ls.on('models:pull', onPullEvent);
   window.ls.on('library:progress', (e) => onLibraryProgress(e));

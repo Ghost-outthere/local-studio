@@ -2,9 +2,11 @@
 //   info(part) strip(part) hear(part) make(spec) stop() ready()   src(part) -> an address the video plays from
 //   own() -> videos from this device   music() -> a sound file   list(offset) thumb(file) -> videos in the Gallery
 //   queue(result) and gallery(result) -> where a finished clip goes next
+//   voices() speak(ask) sound(id) write(ask) -> the narrator   known(part) moments(part) -> the best moments of a long video
 'use strict';
 
-const Clip = { parts: [], sel: 0, shape: '', fit: 'fill', caps: { look: 'outline', place: 'bottom', size: 'm' }, sound: 100, music: null, name: '', job: null, result: null, error: '' };
+const Clip = { parts: [], sel: 0, shape: '', fit: 'fill', caps: { look: 'outline', place: 'bottom', size: 'm' }, sound: 100, music: null, voice: null, name: '', job: null, result: null, error: '' };
+const CLIP_LONG = 45; // seconds from which looking for the best moments makes sense
 let clipSeq = 0, clipLive = null;
 const clipTime = (s) => { const t = Math.round(Math.max(0, s) * 10) / 10; return `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`; };
 const clipSecs = (v) => { const m = /^\s*(?:(\d+):)?(?:(\d+):)?(\d+(?:[.,]\d+)?)\s*$/.exec(String(v)); if (!m) return NaN; const n = parseFloat(m[3].replace(',', '.')); return m[2] !== undefined ? +m[1] * 3600 + +m[2] * 60 + n : m[1] !== undefined ? +m[1] * 60 + n : n; };
@@ -41,13 +43,23 @@ function clipFromGallery(io) {
 function clipEditor(box, io) {
   const vid = h('video', { playsInline: true, preload: 'auto', dataset: { clipVideo: '1' } }), capEl = h('div', { class: 'clipcap' }), back = h('div', { class: 'clipback' }), note = h('div', { class: 'clipnote', hidden: true });
   const stage = h('div', { class: 'clipstage' }, back, vid, h('div', { class: 'clipcapbox' }, capEl), note);
-  const stageBox = h('div', { class: 'clipstagebox' }, stage), trim = h('div'), parts = h('div', { class: 'cliprows' }), shape = h('div'), capBox = h('div'), sound = h('div'), end = h('div');
+  const stageBox = h('div', { class: 'clipstagebox' }, stage), trim = h('div'), best = h('div'), parts = h('div', { class: 'cliprows' }), talk = h('div'), shape = h('div'), capBox = h('div'), sound = h('div'), end = h('div');
   const cur = () => Clip.parts[Clip.sel], sect = (title, ...kids) => [h('b', {}, title), ...kids];
   const chips = (list, value, set, key) => h('div', { class: 'cliprow' }, list.map(([v, l]) => h('button', { class: 'btn sm' + (v === value ? ' primary' : ''), dataset: { [key]: v }, 'aria-pressed': String(v === value), onclick: () => set(v) }, l)));
   let all = false, raf = 0, drawTrim = () => {};
 
   // ---- the picture ----
-  const captionAt = (p, t) => (p?.caps || []).find((c) => t >= c.from && t < c.to)?.text || '';
+  // where we are in the whole clip, and what the narrator says there
+  const overall = () => Clip.parts.slice(0, Clip.sel).reduce((n, q) => n + q.to - q.from, 0) + Math.max(0, vid.currentTime - (cur()?.from || 0)), voiceEl = new Audio();
+  const spoken = () => (Clip.voice?.id && Clip.voice.captions ? Clip.voice.lines.find((l) => overall() >= l.from && overall() < l.to)?.text || '' : '');
+  const alongside = async () => {
+    const v = Clip.voice; if (vid.paused || !v?.id || !vid.isConnected) { voiceEl.pause(); return; }
+    if (voiceEl.dataset.id !== v.id) { voiceEl.dataset.id = v.id; try { voiceEl.src = await io.sound(v.id); } catch { return; } }
+    const t = overall(); if (t >= v.secs) { voiceEl.pause(); vid.volume = Math.min(1, Clip.sound / 100); return; }
+    voiceEl.volume = Math.min(1, v.volume / 100); vid.volume = Math.min(1, Clip.sound / 100) * 0.3;
+    if (Math.abs(voiceEl.currentTime - t) > 0.35) voiceEl.currentTime = t; if (voiceEl.paused) voiceEl.play().catch(() => {});
+  };
+  const captionAt = (p, t) => (p?.caps || []).find((c) => t >= c.from && t < c.to)?.text || spoken();
   const showCaption = () => { const p = cur(); capEl.textContent = p ? captionAt(p, vid.currentTime) : ''; };
   const look = () => {
     const p = cur(); if (!p) return;
@@ -67,8 +79,8 @@ function clipEditor(box, io) {
   };
   vid.addEventListener('error', () => { if (!vid.src) return; note.textContent = 'This video cannot be played here, but it can still be cut. Use the pictures and times below.'; note.hidden = false; });
   const tick = () => {
-    cancelAnimationFrame(raf); const p = cur(); if (!p || !vid.isConnected) return;
-    showCaption(); drawTrim();
+    cancelAnimationFrame(raf); const p = cur(); if (!p || !vid.isConnected) { voiceEl.pause(); return; }
+    showCaption(); drawTrim(); alongside();
     if (vid.paused) return;
     if (vid.currentTime >= p.to - 0.02) {
       if (all && Clip.sel < Clip.parts.length - 1) { const go = () => { vid.removeEventListener('loadeddata', go); vid.currentTime = cur().from; vid.play().catch(() => {}); }; vid.addEventListener('loadeddata', go); vid.pause(); pick(Clip.sel + 1); return; }
@@ -81,9 +93,10 @@ function clipEditor(box, io) {
     if (!vid.paused) { all = false; return vid.pause(); }
     all = whole; if (whole && Clip.sel) { pick(0); await new Promise((r) => { vid.addEventListener('loadeddata', r, { once: true }); setTimeout(r, 2500); }); }
     const p = cur(); if (whole || vid.currentTime < p.from - 0.05 || vid.currentTime >= p.to - 0.1) vid.currentTime = p.from;
-    vid.play().catch(() => {});
+    if (voiceEl.src && Clip.voice?.id === voiceEl.dataset.id) voiceEl.play().catch(() => {}); // iPhones only start a sound from inside a tap; alongside() puts it in the right place
+    vid.play().catch((e) => { if (e.name === 'NotAllowedError') toast('It is ready. Tap play to hear it.'); });
   };
-  const pick = (i) => { Clip.sel = i; drawParts(); drawTrimBox(); drawShape(); drawCaps(); load(); };
+  const pick = (i) => { Clip.sel = i; drawParts(); drawTrimBox(); drawBest(); drawShape(); drawCaps(); load(); };
 
   // ---- cutting ----
   function drawTrimBox() {
@@ -111,6 +124,26 @@ function clipEditor(box, io) {
         btn('clipSplit', 'Split here', () => { const t = here(); if (t < p.from + 0.1 || t > p.to - 0.1) return toast('Move to a moment inside this piece first.', 'err'); Clip.parts.splice(Clip.sel + 1, 0, { ...p, key: ++clipSeq, from: t, caps: p.caps.map((c) => ({ ...c })) }); p.to = t; draw(); }, 'Make two pieces of this one, so you can drop or move one of them'))));
     fill(); drawTrim();
     if (!p.strip) io.strip(p).then((s) => { p.strip = s; for (const q of Clip.parts) if (!q.strip && (q.file || q.path || q.upload) === (p.file || p.path || p.upload)) q.strip = s; if (cur() === p) { fill(); look(); } drawParts(); }).catch(() => { p.strip = []; });
+  }
+
+  // ---- the best moments of a long video ----
+  const sameSource = (p, q) => (p.file || p.path || p.upload) === (q.file || q.path || q.upload);
+  function drawBest() {
+    const p = cur(); clear(best); if (!p || p.secs < CLIP_LONG || !p.audio) return;
+    const busy = Clip.job?.kind === 'moments', m = p.best;
+    if (m === undefined) { p.best = null; io.known(p).then((r) => { for (const q of Clip.parts) if (sameSource(p, q)) q.best = r || null; if (r && box.isConnected) drawBest(); }).catch(() => {}); }
+    const time = (s) => { const t = Math.round(s); return t >= 3600 ? `${Math.floor(t / 3600)}:${String(Math.floor(t / 60) % 60).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}` : `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
+    const use = (x) => { p.from = x.from; p.to = x.to; if (!Clip.name || Clip.name === Clip.took) Clip.name = Clip.took = x.score ? x.title : ''; vid.currentTime = x.from; drawTrimBox(); drawParts(); drawBest(); drawEnd(); if (x.text && !Clip.job && !p.caps.some((c) => c.to > p.from && c.from < p.to)) hear(p); };
+    const add = (x) => { Clip.parts.push({ ...p, key: ++clipSeq, from: x.from, to: x.to, caps: [] }); draw(); toast('Added as another piece.'); };
+    best.append(h('div', { class: 'clipsect', dataset: { clipBest: '1' } }, ...sect('Best moments', busy ? progress(Clip.job) : null,
+      m && !busy ? [m.failed ? h('div', { class: 'err' }, 'The speech could not be read: ' + m.failed) : null, m.silent && !m.failed ? h('div', { class: 'muted' }, 'Nobody speaks in this video, so these are only the places where it gets loud.') : null, m.clipped ? h('div', { class: 'muted' }, 'This video is very long, so only its liveliest hour of talk was read.') : null,
+        m.list.length ? h('div', { class: 'cliplines clipmoments' }, m.list.map((x, i) => { const on = Math.abs(p.from - x.from) < 0.05 && Math.abs(p.to - x.to) < 0.05; return h('div', { class: 'clippart clipmoment' + (on ? ' on' : ''), dataset: { moment: String(i) } }, h('div', { class: 'clipgrow' }, h('b', {}, x.title), h('div', { class: 'muted' }, `${time(x.from)} to ${time(x.to)} · ${Math.round(x.to - x.from)} s${x.score ? ` · ${Math.min(10, Math.round(x.score))} of 10` : ''}`), h('div', {}, x.why)),
+          h('div', { class: 'cliprow' }, h('button', { class: 'btn sm primary', dataset: { momentUse: String(i) }, onclick: () => use(x) }, 'Use'), Clip.parts.length < 30 ? h('button', { class: 'btn sm', title: 'Add it to this clip as another piece', dataset: { momentAdd: String(i) }, onclick: () => add(x) }, '+') : null)); })) : h('div', { class: 'muted' }, 'Nothing in this video stood out.')] : null,
+      busy ? null : h('div', { class: 'cliprow' }, h('button', { class: 'btn sm' + (m ? '' : ' primary'), dataset: { clipFind: '1' }, disabled: !!Clip.job, onclick: () => find(p) }, m ? 'Look again' : 'Find the best moments'), m ? null : h('span', { class: 'muted clipgrow' }, `A model listens to the whole video and suggests clips. Works best when people talk. Allow about ${Math.max(1, Math.round(p.secs / 60 / 4))} minute${Math.round(p.secs / 60 / 4) > 1 ? 's' : ''}.`)))));
+  }
+  async function find(p) {
+    vid.pause(); Clip.error = ''; Clip.job = { kind: 'moments', pct: 0, stage: 'Looking for loud moments' }; drawBest(); drawCaps(); drawEnd();
+    try { await io.moments(p); } catch (e) { clipSay(e); Clip.job = null; drawBest(); drawCaps(); drawEnd(); }
   }
 
   // ---- the pieces ----
@@ -146,10 +179,40 @@ function clipEditor(box, io) {
       any ? h('div', { class: 'cliprow' }, sel('look', [['outline', 'White'], ['yellow', 'Yellow'], ['box', 'White on a dark box']]), sel('place', [['bottom', 'At the bottom'], ['middle', 'In the middle'], ['top', 'At the top']]), sel('size', [['s', 'Small'], ['m', 'Medium'], ['l', 'Large']])) : null)));
   }
   async function hear(p) {
-    vid.pause(); Clip.job = { kind: 'hear', pct: 0, stage: 'Listening' }; drawCaps(); drawEnd();
+    vid.pause(); Clip.job = { kind: 'hear', pct: 0, stage: 'Listening' }; drawCaps(); drawEnd(); drawBest(); drawTalk();
     try { const got = await io.hear(p); p.caps = [...p.caps.filter((c) => c.to <= p.from || c.from >= p.to), ...got].sort((x, y) => x.from - y.from); toast(got.length ? `${got.length} caption${got.length === 1 ? '' : 's'} written. Read them through: a model can mishear.` : 'No speech was found in this piece.'); }
     catch (e) { if (!/stopped/i.test(String(e.message || e))) clipSay(e); }
-    Clip.job = null; if (box.isConnected) { drawCaps(); drawParts(); drawEnd(); showCaption(); }
+    Clip.job = null; if (box.isConnected) { drawCaps(); drawParts(); drawEnd(); drawBest(); drawTalk(); showCaption(); }
+  }
+
+  // ---- the narrator ----
+  const stale = () => { const v = Clip.voice; return !!v && !!v.text.trim() && v.for !== [v.text.trim(), v.voice, v.rate].join('|'); };
+  let voices = null;
+  function drawTalk() {
+    clear(talk); if (!Clip.parts.length) return; const v = Clip.voice, busy = ['speak', 'write'].includes(Clip.job?.kind);
+    if (!v) return void talk.append(h('div', { class: 'clipsect' }, ...sect('Narrator', h('div', { class: 'cliprow' }, h('button', { class: 'btn sm', dataset: { clipVoice: '1' }, onclick: () => { Clip.voice = { text: '', voice: '', rate: 1.05, volume: 100, captions: true, id: '', secs: 0, lines: [], for: '' }; drawTalk(); $('[data-clip-voice-text]', talk)?.focus(); } }, 'Add a narrator'), h('span', { class: 'muted clipgrow' }, 'A voice reads your text over the clip, with captions.')))));
+    if (!voices) io.voices().then((l) => { voices = l; drawTalk(); }).catch(() => { voices = []; drawTalk(); });
+    const about = () => { const n = (v.text.match(/\S+/g) || []).length, s = v.id && !stale() ? v.secs : (n / 2.8) / v.rate; return !n ? `Your clip is ${Math.round(clipTotal())} s long, which is about ${Math.round(clipTotal() * 2.6)} words.` : `${v.id && !stale() ? 'Takes' : 'Takes about'} ${Math.round(s)} s, and the clip is ${Math.round(clipTotal())} s.${s > clipTotal() + 0.5 ? ' Its last picture stays until the words are over.' : ''}`; };
+    const line = h('div', { class: 'muted', dataset: { clipVoiceAbout: '1' } }, about()), ta = h('textarea', { rows: 4, value: v.text, maxLength: 5000, placeholder: 'What the narrator should say', 'aria-label': 'What the narrator should say', dataset: { clipVoiceText: '1' }, oninput: () => { v.text = ta.value; line.textContent = about(); hearBtn.disabled = !!Clip.job || !v.text.trim(); hearBtn.textContent = v.id && !stale() ? '▶ Play it' : '▶ Hear it'; } });
+    const opts = (list, value, key, label, set) => { const s = h('select', { dataset: { [key]: '1' }, 'aria-label': label, onchange: () => { set(s.value); drawTalk(); } }, list.map(([a, b]) => h('option', { value: a }, b))); s.value = String(value); if (s.selectedIndex < 0) s.selectedIndex = 0; return s; };
+    if (voices?.length && !voices.some((x) => x.id === v.voice)) v.voice = voices[0].id;
+    const hearBtn = h('button', { class: 'btn sm primary', dataset: { clipVoiceHear: '1' }, disabled: !!Clip.job || !v.text.trim(), onclick: async () => { if (stale() || !v.id) { if (!(await say())) return; } vid.pause(); vid.currentTime = Clip.parts[0].from; play(true); } }, v.id && !stale() ? '▶ Play it' : '▶ Hear it');
+    talk.append(h('div', { class: 'clipsect' }, ...sect('Narrator', ta, line, h('div', { class: 'cliprow' }, voices ? opts(voices.length ? voices.map((x) => [x.id, x.name]) : [['', 'No voice found']], v.voice, 'clipVoiceWho', 'Voice', (x) => { v.voice = x; }) : h('span', { class: 'muted' }, 'Looking for voices…'), opts([['0.85', 'Slow'], ['1', 'Normal'], ['1.05', 'A little faster'], ['1.15', 'Fast'], ['1.3', 'Very fast']], v.rate, 'clipVoiceRate', 'Speed', (x) => { v.rate = Number(x); })),
+      busy ? progress(Clip.job) : h('div', { class: 'cliprow' }, hearBtn, h('button', { class: 'btn sm', dataset: { clipVoiceWrite: '1' }, disabled: !!Clip.job, onclick: write }, 'Write it for me'), h('button', { class: 'btn sm', dataset: { clipVoiceCaps: '1' }, 'aria-pressed': String(v.captions), onclick: () => { v.captions = !v.captions; drawTalk(); showCaption(); } }, v.captions ? 'Captions on' : 'Captions off'), h('span', { class: 'clipgrow' }), h('button', { class: 'btn sm', title: 'Remove the narrator', 'aria-label': 'Remove the narrator', dataset: { clipVoiceOff: '1' }, onclick: () => { Clip.voice = null; voiceEl.pause(); drawTalk(); look(); } }, '✕')))));
+  }
+  // the text becomes sound; true when it worked
+  async function say() {
+    const v = Clip.voice, key = [v.text.trim(), v.voice, v.rate].join('|'); Clip.job = { kind: 'speak', pct: 0, stage: 'The narrator is speaking' }; drawTalk(); drawEnd(); drawCaps(); drawBest();
+    let ok = false; try { const r = await io.speak({ text: v.text, voice: v.voice, rate: v.rate }); Object.assign(v, { id: r.id, secs: r.secs, lines: r.lines, for: key }); ok = true; } catch (e) { if (!/stopped/i.test(String(e.message || e))) clipSay(e); }
+    Clip.job = null; if (box.isConnected) { drawTalk(); drawEnd(); drawCaps(); drawBest(); } return ok;
+  }
+  function write() {
+    const v = Clip.voice, ta = h('textarea', { rows: 4, value: Clip.about || '', maxLength: 3000, placeholder: 'What happens in the clip, and what people should know. If you leave this empty, the model goes by the pictures.', dataset: { clipAbout: '1' } });
+    modal({ title: 'What is the clip about?', body: h('div', { style: { display: 'grid', gap: '10px' } }, ta, h('div', { class: 'muted' }, `A model writes about ${Math.round(clipTotal())} seconds of text. Read it through before you use it: a model can be wrong.`)), buttons: [{ label: 'Cancel' }, { label: 'Write it', primary: true, onclick: () => { Clip.about = ta.value; (async () => {
+      Clip.job = { kind: 'write', pct: 0, stage: 'Writing the text' }; drawTalk(); drawEnd(); drawCaps(); drawBest();
+      try { v.text = (await io.write({ about: ta.value, secs: clipTotal(), parts: Clip.parts.map((p) => ({ ...io.ref(p), from: p.from, to: p.to })) })).text; } catch (e) { if (!/stopped/i.test(String(e.message || e))) clipSay(e); }
+      Clip.job = null; if (box.isConnected) { drawTalk(); drawEnd(); drawCaps(); drawBest(); }
+    })(); } }] });
   }
 
   // ---- sound ----
@@ -171,17 +234,25 @@ function clipEditor(box, io) {
     const name = h('input', { type: 'text', maxLength: 120, value: Clip.name, placeholder: 'Name in the Gallery (optional)', 'aria-label': 'Name in the Gallery', dataset: { clipName: '1' }, oninput: (e) => { Clip.name = e.target.value; } });
     end.append(h('div', { class: 'clipsect' }, making ? progress(Clip.job) : h('div', { style: { display: 'grid', gap: '8px' } }, name, h('div', { class: 'cliprow' }, h('button', { class: 'btn primary', dataset: { clipMake: '1' }, disabled: !!Clip.job, onclick: make }, 'Make the clip'), h('span', { class: 'muted', dataset: { clipTotal: '1' } }, `${clipTime(clipTotal())} long. Your videos stay as they are.`))),
       Clip.error ? h('div', { class: 'err', dataset: { clipError: '1' } }, Clip.error) : null,
-      r ? h('div', { class: 'card', dataset: { clipResult: r.file } }, h('b', {}, 'Your clip is ready'), h('div', { class: 'muted' }, `${r.name} · ${r.w}×${r.h} · ${clipTime(r.secs)}. It is in your Gallery.`), h('div', { class: 'cliprow', style: { marginTop: '8px' } }, h('button', { class: 'btn sm primary', dataset: { clipView: '1' }, onclick: () => io.gallery(r) }, 'Watch it'), h('button', { class: 'btn sm', dataset: { clipQueue: '1' }, onclick: () => io.queue(r) }, 'Put in the Post queue'), h('button', { class: 'btn sm', dataset: { clipNew: '1' }, onclick: () => { Object.assign(Clip, { parts: [], sel: 0, music: null, name: '', result: null, error: '' }); draw(); } }, 'Start a new one'))) : null));
+      r ? h('div', { class: 'card', dataset: { clipResult: r.file } }, h('b', {}, 'Your clip is ready'), h('div', { class: 'muted' }, `${r.name} · ${r.w}×${r.h} · ${clipTime(r.secs)}. It is in your Gallery.`), h('div', { class: 'cliprow', style: { marginTop: '8px' } }, h('button', { class: 'btn sm primary', dataset: { clipView: '1' }, onclick: () => io.gallery(r) }, 'Watch it'), h('button', { class: 'btn sm', dataset: { clipQueue: '1' }, onclick: () => io.queue(r) }, 'Put in the Post queue'), io.share ? h('button', { class: 'btn sm', dataset: { share: '1' }, onclick: (e) => io.share(r, e.currentTarget) }, 'Share') : null, h('button', { class: 'btn sm', dataset: { clipNew: '1' }, onclick: () => { Object.assign(Clip, { parts: [], sel: 0, music: null, voice: null, name: '', took: '', about: '', result: null, error: '' }); draw(); } }, 'Start a new one'))) : null));
   }
   async function make() {
-    vid.pause(); Clip.error = ''; Clip.result = null; Clip.job = { kind: 'make', pct: 0, stage: 'Making the clip' }; drawEnd(); drawCaps();
+    vid.pause(); Clip.error = ''; Clip.result = null; if (stale() && !(await say())) return;
+    Clip.job = { kind: 'make', pct: 0, stage: 'Making the clip' }; drawEnd(); drawCaps();
     const only = Clip.parts[0].name || '', name = Clip.name.trim() || (only ? `Clip from “${only.replace(/\.\w{2,4}$/, '').slice(0, 80)}”` : 'Edited clip');
-    try { await io.make({ parts: Clip.parts.map((p) => ({ ...io.ref(p), name: p.name, from: p.from, to: p.to, pos: p.pos, caps: p.caps })), shape: Clip.shape, fit: Clip.fit, caps: Clip.caps, sound: Clip.sound, music: Clip.music && { ...io.musicRef(Clip.music), volume: Clip.music.volume, from: Clip.music.from }, name }); }
+    try { await io.make({ parts: Clip.parts.map((p) => ({ ...io.ref(p), name: p.name, from: p.from, to: p.to, pos: p.pos, caps: p.caps })), shape: Clip.shape, fit: Clip.fit, caps: Clip.caps, sound: Clip.sound, music: Clip.music && { ...io.musicRef(Clip.music), volume: Clip.music.volume, from: Clip.music.from }, voice: Clip.voice?.id && Clip.voice.text.trim() ? { id: Clip.voice.id, at: 0, volume: Clip.voice.volume, captions: Clip.voice.captions } : null, name }); }
     catch (e) { Clip.job = null; Clip.error = String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''); drawEnd(); drawCaps(); }
   }
   clipLive = (e) => {
-    if (e.busy) { const same = Clip.job?.kind === e.kind; Clip.job = { kind: e.kind, pct: e.pct, stage: e.stage }; if (box.isConnected) { const el = $('[data-clip-progress]', box); if (same && el) el.replaceWith(progress(Clip.job)); else { drawEnd(); drawCaps(); } } return; }
-    if (e.kind === 'make') { Clip.job = null; if (e.result?.ok) Clip.result = e.result; else if (e.result && !e.result.stopped) Clip.error = e.result.error; if (box.isConnected) { drawEnd(); drawCaps(); } }
+    if (e.busy) { const same = Clip.job?.kind === e.kind; Clip.job = { kind: e.kind, pct: e.pct, stage: e.stage }; if (box.isConnected) { const el = $('[data-clip-progress]', box); if (same && el) el.replaceWith(progress(Clip.job)); else { drawEnd(); drawCaps(); drawBest(); drawTalk(); } } return; }
+    if (e.kind === 'moments') {
+      Clip.job = null; if (e.result && !e.result.ok && !e.result.stopped) { if (box.isConnected) clipSay(e.result.error); }
+      for (const q of Clip.parts) if (e.result?.ok) delete q.best; // asked for again below, for the piece in view
+      if (box.isConnected) { drawBest(); drawCaps(); drawEnd(); drawTalk(); } return;
+    }
+    // listening, speaking and writing may have been started on the other screen (PC or phone)
+    if (['hear', 'speak', 'write'].includes(e.kind) && Clip.job?.kind === e.kind) { Clip.job = null; if (box.isConnected) { drawEnd(); drawCaps(); drawBest(); drawTalk(); } return; }
+    if (e.kind === 'make') { Clip.job = null; if (e.result?.ok) Clip.result = e.result; else if (e.result && !e.result.stopped) Clip.error = e.result.error; if (box.isConnected) { drawEnd(); drawCaps(); drawBest(); drawTalk(); } }
   };
 
   const adder = () => h('div', { class: 'cliprow' }, h('button', { class: 'btn sm' + (Clip.parts.length ? '' : ' primary'), dataset: { clipAddGallery: '1' }, onclick: async () => { const l = await clipFromGallery(io); if (l.length) { await clipAdd(io, l); draw(); } } }, 'Add from the Gallery'), h('button', { class: 'btn sm', dataset: { clipAddOwn: '1' }, onclick: async () => { try { const l = await io.own(); if (l?.length) { await clipAdd(io, l); draw(); } } catch (e) { clipSay(e); } } }, io.ownLabel));
@@ -190,11 +261,11 @@ function clipEditor(box, io) {
     const has = Clip.parts.length > 0; stageBox.hidden = !has;
     clear(addTop); if (!has) addTop.append(h('div', { class: 'clipsect' }, h('div', { class: 'muted' }, 'Choose one video to cut, or several to join. Then set the shape, captions and music.'), adder()));
     drawParts();
-    drawTrimBox(); drawShape(); drawCaps(); drawSound(); drawEnd();
+    drawTrimBox(); drawBest(); drawShape(); drawCaps(); drawTalk(); drawSound(); drawEnd();
     if (has) load(); else { vid.pause(); vid.removeAttribute('src'); delete vid.dataset.key; }
   }
-  box.append(h('div', { class: 'clipedit', dataset: { clipEditor: '1' } }, h('div', { class: 'clipmain' }, addTop, stageBox, trim), h('div', { class: 'clipside' }, parts, shape, capBox, sound, end)));
-  io.ready().then((r) => { if (!r.ok) { clear(box).append(h('div', { class: 'card err', dataset: { clipMissing: '1' } }, r.why)); return; } if (r.busy) { Clip.job = { kind: r.kind, pct: r.pct, stage: r.stage }; } else if (Clip.job) { Clip.job = null; if (r.last?.ok) Clip.result = r.last; else if (r.last && !r.last.stopped) Clip.error = r.last.error; } drawEnd(); drawCaps(); }).catch(clipSay);
+  box.append(h('div', { class: 'clipedit', dataset: { clipEditor: '1' } }, h('div', { class: 'clipmain' }, addTop, stageBox, trim), h('div', { class: 'clipside' }, parts, best, shape, capBox, talk, sound, end)));
+  io.ready().then((r) => { if (!r.ok) { clear(box).append(h('div', { class: 'card err', dataset: { clipMissing: '1' } }, r.why)); return; } if (r.busy) { Clip.job = { kind: r.kind, pct: r.pct, stage: r.stage }; } else if (Clip.job) { Clip.job = null; if (r.last?.kind === 'moments') { for (const q of Clip.parts) delete q.best; } else if (r.last?.ok) Clip.result = r.last; else if (r.last && !r.last.stopped) Clip.error = r.last.error; } drawEnd(); drawCaps(); drawBest(); drawTalk(); }).catch(clipSay);
   draw();
   return { draw };
 }

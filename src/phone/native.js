@@ -91,7 +91,7 @@ const etaText = (s) => (!s ? '' : s >= 90 ? `about ${Math.round(s / 60)} min lef
 const progressEl = (p) => h('div', { class: 'making', dataset: { making: String(p.pct) }, role: 'progressbar', 'aria-valuenow': String(p.pct), 'aria-valuemin': '0', 'aria-valuemax': '100' }, h('div', { class: 'bar' }, h('i', { style: { width: p.pct + '%' } })), h('div', { class: 'muted' }, [p.stage, p.pct ? p.pct + '%' : '', etaText(p.eta)].filter(Boolean).join(' · ')));
 function drawMaking() {
   const box = $('#making'); if (!box) return;
-  clear(box).append(...Object.entries(P.state.live || {}).filter(([, l]) => l.progress).map(([id, l]) => h('button', { class: 'card tap', dataset: { makingCard: id }, onclick: () => openChat(id, false, '') }, h('b', { class: 'one', style: { display: 'block' } }, l.about || 'Being made now'), progressEl(l.progress))));
+  clear(box).append(...Object.entries(P.state.live || {}).filter(([, l]) => l.progress).map(([id, l]) => h('button', { class: 'card tap', dataset: { makingCard: id }, onclick: () => (id === 'short' ? go('shorts') : openChat(id, false, '')) }, h('b', { class: 'one', style: { display: 'block' } }, l.about || 'Being made now'), progressEl(l.progress))));
 }
 
 // ---------------- change, enlarge, animate ----------------
@@ -110,7 +110,7 @@ const editRow = (g, chatId) => [['edit', 'Change…'], ['upscale', 'Upscale'], [
   if (op !== 'upscale') return editSheet(g, op, chatId);
   const b = e.currentTarget; attempt(async () => { b.disabled = true; try { await runEdit(g.file, 'upscale', '', '', chatId); } finally { b.disabled = false; } });
 } }, label));
-const videoRow = (g, chatId) => [h('button', { class: 'btn sm', dataset: { op: 'continue' }, onclick: () => editSheet(g, 'continue', chatId) }, 'Continue…'), h('button', { class: 'btn sm', dataset: { clipOpen: '1' }, onclick: () => attempt(() => openInClips(g)) }, 'Edit clip')];
+const videoRow = (g, chatId) => [h('button', { class: 'btn sm', dataset: { op: 'continue' }, onclick: () => editSheet(g, 'continue', chatId) }, 'Continue…'), h('button', { class: 'btn sm', dataset: { clipOpen: '1' }, onclick: () => attempt(() => openInClips(g)) }, 'Edit clip'), shareBtn(g)];
 async function editSheet(g, op, chatId) {
   const info = await attempt(() => call('makeInfo')); if (!info) return;
   const list = info[op] || [], back = overlay('editSheet');
@@ -160,7 +160,9 @@ function galleryViewer(g0, after, list) {
       h('div', { class: 'row wrap' }, ...(vid ? videoRow(g, P.chatId) : editRow(g, P.chatId))),
       h('div', { class: 'row wrap' }, star,
         h('button', { class: 'btn sm', dataset: { gvSave: '1' }, onclick: () => attempt(async () => { const a = h('a', { href: await mediaUrl(mine.file), download: mine.file }); document.body.append(a); a.click(); a.remove(); toast('Saving to your phone…'); }) }, 'Save to phone'),
+        vid ? null : shareBtn(g),
         g.again ? h('button', { class: 'btn sm', dataset: { gvAgain: '1' }, onclick: () => attempt(async () => { const r = await call('galleryAgain', { file: mine.file }); back.remove(); toast('Making another. It appears in the chat when ready.'); await openChat(r.chatId, false, ''); }) }, 'Make another') : null,
+        g.again && !vid && !g.op ? h('button', { class: 'btn sm', dataset: { gvFour: '1' }, onclick: () => attempt(async () => { const r = await call('galleryAgain', { file: mine.file, count: 4 }); back.remove(); toast('Making four versions. They appear in the chat when ready.'); await openChat(r.chatId, false, ''); }) }, 'Four versions') : null,
         g.chatId ? h('button', { class: 'btn sm', onclick: () => { back.remove(); openChat(mine.chatId, false, ''); } }, 'Open chat') : null,
         g.fav === undefined ? null : h('button', { class: 'btn sm danger', dataset: { gvDelete: '1' }, onclick: () => attempt(async () => { if (!(await confirmBox('Delete this ' + (vid ? 'video' : 'picture') + '?', 'It moves to the PC’s Recycle Bin.', 'Delete', true))) return; await call('galleryDelete', { file: mine.file }); gone = true; toast('Moved to the PC’s Recycle Bin.'); close(); }) }, 'Delete')));
   }

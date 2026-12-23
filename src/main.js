@@ -336,7 +336,8 @@ handle('backup:export', async () => {
   return { file: r.filePath, chats: bundle.chats.length, skills: bundle.skills.length, connectors: bundle.connectors.length };
 });
 // ---- automatic backups: one file a day in a folder, the newest 7 kept, no keys inside ----
-const backupDir = () => String(store.getSettings().backupDir || '').trim() || path.join(app.getPath('documents'), 'Local Studio backups');
+// a copy that runs with its own data folder (a test) keeps its backups there too, never among the real ones
+const backupDir = () => String(store.getSettings().backupDir || '').trim() || path.join(process.env.LS_DATA ? app.getPath('userData') : app.getPath('documents'), 'Local Studio backups');
 const BACKUP_KEEP = 7;
 function backupFiles() {
   try { return fs.readdirSync(backupDir()).filter((f) => /^local-studio-auto-\d{4}-\d{2}-\d{2}\.json$/.test(f)).sort(); } catch { return []; }
@@ -587,17 +588,32 @@ function checkSource(op, n) {
   const want = op === 'continue' ? 'video' : 'image';
   if (galleryMod.KIND(n) !== want || !fs.existsSync(comfy.filePath(n))) throw new Error(want === 'video' ? 'That video is no longer on the PC.' : 'That picture is no longer on the PC.');
 }
-handle('image:generate', ({ chatId, prompt, negative, width, height, seed, kind, preset, frames, op, source, retry, paint }) => {
+// one or several pictures (or clips), with the graphics card held for all of them so they come one right after the other.
+// asks may be functions: what is asked for can depend on what came before
+async function drawAll({ asks, chat, chatId, label, signal, notice, onProgress, onEach }) {
+  return gpu.withGpu({ chat, notice, signal, needComfy: store.getSettings().comfyEnabled !== false, label, keep: true }, async (d) => {
+    let took = 0;
+    for (let i = 0; i < asks.length; i++) {
+      if (signal.aborted) throw Object.assign(new Error('Stopped'), { name: 'AbortError' });
+      const ask = typeof asks[i] === 'function' ? asks[i]() : asks[i], t0 = Date.now();
+      const img = await comfy.generate(ask, { signal, onStatus: notice, keep: d.kept, chatId, onProgress: (p) => onProgress?.(p, i), batch: { i, n: asks.length, took } });
+      took = (Date.now() - t0) / 1000;
+      onEach(img, i, ask);
+    }
+  });
+}
+handle('image:generate', ({ chatId, prompt, negative, width, height, seed, kind, preset, frames, op, source, retry, paint, count }) => {
   const chat = store.getChat(chatId);
   if (!chat) throw new Error('Chat not found');
   if (runs.has(chatId)) throw new Error('This chat is already generating.');
   prompt = String(prompt || '').trim(); paint = op === 'edit' ? mask.check(paint) || undefined : undefined;
   if (op) { source = galleryMod.plain(source); kind = ['animate', 'continue'].includes(op) ? 'video' : 'image'; checkSource(op, source); if (op === 'edit' && !prompt && !paint) throw new Error('Say what to change.'); }
   else if (!prompt) throw new Error('Describe what you want after /image or /video.');
+  count = !op && kind !== 'video' && Number(count) === 4 ? 4 : undefined; // four versions to choose from
   const said = op === 'continue' ? 'Continue this clip' + (prompt ? ': ' + prompt : '') : op === 'upscale' ? 'Make this picture larger' : op === 'animate' ? 'Turn this picture into a video' + (prompt ? ': ' + prompt : '') : paint ? (prompt ? 'Change the painted part: ' + prompt : 'Remove the painted part') : prompt;
   const emit = (e) => send('chat:event', { chatId, ...e });
   // everything needed to ask again, for a request that was stopped; asking again does not repeat the message
-  const ask = JSON.parse(JSON.stringify({ prompt, negative, width, height, kind, preset, frames, op, source, paint })), at = retry ? chat.messages.findIndex((m) => m.id === retry) : -1;
+  const ask = JSON.parse(JSON.stringify({ prompt, negative, width, height, kind, preset, frames, op, source, paint, count })), at = retry ? chat.messages.findIndex((m) => m.id === retry) : -1;
   if (at >= 0 && chat.messages[at].imageRequest && chat.messages.slice(at + 1).every((m) => m.role === 'error')) chat.messages.length = at + 1;
   else chat.messages.push({ id: store.uid(), role: 'user', content: said, imageRequest: true, ...(kind === 'video' ? { videoRequest: true } : {}), ...(op ? { source } : {}), ask, ts: Date.now() });
   if (!chat.title || chat.title === 'New chat') chat.title = said.length > 52 ? said.slice(0, 50).trimEnd() + '…' : said;
@@ -607,26 +623,26 @@ handle('image:generate', ({ chatId, prompt, negative, width, height, seed, kind,
   send('chats:changed');
   emit({ type: 'start', model: 'ComfyUI' });
   (async () => {
-    const onProgress = (p) => emit({ type: 'progress', ...p }), over = comfy.announce({ kind, op, prompt }, { chatId, onProgress });
-    let still = '';
+    const onProgress = (p) => emit({ type: 'progress', ...p }), over = comfy.announce({ kind, op, prompt, about: count ? 'Making four pictures: ' + prompt.slice(0, 200) : '' }, { chatId, onProgress });
+    let still = ''; const made = [], show = (note) => { const asst = { id: store.uid(), role: 'assistant', content: note, gen: made, model: 'ComfyUI · ' + made[0].label, ts: Date.now(), stats: { totalMs: made.reduce((n, x) => n + x.ms, 0) } }; chat.messages.push(asst); store.saveChat(chat); emit({ type: 'assistant', message: asst }); };
     try {
       const notice = (text) => emit({ type: 'notice', text });
       if (op === 'continue') { still = path.join(os.tmpdir(), `ls-still-${store.uid()}.png`); await clips.canGoOn(source); await clips.lastFrame(comfy.filePath(source), still); prompt ||= galleryMod.about(source)?.prompt || ''; }
       // free the graphics card first (Colibri, Ollama), start ComfyUI if needed, and keep it warm for the next one
-      const img = await gpu.withGpu({ chat, notice, signal: ac.signal, needComfy: store.getSettings().comfyEnabled !== false, label: kind === 'video' ? 'a video job' : 'a picture job', keep: true },
-        (d) => comfy.generate({ kind, prompt, negative, width, height, seed, preset, frames, op, source, still, paint }, { signal: ac.signal, onStatus: notice, keep: d.kept, chatId, onProgress }));
-      let note = '';
+      await drawAll({ asks: Array.from({ length: count || 1 }, (_, i) => ({ kind, prompt, negative, width, height, seed: count && Number.isFinite(seed) ? seed + i : seed, preset, frames, op, source, still, paint })), chat, chatId, label: kind === 'video' ? 'a video job' : count ? 'four pictures' : 'a picture job', signal: ac.signal, notice, onProgress, onEach: (img) => made.push(img) });
+      const img = made[0]; let note = '';
       if (op === 'continue') {
         onProgress({ pct: 98, eta: 0, stage: 'Joining the two' });
         // the new part alone is no use once it is joined; if joining fails it is kept, so the work is not lost
         try { const j = await clips.goOn(source, img.file, ac.signal), part = comfy.filePath(img.file); Object.assign(img, j); fs.rmSync(part, { force: true }); }
         catch (e) { if (ac.signal.aborted) throw e; note = `The new part is ready, but it could not be joined to the first one: ${e.message} You can join them in the Clip editor.`; }
       }
-      const asst = { id: store.uid(), role: 'assistant', content: note, gen: [img], model: 'ComfyUI · ' + img.label, ts: Date.now(), stats: { totalMs: img.ms } };
-      chat.messages.push(asst); store.saveChat(chat);
-      emit({ type: 'assistant', message: asst });
+      show(note);
     } catch (e) {
+      // of four pictures, the ones that were finished are shown
+      if (count && made.length) show(`${ac.signal.aborted ? 'Stopped' : 'It went wrong'} after ${made.length} of ${count}.${ac.signal.aborted ? '' : ' ' + String(e.message || e)}`);
       if (ac.signal.aborted) emit({ type: 'stopped' });
+      else if (count && made.length) log('ERROR', 'four pictures: ' + e.message);
       else { const msg = String(e.message || e); chat.messages.push({ id: store.uid(), role: 'error', content: msg, ts: Date.now() }); store.saveChat(chat); emit({ type: 'error', message: msg }); }
     } finally { if (still) fs.rm(still, { force: true }, () => {}); over(); emit({ type: 'done' }); runs.delete(chatId); send('chats:changed'); }
   })();
@@ -1425,7 +1441,7 @@ handle('review:toQueue', ({ id, file }) => reviewMod.forQueue(jobRaw(id), file))
 
 // ---- clip editor: cut, join, reshape, caption and add music; the result lands in the Gallery ----
 const clips = require('./clips');
-clips.init({ tell: (e) => { send('clips:event', e); if (e.result?.ok) activity.add('task', `Clip editor: made “${String(e.result.name).slice(0, 60)}”`); else if (e.result && !e.result.stopped) log('ERROR', 'clip editor: ' + e.result.error); } });
+clips.init({ tell: (e) => { send('clips:event', e); if (e.result?.ok) { if (e.kind === 'make') activity.add('task', `Clip editor: made “${String(e.result.name).slice(0, 60)}”`); } else if (e.result && !e.result.stopped) log('ERROR', 'clip editor: ' + e.result.error); } });
 // videos are shown to this window by a number, never by a path the page made up
 const shown = new Map();
 const showAs = (file) => { for (const [k, f] of shown) if (f === file) return 'aistudio://video/' + k; const k = crypto.randomUUID(); shown.set(k, file); if (shown.size > 300) shown.delete(shown.keys().next().value); return 'aistudio://video/' + k; };
@@ -1453,6 +1469,67 @@ handle('clips:hear', async ({ part }) => {
   const model = await require('./video').audioModel(), voice = require('./voice');
   return clips.hear(part, (wav) => voice.transcribe({ wav, engine: model || 'windows' }));
 });
+// ---- the narrator ----
+const say = require('./say');
+handle('say:voices', () => say.voices());
+handle('say:speak', async ({ text, voice, rate }) => { const { words, ...r } = await clips.work('speak', 'The narrator is speaking', (step, signal) => say.speak({ text, voice, rate }, { signal, step: (p) => step(p * 100) })); return { ...r, lines: say.lines(words, r.secs) }; });
+handle('say:sound', ({ id }) => 'data:audio/wav;base64,' + fs.readFileSync(say.get(id).file).toString('base64'));
+// a model writes what the narrator says over a clip. It is shown a few pictures of the clip if it can see
+handle('say:write', async ({ about, secs, parts }) => {
+  secs = Math.max(4, Math.min(180, Number(secs) || 20)); const words = Math.round(secs * 2.5), pics = [];
+  for (const p of (Array.isArray(parts) ? parts : []).slice(0, 4)) { const f = clips.source(p), i = await clips.probe(f), n = Math.max(1, Math.floor(4 / Math.min(4, parts.length))), a = Number(p.from) || 0, b = Math.min(i.secs, Number(p.to) || i.secs); for (let k = 0; k < n; k++) { const s = await clips.still(f, a + ((k + 0.5) / n) * (b - a), 512).catch(() => null); if (s) pics.push(s); } }
+  return clips.work('write', 'Writing the text', async (step, signal) => {
+    const j = await askModel(`Write what a narrator says over a short video of ${Math.round(secs)} seconds: about ${words} spoken words, no more than ${Math.round(words * 1.1)}.\n\nWhat it is about: ${String(about || '').trim().slice(0, 3000) || 'what the pictures show'}\n${pics.length ? `\nThe ${pics.length} picture${pics.length === 1 ? ' is' : 's are'} from the video, in order.\n` : ''}\nThe first sentence must make people curious at once: no greeting, no question to the viewer. Speak as people talk, in short sentences. Do not describe the pictures one by one, and never mention “the video” or “the picture”. Only use facts you are given or are sure of. No emoji, hashtags or stage directions. Write in the language of the description.\n\nAnswer with JSON only: {"text":"…"}`,
+      { images: pics, schema: { type: 'object', required: ['text'], properties: { text: { type: 'string' } } }, signal, notice: (m) => step(20, m) });
+    const t = say.clean(j.text); if (!t) throw new Error('The model wrote nothing. Try again.'); return { text: t };
+  });
+});
+// one question to a model that is answered in JSON. “auto” takes the model that Auto would use for writing, or one that can see
+async function askModel(prompt, { model = 'auto', schema, images = [], signal, notice = () => {}, temperature = 0.7 } = {}) {
+  if (!model || model === 'auto') model = automodel.choose({ messages: [{ role: 'user', content: images.length ? 'What is this?' : 'Write a script', images }] }, await autoFacts()).name;
+  const own = backends.owns(model); if (own) { await gpu.waitIdle({ signal, notice }); await backends.ensureRunning(notice, signal); }
+  const info = await ollama.modelInfo(model), settings = store.getSettings(), sig = AbortSignal.any([signal, AbortSignal.timeout(15 * 60000)].filter(Boolean)), sees = images.length && info?.vision;
+  const body = { model, messages: [{ role: 'user', content: prompt, ...(sees ? { images: images.map((b) => (Buffer.isBuffer(b) ? b.toString('base64') : b)) } : {}) }], options: { temperature, num_ctx: own ? undefined : Math.min(8192, info?.ctx || 1e9) }, keep_alive: settings.keepAlive || '10m', ...(schema && !own ? { format: schema } : {}) };
+  if (info?.thinking) body.think = false;
+  for (let go = 0; ; go++) {
+    let out = ''; for await (const part of ollama.chat(body, sig)) out += part.message?.content || '';
+    try { return JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)); } catch {}
+    if (go) throw new Error('The model did not answer in the expected form. Try again, or choose another model.');
+  }
+}
+// ---- the best moments of a long video ----
+const moments = require('./moments');
+const publicMoments = (m) => m && { secs: m.secs, clipped: m.clipped, silent: m.silent, failed: m.failed, spoken: m.spoken, list: m.list };
+handle('moments:known', ({ part }) => publicMoments(moments.known(part)));
+handle('moments:find', async ({ part }) => {
+  const model = await require('./video').audioModel(), voice = require('./voice');
+  const { done, ...r } = await moments.find(part, {
+    ready: async (signal) => { await gpu.clearColibri({ signal, usedByChat: colibriInUse }).catch((e) => { if (signal.aborted) throw e; }); },
+    listen: (wav) => voice.transcribe({ wav, engine: model || 'windows' }),
+    choose: (q, schema, signal) => askModel(q, { model: model || 'auto', schema, signal, temperature: 0.3 }),
+  });
+  return r;
+});
+// ---- a topic becomes a short ----
+const shorts = require('./shorts');
+shorts.init({
+  tell: (e) => { send('shorts:event', e); if (e.kind === 'make' && e.result?.ok) activity.add('task', `Short: made “${String(e.result.name).slice(0, 60)}”`); else if (e.result && !e.result.ok && !e.result.stopped) log('ERROR', 'short: ' + e.result.error); },
+  ask: askModel,
+  draw: async ({ about, kind, asks, signal, notice, onProgress, onEach }) => {
+    if (store.getSettings().comfyEnabled === false) throw new Error('Pictures are made with ComfyUI, which is turned off in Settings.');
+    const over = comfy.announce({ kind, about }, { chatId: 'short' });
+    try { await drawAll({ asks, chatId: 'short', label: 'a short', signal, notice, onProgress: (p, i) => onProgress(i, p), onEach: (img, i, ask) => onEach(i, img, ask) }); } finally { over(); }
+  },
+});
+handle('shorts:state', () => shorts.state());
+handle('shorts:save', ({ patch }) => shorts.save(patch));
+handle('shorts:new', () => shorts.fresh());
+handle('shorts:pic', ({ id, file }) => shorts.setPic(id, file));
+for (const k of ['write', 'draw', 'listen', 'make']) handle('shorts:' + k, ({ id } = {}) => {
+  if (k === 'make' && ((disk.space(app.getPath('userData')) || {}).free ?? Infinity) < 1024 ** 3) throw new Error('There is less than 1 GB free on this drive. Free some space first.');
+  const { done, ...r } = shorts[k](id); return r;
+});
+handle('shorts:stop', () => shorts.stop());
 handle('clips:make', async ({ spec }) => {
   if (((disk.space(app.getPath('userData')) || {}).free ?? Infinity) < 1024 ** 3) throw new Error('There is less than 1 GB free on this drive. Free some space first.');
   const { done, ...r } = await clips.make(spec);
@@ -1496,12 +1573,12 @@ handle('gallery:fav', ({ file, on }) => galleryMod.setFav(file, !!on));
 handle('gallery:delete', async ({ file }) => { await galleryMod.remove(file, (f) => shell.trashItem(f)); activity.add('task', `Gallery: moved ${galleryMod.plain(file)} to the Recycle Bin`); return true; });
 handle('gallery:open', ({ file }) => { const n = galleryMod.plain(file); if (!galleryMod.KIND(n)) throw new Error('Not a picture or video.'); shell.showItemInFolder(path.join(galleryMod.dir(), n)); return true; });
 // "Make another": the same request again with a new random seed, in a given chat or a new one
-handle('gallery:again', async ({ file, chatId }) => {
+handle('gallery:again', async ({ file, chatId, count }) => {
   const info = galleryMod.meta(true).get(galleryMod.plain(file));
   if (info?.op) return handlers.get('image:edit')({ chatId, file: info.source, op: info.op, prompt: info.prompt, preset: info.preset, paint: info.paint });
   if (!info || !info.prompt) throw new Error('The request for this file is not saved, so it cannot be repeated.');
   const id = chatFor(chatId);
-  await handlers.get('image:generate')({ chatId: id, prompt: info.prompt, negative: info.negative, width: info.w, height: info.h, kind: galleryMod.KIND(file) === 'video' ? 'video' : 'image', preset: info.preset });
+  await handlers.get('image:generate')({ chatId: id, prompt: info.prompt, negative: info.negative, width: info.w, height: info.h, kind: galleryMod.KIND(file) === 'video' ? 'video' : 'image', preset: info.preset, count });
   return { chatId: id };
 });
 

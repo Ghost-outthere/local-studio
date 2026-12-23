@@ -16,13 +16,17 @@ const words = (t) => (String(t || '').match(/\S+/g) || []).length;
 // The picture or video that the app made in this chat and that the newest message asks about, if any: "what do you see in
 // the picture?", "is it too dark?". Models are not sent every picture made, only the one in question.
 const NAMED = /\b(pictures?|images?|photos?|drawings?|paintings?|videos?|clips?)\b/i, POINTS = /\b(it|its|this|that|there|they|he|she|these|those|colou?rs?|left|right|background|behind)\b/i;
+// several versions made at once are also asked about in these words: “which one is best?”, “is the second sharper?”
+const PICKS = /\b(which|ones?|first|second|third|fourth|last|best|worst|better|both|all|two|three|four|[1-4](st|nd|rd|th)?|versions?|options?|compare)\b/i;
 function shown(chat) {
   const ms = chat.messages || [], i = ms.findLastIndex((m) => m.role === 'user'), q = ms[i];
   if (!q || q.imageRequest || q.images?.length || q.files?.length) return null;
-  const text = String(q.content || ''); if (words(text) > 40 || !(NAMED.test(text) || (POINTS.test(text) && !CODE.test(text)))) return null;
+  const text = String(q.content || ''); if (words(text) > 40) return null;
+  const named = NAMED.test(text) || (POINTS.test(text) && !CODE.test(text)), picks = PICKS.test(text) && !CODE.test(text); if (!named && !picks) return null;
   for (let j = i - 1, asked = 0; j >= 0 && asked < 3; j--) {
     const m = ms[j], g = m.gen?.at(-1);
-    if (g?.file) return { file: g.file, kind: g.kind === 'video' ? 'video' : 'image' };
+    if (g?.file && !named && m.gen.length < 2) return null;
+    if (g?.file) return { file: g.file, files: m.gen.filter((x) => x?.file).map((x) => x.file), kind: g.kind === 'video' ? 'video' : 'image' };
     if (m.images?.length && m.role === 'user') return null; // their own picture is newer, and the model has that one already
     if (m.role === 'user' && !m.imageRequest) asked++;
   }

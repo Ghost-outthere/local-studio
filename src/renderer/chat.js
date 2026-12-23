@@ -568,7 +568,7 @@ async function slashCheck() {
   if (!m) { if (openPop?.el.classList.contains('slashpop')) closePopover(); return; }
   if (!S.skills.length) S.skills = await api('skills:list');
   const q = m[1].toLowerCase();
-  const found = [{ name: 'image', description: 'Draw a picture with ComfyUI — /image a red fox in snow', enabled: true }, { name: 'video', description: 'Make a short video with ComfyUI — /video a fox running through snow', enabled: true }, ...S.skills].filter((s) => s.enabled && s.name.toLowerCase().includes(q)).slice(0, 30);
+  const found = [{ name: 'image', description: 'Draw a picture with ComfyUI: /image a red fox in snow. For four to choose from: /image x4 a red fox in snow', enabled: true }, { name: 'video', description: 'Make a short video with ComfyUI — /video a fox running through snow', enabled: true }, ...S.skills].filter((s) => s.enabled && s.name.toLowerCase().includes(q)).slice(0, 30);
   if (!found.length) return closePopover();
   const list = h('div', { class: 'picker-list', style: { width: '420px' } }, found.map((s, i) => h('button', { class: 'pick' + (i === 0 ? ' sel' : ''), onclick: () => insertSkill(s.name) },
     h('div', { class: 'main' }, h('div', { class: 'nm' }, '/' + s.name), h('div', { class: 'sub' }, (s.description || '').slice(0, 110))))));
@@ -604,7 +604,7 @@ async function sendMessage() {
   if (!modelOf(chat)) { toast('Choose a model first.', 'err'); return openModelPicker(C.modelBtn, { current: '', onPick: setModel, video: true }); }
   const isVideoChat = String(modelOf(chat)).startsWith('comfy::');
   if (isVideoChat && !/^\//.test(text)) { if (S.settings.comfyEnabled === false) { toast('ComfyUI is turned off in Settings.', 'err'); return; } text = '/video ' + text; C.ta.value = text; }
-  if (!isVideoChat && !modelByName(modelOf(chat)) && S.models.length) { toast(chat.model.startsWith('colibri::') ? `Colibri isn't running (or doesn't serve "${chat.model.slice(9)}"). Start it from the Models screen, or choose another model.` : `"${chat.model}" isn't installed. Choose another model.`, 'err'); return openModelPicker(C.modelBtn, { current: '', onPick: setModel }); }
+  if (!isVideoChat && !modelByName(modelOf(chat)) && S.models.length && !/^\/(image|video)\s+\S/i.test(text)) { toast(chat.model.startsWith('colibri::') ? `Colibri isn't running (or doesn't serve "${chat.model.slice(9)}"). Start it from the Models screen, or choose another model.` : `"${chat.model}" isn't installed. Choose another model.`, 'err'); return openModelPicker(C.modelBtn, { current: '', onPick: setModel }); }
   // a plain-English request to draw something: offer to send it to ComfyUI (works with any model, tools or not)
   if (!/^\//.test(text) && !S.attach.length && !S.files.length && S.settings.comfyEnabled !== false && S.settings.comfyDir
       && (/^\s*(please\s+)?(can you\s+|could you\s+)?(draw|paint|sketch)\b/i.test(text) || /\b(generate|create|make|render|design|draw|paint|animate)\b[^.\n]{0,40}\b(image|picture|photo|illustration|artwork|drawing|painting|wallpaper|video|clip|animation)\b/i.test(text))) {
@@ -613,14 +613,15 @@ async function sendMessage() {
     if (yes) { text = (isVid ? '/video ' : '/image ') + text.replace(/^\s*(please\s+)?(can you\s+|could you\s+)?(draw|paint|sketch|generate|create|make|render|animate)( me)?( an?| the)?( image| picture| photo| illustration| drawing| video| clip| animation)?( of)?\s*/i, '').trim(); C.ta.value = text; }
   }
   // /image <prompt>: draw with ComfyUI instead of asking the language model
-  const im = text.match(/^\/(image|video)\s+([\s\S]+)$/i);
+  const im = text.match(/^\/(image|video)\s+([\s\S]+)$/i), four = !!im && /^image$/i.test(im[1]) && /^(x4|4x)\s+\S/i.test(im[2]); // “/image x4 a red fox”: four to choose from
+  if (four) im[2] = im[2].replace(/^\S+\s+/, '');
   if (im) {
     const kind = im[1].toLowerCase(); im[1] = im[2];
     C.ta.value = ''; S.drafts[chat.id] = ''; autosize(); closePopover();
     chat.messages.push({ id: 'tmp' + Date.now(), role: 'user', content: im[1].trim(), imageRequest: true, videoRequest: kind === 'video', ts: Date.now() });
     S.running.add(chat.id); S.live[chat.id] = { content: '', thinking: '', t0: Date.now(), notices: [] }; C.stick = true;
     renderThread(); syncControls(); renderSidebar();
-    try { await api('image:generate', { chatId: chat.id, prompt: im[1], kind, ...(kind === 'video' && isVideoChat ? { preset: chat.model.slice(7) } : {}) }); }
+    try { await api('image:generate', { chatId: chat.id, prompt: im[1], kind, ...(four ? { count: 4 } : {}), ...(kind === 'video' && isVideoChat ? { preset: chat.model.slice(7) } : {}) }); }
     catch (e) { toast(cleanErr(e), 'err'); S.running.delete(chat.id); delete S.live[chat.id]; S.chat = await api('chats:get', { id: chat.id }); renderThread(); syncControls(); renderSidebar(); }
     return;
   }
@@ -716,7 +717,18 @@ function tunePopover(anchor) {
 
 // ---------- generated images ----------
 const imgCache = {};
+// four versions made together: small, side by side. A click opens one, with everything you can do with it
+function genFour(list, regen) {
+  const g0 = list[0], busy = S.running.has(S.chat?.id);
+  return h('div', { class: 'genimgs' }, h('div', { class: 'gen' }, h('div', { class: 'genfour', dataset: { genFour: String(list.length) } }, list.map((g, i) => {
+    const im = h('img', { alt: `Version ${i + 1}: ${g.prompt}` }), b = h('button', { title: `Version ${i + 1}. Open it to change, enlarge or save it`, dataset: { version: String(i + 1) }, onclick: () => galleryViewer({ ...g, w: g.width, h: g.height, when: g.when || Date.now(), chatId: S.chat?.id }, null, () => {}) }, im);
+    const gone = () => { b.disabled = true; clear(b).append(h('span', { class: 'faint' }, 'This picture is no longer on the PC.')); };
+    api('gallery:thumb', { file: g.file, width: 480 }).then((u) => { if (u) im.src = u; else gone(); }).catch(gone); return b;
+  })), h('div', { class: 'cap' }, h('span', { class: 'faint' }, `${g0.width}×${g0.height} · ${(g0.label || g0.checkpoint || '').replace(/\.(safetensors|ckpt)$/i, '')} · ${Math.round(list.reduce((n, g) => n + (g.ms || 0), 0) / 1000)}s. Click the one you like.`), h('span', { class: 'brk' }),
+    regen ? h('button', { class: 'mini', dataset: { fourMore: '1' }, disabled: busy, onclick: () => regen(g0, 4) }, 'Four more') : null)));
+}
 function genImages(list, regen) {
+  if (list?.length > 1) return genFour(list, regen);
   return h('div', { class: 'genimgs' }, (list || []).map((g) => {
     const vid = g.kind === 'video';
     const el = vid ? h('video', { class: 'genimg', controls: true, loop: true, muted: true, title: g.prompt }) : h('img', { class: 'genimg', alt: g.prompt, title: g.prompt });
@@ -728,13 +740,14 @@ function genImages(list, regen) {
         h('span', { class: 'brk' }),
         h('button', { class: 'mini', onclick: async () => { const f = await api('image:save', { file: g.file }); if (f) toast('Saved ' + f); } }, 'Save'),
         ...(vid ? videoButtons(g, { chatId: S.chat?.id, cls: 'mini' }) : editButtons(g.file, { chatId: S.chat?.id, cls: 'mini' })),
-        regen && g.op !== 'upscale' ? h('button', { class: 'mini', disabled: S.running.has(S.chat.id), title: 'Make another with a new random seed', onclick: () => regen(g) }, 'Another') : null));
+        regen && g.op !== 'upscale' ? h('button', { class: 'mini', disabled: S.running.has(S.chat.id), title: 'Make another with a new random seed', onclick: () => regen(g) }, 'Another') : null,
+        regen && !vid && !g.op ? h('button', { class: 'mini', dataset: { four: '1' }, disabled: S.running.has(S.chat.id), title: 'Make four versions and choose the best', onclick: () => regen(g, 4) }, 'Four versions') : null));
   }));
 }
-const regenImage = async (g) => {
+const regenImage = async (g, count) => {
   const said = g.paint ? (g.prompt ? 'Change the painted part: ' + g.prompt : 'Remove the painted part') : g.prompt; // the same words the finished request gets
   try { S.chat.messages.push({ id: 'tmp' + Date.now(), role: 'user', content: said, imageRequest: true, videoRequest: g.kind === 'video', ts: Date.now() }); S.running.add(S.chat.id); S.live[S.chat.id] = { content: '', thinking: '', t0: Date.now(), notices: [] }; renderThread(); syncControls();
-    await api('image:generate', { chatId: S.chat.id, prompt: g.prompt, negative: g.negative, width: g.width, height: g.height, kind: g.kind, preset: g.preset, op: g.op, source: g.source, paint: g.paint }); }
+    await api('image:generate', { chatId: S.chat.id, prompt: g.prompt, negative: g.negative, width: g.width, height: g.height, kind: g.kind, preset: g.preset, op: g.op, source: g.source, paint: g.paint, count }); }
   catch (e) { toast(cleanErr(e), 'err'); S.running.delete(S.chat.id); delete S.live[S.chat.id]; S.chat = await api('chats:get', { id: S.chat.id }); renderThread(); syncControls(); }
 };
 

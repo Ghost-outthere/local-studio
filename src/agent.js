@@ -80,10 +80,15 @@ async function madePicture(chat) {
   const s = automodel.shown(chat); if (!s) return null;
   try {
     const { nativeImage } = require('electron'), gallery = require('./gallery'), n = gallery.plain(s.file);
-    if (s.kind === 'video') { const b = await require('./clips').poster(n, 480); return b ? { kind: 'video', data: b.toString('base64') } : null; }
-    let img = nativeImage.createFromPath(path.join(gallery.dir(), n)); if (img.isEmpty()) return null;
-    const { width: w, height: h } = img.getSize(); if (Math.max(w, h) > 1024) img = img.resize({ ...(w >= h ? { width: 1024 } : { height: 1024 }), quality: 'good' });
-    return { kind: 'image', data: img.toJPEG(88).toString('base64') };
+    if (s.kind === 'video') { const b = await require('./clips').poster(n, 480); return b ? { kind: 'video', data: [b.toString('base64')] } : null; }
+    // four versions made together are all shown, smaller, so “the second one” means something
+    const data = [], most = s.files.length > 1 ? 640 : 1024;
+    for (const f of s.files.slice(0, 4)) {
+      let img = nativeImage.createFromPath(path.join(gallery.dir(), gallery.plain(f))); if (img.isEmpty()) continue;
+      const { width: w, height: h } = img.getSize(); if (Math.max(w, h) > most) img = img.resize({ ...(w >= h ? { width: most } : { height: most }), quality: 'good' });
+      data.push(img.toJPEG(88).toString('base64'));
+    }
+    return data.length ? { kind: 'image', data } : null;
   } catch { return null; }
 }
 function toWire(chat, canSee = true, blind = false, made = null) {
@@ -119,7 +124,7 @@ function toWire(chat, canSee = true, blind = false, made = null) {
     } else if (m.role === 'assistant') {
       if (m.gen?.length && !m.content && !m.tool_calls?.length) {
         const kind = m.gen[0].kind === 'video' ? 'video' : 'picture';
-        note = `(Note from A. I. Studio: its ${kind} generator, not you, made a ${kind} for the request above and showed it to the user.)`;
+        note = `(Note from A. I. Studio: its ${kind} generator, not you, made ${m.gen.length > 1 ? m.gen.length + ' versions of a ' + kind : 'a ' + kind} for the request above and showed ${m.gen.length > 1 ? 'them' : 'it'} to the user.)`;
         flush();
         if (out.length) out[out.length - 1].appNote = true;
         continue;
@@ -141,7 +146,7 @@ function toWire(chat, canSee = true, blind = false, made = null) {
   for (const o of out) { delete o.appNote; if (typeof o.content === 'string') o.content = o.content.replace(/\u0000/g, ''); } // the model refuses NUL bytes, e.g. from a binary file read earlier
   if (made && canSee) {
     const ask = out.filter((m) => m.role === 'user').at(-1);
-    if (ask) { ask.images = [...(ask.images || []), made.data]; ask.content += made.kind === 'video' ? '\n\n(Note from A. I. Studio: one still from the video that was made above is attached, so you can see what it shows, but not how it moves.)' : '\n\n(Note from A. I. Studio: the picture that was made above is attached, so you can see it.)'; }
+    if (ask) { ask.images = [...(ask.images || []), ...made.data]; ask.content += made.kind === 'video' ? '\n\n(Note from A. I. Studio: one still from the video that was made above is attached, so you can see what it shows, but not how it moves.)' : made.data.length > 1 ? `\n\n(Note from A. I. Studio: the ${made.data.length} pictures that were made above are attached in the order they are shown, first to last, so you can see them.)` : '\n\n(Note from A. I. Studio: the picture that was made above is attached, so you can see it.)'; }
   }
   const asksMade = blind && automodel.shown(chat);
   if (asksMade || (blind && chat.messages.some((m) => m.role === 'user' && m.images?.length))) {

@@ -1,4 +1,5 @@
-// Shows the alerts the PC sends, even when the page is closed. It keeps nothing and never touches the network itself.
+// Shows the alerts the PC sends, even when the page is closed, and takes what another app shares with A. I. Studio (Android's Share menu).
+// It never touches the network itself: what is shared waits on this phone until the page asks what to do with it (share.js).
 'use strict';
 
 self.addEventListener('install', () => self.skipWaiting());
@@ -26,5 +27,27 @@ self.addEventListener('notificationclick', (e) => {
     if (wins.length) { const w = wins[0]; await w.focus(); w.postMessage({ go }); return; }
     const hash = new URLSearchParams({ kind: String(go.kind || ''), chat: String(go.chatId || ''), post: String(go.postId || '') }).toString();
     await self.clients.openWindow('/#' + hash);
+  })());
+});
+
+self.addEventListener('fetch', (e) => {
+  const u = new URL(e.request.url);
+  if (e.request.method !== 'POST' || u.origin !== self.location.origin || u.pathname !== '/share') return; // everything else goes to the PC as usual
+  e.respondWith((async () => {
+    const to = new URLSearchParams({ kind: 'shared' }), from = e.request.referrer;
+    try {
+      if (from && from !== 'about:client' && new URL(from).origin !== self.location.origin) throw new Error('not from this phone'); // a web page may not post here
+      const form = await e.request.formData();
+      await caches.delete('shared');
+      const box = await caches.open('shared'), files = [];
+      for (const f of form.getAll('files')) {
+        if (!f || typeof f === 'string' || !f.size || files.length >= 10) continue;
+        await box.put('/shared/' + files.length, new Response(f, { headers: { 'content-type': f.type || 'application/octet-stream' } }));
+        files.push({ name: f.name, type: f.type });
+      }
+      const text = [...new Set(['title', 'text', 'url'].map((k) => String(form.get(k) || '').trim()).filter(Boolean))].join('\n');
+      await box.put('/shared/about', new Response(JSON.stringify({ files, text })));
+    } catch { to.set('lost', '1'); }
+    return Response.redirect('/#' + to, 303);
   })());
 });

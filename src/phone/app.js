@@ -83,7 +83,8 @@ function onEvent(e) {
     if (['assistant', 'tool'].includes(e.kind) && l) { l.content = ''; l.thinking = ''; l.status = ''; l.progress = null; }
     if (e.chatId !== P.chatId) return;
     if (['start', 'done', 'stopped', 'assistant', 'tool'].includes(e.kind)) openChat(P.chatId, true); else drawSoon();
-  } else if (e.type === 'clip') { clipLive?.(e); if (!e.busy && e.kind === 'make' && e.result) { if (P.tab === 'gallery') P.galFresh?.(); if (P.tab !== 'clips' && e.result.ok) toast('Your clip is ready. It is in the Gallery.'); } }
+  } else if (e.type === 'clip') { clipLive?.(e); if (!e.busy && e.kind === 'make' && e.result) { if (P.tab === 'gallery') P.galFresh?.(); if (P.tab !== 'clips' && e.result.ok) toast('Your clip is ready. It is in the Gallery.'); } else if (!e.busy && e.kind === 'moments' && P.tab !== 'clips' && e.result?.ok) toast('The best moments are ready in the Clip editor.'); }
+  else if (e.type === 'short') { shortLive?.(e); if (!e.busy && e.kind !== 'speak' && e.result && !e.result.stopped) { if (P.tab === 'gallery') P.galFresh?.(); if (P.tab !== 'shorts') toast(e.result.ok ? { write: 'The script of your short is ready.', draw: 'The pictures of your short are ready.', make: 'Your short is ready. It is in the Gallery.' }[e.kind] : e.result.error, e.result.ok ? '' : 'err'); } }
   else if (e.type === 'approvals') refresh();
   else if (e.type === 'chats' && e.deleted && e.deleted === P.chatId && P.deleting !== e.deleted) { P.chatId = null; P.chat = null; toast('This chat was deleted on the PC. It is in Recently deleted, below your chats.'); if (P.tab === 'chats') go('chats'); }
   else if (e.type === 'chats' && P.tab === 'chats' && !P.chatId) viewChats();
@@ -105,7 +106,7 @@ function frame(title, { back, action } = {}) {
   return clear($('#main'));
 }
 // four tabs; a tab with more than one screen shows them as a row under the title
-const TABS = [['chats', 'Chats', 'chat', [['chats', 'Chats']]], ['create', 'Create', 'image', [['gallery', 'Gallery'], ['clips', 'Clips'], ['queue', 'Posts']]], ['auto', 'Automate', 'bolt', [['tasks', 'Tasks'], ['tools', 'Tools']]], ['more', 'More', 'dots', [['models', 'Models'], ['phone', 'This phone']]]];
+const TABS = [['chats', 'Chats', 'chat', [['chats', 'Chats']]], ['create', 'Create', 'image', [['gallery', 'Gallery'], ['shorts', 'Shorts'], ['clips', 'Clips'], ['queue', 'Posts']]], ['auto', 'Automate', 'bolt', [['tasks', 'Tasks'], ['tools', 'Tools']]], ['more', 'More', 'dots', [['models', 'Models'], ['phone', 'This phone']]]];
 const groupOf = (tab) => TABS.find((t) => t[3].some(([id]) => id === tab)) || TABS[0];
 function drawSub(hide) {
   const subs = groupOf(P.tab)[3], el = clear($('#sub'));
@@ -120,7 +121,7 @@ function drawTabs() {
 }
 function go(tab) {
   P.tab = tab; (P.last ||= {})[groupOf(tab)[0]] = tab; P.chatId = null; P.chat = null; P.editing = false; drawTabs();
-  return ({ phone: viewPhone, chats: viewChats, gallery: viewGallery, clips: viewClips, queue: viewQueue, tasks: viewTasks, tools: viewTools, models: viewModels })[tab]();
+  return ({ phone: viewPhone, chats: viewChats, gallery: viewGallery, clips: viewClips, shorts: viewShorts, queue: viewQueue, tasks: viewTasks, tools: viewTools, models: viewModels })[tab]();
 }
 
 // ---------------- pairing ----------------
@@ -134,7 +135,7 @@ function showPair() {
     const j = await r.json();
     if (!r.ok) throw new Error(j.error);
     P.token = j.token; localStorage.setItem(KEY, j.token);
-    go('chats'); listen();
+    go('chats'); listen(); attempt(() => openShared());
   }) }, 'Pair this phone');
   frame('A. I. Studio').append(h('div', { class: 'stack' },
     h('p', {}, 'On your PC, open A. I. Studio → Settings → Phone access and press “Pair a phone”. Type the code it shows.'),
@@ -306,12 +307,13 @@ async function alertNudge() {
 // what tapping an alert opens
 function goTo(g) {
   if (!P.token) return;
+  if (g.kind === 'shared') return go('chats'), attempt(() => openShared(g.lost));
   if (g.chatId && g.kind === 'replies') { P.tab = 'chats'; drawTabs(); openChat(g.chatId); }
   else if (g.kind === 'summary') { go('chats'); setTimeout(() => attempt(showSummary), 900); }
   else if (g.kind === 'updates') { go('chats'); setTimeout(() => attempt(showUpdate), 900); }
   else if (g.kind === 'posts') { P.focusPost = g.postId || ''; go('queue'); }
   else if (g.kind === 'tasks' && g.chatId) openChat(g.chatId);
-  else go({ approvals: 'chats', tasks: 'tasks', clips: 'clips' }[g.kind] || 'chats');
+  else go({ approvals: 'chats', tasks: 'tasks', clips: 'clips', shorts: 'shorts' }[g.kind] || 'chats');
 }
 
 // ---------------- approvals ----------------
@@ -464,6 +466,11 @@ function markHits(root, term) {
 // pictures and videos the model made: fetched with the pairing key, shown from a local blob
 const mediaCache = new Map();
 function mediaEl(list) {
+  if (list?.length > 1 && list.every((g) => g.kind !== 'video')) return h('div', { class: 'media' }, h('div', { class: 'genfour', dataset: { genFour: String(list.length) } }, list.map((g, i) => {
+    const im = h('img', { alt: `Version ${i + 1}: ${g.prompt || ''}` }), b = h('button', { 'aria-label': `Open version ${i + 1}`, dataset: { version: String(i + 1) }, onclick: () => galleryViewer(g, null, list) }, im);
+    mediaUrl(g.file, true).then((u) => { im.src = u; }).catch((e) => { b.disabled = true; clear(b).append(h('span', { class: 'muted' }, 'Picture not shown: ' + (e.message || 'could not load'))); });
+    return b;
+  })), h('div', { class: 'muted' }, 'Tap the one you like to change, enlarge or save it.'));
   return h('div', { class: 'media' }, (list || []).map((g) => {
     const vid = g.kind === 'video';
     const el = vid ? h('video', { controls: true, loop: true, muted: true, playsinline: true, preload: 'metadata', title: g.prompt || '' }) : h('img', { alt: g.prompt || 'Picture', title: g.prompt || '' });
@@ -477,7 +484,7 @@ function mediaEl(list) {
         if (!mediaCache.has(g.file)) {
           const r = await fetch('/api/media', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + P.token }, body: JSON.stringify({ file: g.file }) });
           if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Could not load it.');
-          mediaCache.set(g.file, URL.createObjectURL(await r.blob()));
+          const b = await r.blob(); fullBlobs.set(g.file, b); mediaCache.set(g.file, URL.createObjectURL(b));
         }
         el.src = mediaCache.get(g.file); el.hidden = false; note.remove();
       } catch (e) { note.textContent = (vid ? 'Video' : 'Picture') + ' not shown: ' + (e.message || 'could not load'); }
@@ -493,7 +500,7 @@ async function mediaUrl(file, thumb) {
   if (blobCache.has(key)) return blobCache.get(key);
   const r = await fetch('/api/media', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + P.token }, body: JSON.stringify({ file, thumb: !!thumb }) });
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Could not load it.');
-  const u = URL.createObjectURL(await r.blob()); blobCache.set(key, u); return u;
+  const b = await r.blob(), u = URL.createObjectURL(b); if (!thumb) fullBlobs.set(file, b); blobCache.set(key, u); return u;
 }
 const overlay = (name) => (guard(), h('div', { role: 'dialog', dataset: { [name]: '1' }, style: { position: 'fixed', inset: 0, background: 'var(--bg, #111)', zIndex: 50, display: 'flex', flexDirection: 'column', padding: '12px', gap: '10px', overflow: 'auto' } }));
 
@@ -562,7 +569,27 @@ const clipIO = {
   list: (offset) => call('galleryList', { kind: 'video', offset }), thumb: (file) => mediaUrl(file, true),
   queue: async (r) => { const q = await attempt(() => call('queue')); if (!q) return; if (!q.accounts.length) return toast('Connect social accounts on your PC first.', 'err'); P.tab = 'queue'; drawTabs(); await newPost(q.accounts, r); },
   gallery: (r) => galleryViewer({ file: r.file, kind: 'video', prompt: r.name, secs: r.secs }, () => {}),
+  voices: () => call('sayVoices'), speak: (ask) => call('saySpeak', ask), sound: soundUrl, write: (ask) => call('sayWrite', ask),
+  known: (p) => call('momentsKnown', { part: clipPartOf(p) }), moments: (p) => call('momentsFind', { part: clipPartOf(p) }),
+  ...(canShareFiles ? { share: (r, btn) => attempt(() => shareFile({ file: r.file, kind: 'video' }, btn)) } : {}),
 };
+// a voice made on the PC, as an address this page may play
+const sounds = new Map();
+async function soundUrl(id) {
+  if (!sounds.has(id)) { const { data } = await call('saySound', { id }); sounds.set(id, URL.createObjectURL(new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], { type: 'audio/wav' }))); }
+  return sounds.get(id);
+}
+const shortIO = {
+  state: () => call('shortState'), save: (patch) => call('shortSave', { patch: patch.music ? { ...patch, music: { upload: patch.music.upload, name: patch.music.name } } : patch }), fresh: () => call('shortNew'), write: () => call('shortWrite'), draw: (id) => call('shortDraw', { id }), listen: (id) => call('shortListen', { id }), make: () => call('shortMake'), stop: () => call('shortStop'),
+  voices: clipIO.voices, sound: soundUrl, thumb: (file) => mediaUrl(file, true), models: () => P.models, music: clipIO.music,
+  ownPic: async () => { const [f] = await phoneFiles('image/*', false); return f ? (await call('photoAdd', { image: (await smaller(f, 2048)).split(',')[1] })).file : ''; },
+  setPic: (id, file) => call('shortPic', { id, file }), pic: (file) => galleryViewer({ file, kind: 'image', prompt: 'A picture of your short' }, null),
+  view: clipIO.gallery, queue: clipIO.queue, edit: (r) => openInClips({ file: r.file, prompt: r.name }), share: clipIO.share,
+};
+async function viewShorts() {
+  const box = h('div'); frame('Make a short').append(h('div', { class: 'muted', style: { marginBottom: '10px' } }, 'Say what it should be about. A model on your PC writes the scenes, draws a picture for each, and a narrator reads it.'), box);
+  if (!P.models.length) await loadModels(); if (P.tab === 'shorts' && box.isConnected) shortMaker(box, shortIO);
+}
 function viewClips() { const box = h('div'); frame('Clip editor').append(box); clipEditor(box, clipIO); }
 async function openInClips(g) { document.querySelectorAll('[role=dialog]').forEach((x) => (x._close ? x._close() : x.remove())); await clipAdd(clipIO, [{ file: g.file, name: g.prompt || '' }]); go('clips'); }
 
@@ -571,22 +598,23 @@ async function phoneCreate(chatId, prefill = '') {
   const info = await attempt(() => call('makeInfo')); if (!info) return;
   const back = overlay('phoneCreate');
   const prompt = h('textarea', { rows: 4, placeholder: 'Describe what to make, e.g. a red fox in snow at sunrise', value: prefill, dataset: { createPrompt: '1' } });
-  let kind = 'image', shape = 'square';
-  const kindRow = h('div', { class: 'row' }), shapeRow = h('div', { class: 'row' }), presetSel = h('select', { dataset: { createPreset: '1' } });
+  let kind = 'image', shape = 'square', count = 1;
+  const kindRow = h('div', { class: 'row' }), shapeRow = h('div', { class: 'row' }), countRow = h('div', { class: 'row' }), presetSel = h('select', { dataset: { createPreset: '1' } });
   const fillPresets = () => { clear(presetSel).append(h('option', { value: '' }, 'Model: automatic'), ...(info[kind] || []).map((p) => h('option', { value: p.id }, p.label))); presetSel.style.display = (info[kind] || []).length ? '' : 'none'; };
   const draw = () => {
     clear(kindRow).append(...[['image', 'Picture'], ['video', 'Video']].map(([k, l]) => h('button', { class: 'btn sm' + (kind === k ? ' primary' : ''), dataset: { createKind: k }, onclick: () => { kind = k; draw(); fillPresets(); } }, l)));
     clear(shapeRow).append(...(kind === 'video' ? [h('span', { class: 'muted' }, 'Videos use the model’s own size. They take 10–30 minutes.')] : [['square', 'Square'], ['tall', 'Tall'], ['wide', 'Wide']].map(([k, l]) => h('button', { class: 'btn sm' + (shape === k ? ' primary' : ''), dataset: { createShape: k }, onclick: () => { shape = k; draw(); } }, l))));
+    clear(countRow).append(...(kind === 'video' ? [] : [[1, 'One picture'], [4, 'Four to choose from']].map(([k, l]) => h('button', { class: 'btn sm' + (count === k ? ' primary' : ''), dataset: { createCount: String(k) }, onclick: () => { count = k; draw(); } }, l))));
   };
   draw(); fillPresets();
   put(back, h('div', { class: 'row' }, h('b', { class: 'grow' }, 'Create'), h('button', { class: 'btn sm', onclick: () => back.remove() }, 'Cancel')),
     !info.enabled ? h('div', { class: 'card err' }, 'ComfyUI is switched off on the PC (Settings → Use ComfyUI).') : !info.installed && !info.running ? h('div', { class: 'card ask' }, 'ComfyUI was not found on the PC. Set it up in Settings first.') : null,
-    prompt, kindRow, shapeRow, presetSel,
+    prompt, kindRow, shapeRow, countRow, presetSel,
     h('div', { class: 'muted' }, info.running ? 'ComfyUI is running on the PC.' : 'ComfyUI starts by itself when needed, which adds a minute or two.'),
     h('button', { class: 'btn primary', dataset: { createGo: '1' }, onclick: (ev) => attempt(async () => {
       if (!prompt.value.trim()) throw new Error('Describe what to make first.');
       ev.currentTarget.disabled = true;
-      try { const r = await call('make', { chatId, prompt: prompt.value, kind, shape, preset: presetSel.value }); back.remove(); toast('Started. It appears in the chat when it is ready, and your phone will tell you.'); P.state = await call('state'); await openChat(r.chatId, false, ''); }
+      try { const r = await call('make', { chatId, prompt: prompt.value, kind, shape, preset: presetSel.value, count }); back.remove(); toast('Started. It appears in the chat when it is ready, and your phone will tell you.'); P.state = await call('state'); await openChat(r.chatId, false, ''); }
       finally { ev.currentTarget.disabled = false; }
     }) }, 'Make it'));
   document.body.append(back);
@@ -860,7 +888,8 @@ async function newPost(accounts, clip) { // clip: a video already in the PC's Ga
   const main = frame('New post', { back: viewQueue });
   let uploadId = '', name = '', made = '';
   const note = h('div', { class: 'muted' }, 'Choose a video from your phone.');
-  if (clip) { made = clip.file; name = clip.name; note.textContent = `“${clip.name}” from your Gallery. Choose another below if you want.`; note.dataset.fromGallery = '1'; }
+  if (clip?.upload) { uploadId = clip.upload; name = clip.name; note.textContent = `${clip.name} is on your PC.`; }
+  else if (clip) { made = clip.file; name = clip.name; note.textContent = `“${clip.name}” from your Gallery. Choose another below if you want.`; note.dataset.fromGallery = '1'; }
   const pick = h('input', { type: 'file', accept: 'video/*', onchange: () => attempt(async () => {
     const f = pick.files[0];
     if (!f) return;
@@ -1124,7 +1153,7 @@ async function viewModels() {
 function viewPhone() {
   const main = frame('This phone');
   const alerts = h('div', { class: 'card stack' }), install = h('div', { class: 'card stack' });
-  main.append(textSizeCard(), voiceCard(), alerts, install);
+  main.append(textSizeCard(), voiceCard(), alerts, shareCard(), install);
   drawAlerts(alerts); drawInstall(install);
   main.append(
     h('button', { class: 'btn danger', style: { marginTop: '16px' }, onclick: async () => { if (await confirmBox('Unpair this phone?', 'You will need a new code from the PC to use it again.', 'Unpair', true)) forget(); } }, 'Unpair this phone'));
@@ -1135,5 +1164,5 @@ document.addEventListener('click', (e) => { const a = e.target.closest('a[data-e
 if (P.token) {
   go('chats'); listen();
   const q = new URLSearchParams(location.hash.slice(1));
-  if (q.get('kind')) { goTo({ kind: q.get('kind'), chatId: q.get('chat'), postId: q.get('post') }); history.replaceState(null, '', location.pathname); }
+  if (q.get('kind')) { goTo({ kind: q.get('kind'), chatId: q.get('chat'), postId: q.get('post'), lost: q.get('lost') }); history.replaceState(null, '', location.pathname); }
 } else showPair();

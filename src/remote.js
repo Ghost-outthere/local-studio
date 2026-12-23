@@ -125,7 +125,7 @@ function uploaded(id) {
 // a piece for the clip editor: a video in the Gallery, or one this phone sent
 const clipPart = (p) => ({ ...(p?.file ? { file: path.basename(String(p.file)) } : { path: uploaded(p?.upload) }), name: clip(p?.name, 120), from: p?.from, to: p?.to, pos: p?.pos, caps: Array.isArray(p?.caps) ? p.caps.slice(0, 400) : [] });
 function sentSound(id) { const f = path.join(uploads(), path.basename(need(id, 'The music'))); if (!SOUND.test(f) || !fs.existsSync(f)) throw new Refused(400, 'That music is not on the PC any more. Choose it again.'); return f; }
-let clipFromPhone = false;
+let clipFromPhone = false, momentsFromPhone = false, shortFromPhone = false;
 const pictures = (a) => (Array.isArray(a) ? a : []).filter((b) => typeof b === 'string' && /^(iVBORw0KGgo|\/9j\/)[A-Za-z0-9+/=]*$/.test(b)).slice(0, 4);
 
 const prefsOf = (p) => Object.fromEntries(KINDS.map((k) => [k, wantsKind(p, k)]));
@@ -207,13 +207,13 @@ const routes = {
   // ---- gallery, making pictures and videos, and the chat doctor ----
   galleryList: async ({ q, kind, fav, offset }) => {
     const r = await deps.call('gallery:list', { q: clip(q, 100), kind: kind === 'image' || kind === 'video' ? kind : '', fav: !!fav, offset: Math.max(0, Number(offset) || 0), limit: 30 });
-    return { total: r.total, favourites: r.favourites, items: r.items.map((g) => ({ file: g.file, kind: g.kind, prompt: clip(g.prompt, 300), w: g.w, h: g.h, secs: g.secs, fav: g.fav, when: g.when, chatId: g.chatId, again: g.again && g.op !== 'upscale' })) };
+    return { total: r.total, favourites: r.favourites, items: r.items.map((g) => ({ file: g.file, kind: g.kind, prompt: clip(g.prompt, 300), w: g.w, h: g.h, secs: g.secs, fav: g.fav, when: g.when, chatId: g.chatId, op: g.op || '', again: g.again && g.op !== 'upscale' })) };
   },
   galleryFav: async ({ file, on }) => ({ fav: await deps.call('gallery:fav', { file: need(file, 'The file'), on: !!on }) }),
   galleryDelete: async ({ file }) => { await deps.call('gallery:delete', { file: need(file, 'The file') }); return true; },
-  galleryAgain: async ({ file, chatId }) => {
+  galleryAgain: async ({ file, chatId, count }) => {
     if (chatId) { chatOf(chatId); if (deps.runningIds().includes(chatId)) throw new Refused(409, 'This chat is already making something.'); }
-    const r = await deps.call('gallery:again', { file: need(file, 'The file'), chatId: chatId || '' });
+    const r = await deps.call('gallery:again', { file: need(file, 'The file'), chatId: chatId || '', ...(count === 4 ? { count: 4 } : {}) });
     phoneRuns.set(r.chatId, Date.now()); deps.external(r.chatId);
     return r;
   },
@@ -222,14 +222,14 @@ const routes = {
     const pick = (l) => (l || []).map((p) => ({ id: p.id, label: clip(p.label, 40) }));
     return { enabled: !!s && s.enabled !== false, running: !!s?.running, installed: !!s?.installed, image: pick(s?.presets?.image), video: pick(s?.presets?.video), edit: pick(s?.presets?.edit), upscale: pick(s?.presets?.upscale), animate: pick(s?.presets?.animate), continue: pick(s?.presets?.continue) };
   },
-  make: async ({ chatId, prompt, kind, shape, preset }) => {
+  make: async ({ chatId, prompt, kind, shape, preset, count }) => {
     const t = String(prompt || '').trim();
     if (!t) throw new Refused(400, 'Describe what to make first.');
     const dims = { square: [1024, 1024], tall: [832, 1216], wide: [1216, 832] }[shape];
     let id = chatId;
     if (id) { chatOf(id); if (deps.runningIds().includes(id)) throw new Refused(409, 'This chat is still busy. Let it finish, or press Stop.'); }
     else { const s = deps.settings(); id = (await deps.call('chats:create', { model: s.defaultModel || s.recentModels?.[0] || '' })).id; }
-    await deps.call('image:generate', { chatId: id, prompt: t, kind: kind === 'video' ? 'video' : 'image', ...(dims && kind !== 'video' ? { width: dims[0], height: dims[1] } : {}), ...(preset ? { preset: String(preset).slice(0, 200) } : {}) });
+    await deps.call('image:generate', { chatId: id, prompt: t, kind: kind === 'video' ? 'video' : 'image', ...(dims && kind !== 'video' ? { width: dims[0], height: dims[1] } : {}), ...(count === 4 ? { count: 4 } : {}), ...(preset ? { preset: String(preset).slice(0, 200) } : {}) });
     phoneRuns.set(id, Date.now()); deps.external(id);
     return { chatId: id };
   },
@@ -251,11 +251,27 @@ const routes = {
   clipHear: async ({ part }) => deps.call('clips:hear', { part: clipPart(part) }),
   clipMake: async ({ spec }) => {
     const parts = (Array.isArray(spec?.parts) ? spec.parts : []).slice(0, 30).map(clipPart), m = spec?.music;
-    const r = await deps.call('clips:make', { spec: { parts, shape: spec?.shape, fit: spec?.fit, caps: spec?.caps && typeof spec.caps === 'object' ? { look: spec.caps.look, place: spec.caps.place, size: spec.caps.size } : {}, sound: spec?.sound, name: clip(spec?.name, 200), music: m?.upload ? { path: sentSound(m.upload), volume: m.volume, from: m.from } : null } });
+    const r = await deps.call('clips:make', { spec: { parts, shape: spec?.shape, fit: spec?.fit, caps: spec?.caps && typeof spec.caps === 'object' ? { look: spec.caps.look, place: spec.caps.place, size: spec.caps.size } : {}, sound: spec?.sound, name: clip(spec?.name, 200), music: m?.upload ? { path: sentSound(m.upload), volume: m.volume, from: m.from } : null, voice: spec?.voice?.id ? { id: String(spec.voice.id), at: spec.voice.at, volume: spec.voice.volume, captions: spec.voice.captions !== false } : null } });
     clipFromPhone = true;
     return r;
   },
   clipStop: async () => deps.call('clips:stop'),
+  sayVoices: async () => deps.call('say:voices'),
+  saySpeak: async ({ text, voice, rate }) => { const { text: t, ...r } = await deps.call('say:speak', { text: clip(text, 5000), voice: clip(voice, 100), rate: Number(rate) || 1 }); return r; },
+  saySound: async ({ id }) => ({ data: (await deps.call('say:sound', { id: need(id, 'The voice') })).split(',')[1] }),
+  sayWrite: async ({ about, secs, parts }) => deps.call('say:write', { about: clip(about, 3000), secs: Number(secs) || 20, parts: (Array.isArray(parts) ? parts : []).slice(0, 4).map(clipPart) }),
+  momentsKnown: async ({ part }) => deps.call('moments:known', { part: clipPart(part) }),
+  momentsFind: async ({ part }) => { const r = await deps.call('moments:find', { part: clipPart(part) }); momentsFromPhone = true; return r; },
+  // ---- a topic becomes a short. The phone never names a file on the PC: music is one it sent, a picture one in the Gallery ----
+  shortState: async () => deps.call('shorts:state'),
+  shortSave: async ({ patch }) => { const p = patch && typeof patch === 'object' ? { ...patch } : {}, m = p.music; delete p.music; if (m === null) p.music = null; else if (m?.upload) p.music = { path: sentSound(m.upload), name: clip(m.name, 120) }; return deps.call('shorts:save', { patch: p }); },
+  shortNew: async () => deps.call('shorts:new'),
+  shortPic: async ({ id, file }) => deps.call('shorts:pic', { id: String(id || ''), file: path.basename(need(file, 'The picture')) }),
+  shortWrite: async () => { const r = await deps.call('shorts:write', {}); shortFromPhone = true; return r; },
+  shortDraw: async ({ id }) => { const r = await deps.call('shorts:draw', { id: id ? String(id) : undefined }); shortFromPhone = !id; return r; },
+  shortListen: async ({ id }) => deps.call('shorts:listen', { id: String(id || '') }),
+  shortMake: async () => { const r = await deps.call('shorts:make', {}); shortFromPhone = true; return r; },
+  shortStop: async () => deps.call('shorts:stop'),
   clipLast: async ({ file }) => ({ data: await deps.call('clips:last', { file: need(file, 'The video') }) }),
   doctorCheck: async ({ chatId }) => { chatOf(chatId); return deps.call('doctor:check', { chatId }); },
   doctorFix: async ({ chatId, ids }) => { chatOf(chatId); const r = await deps.call('doctor:fix', { chatId, ids: Array.isArray(ids) ? ids : [] }); deps.external(chatId); return r; },
@@ -538,6 +554,11 @@ function event(channel, p) {
   if (channel === 'clips:event') {
     out = { type: 'clip', ...p };
     if (!p.busy && p.kind === 'make' && clipFromPhone) { clipFromPhone = false; if (!p.result?.stopped) alert('replies', p.result?.ok ? 'Your clip is ready' : 'Your clip could not be made', p.result?.ok ? 'It is in the Gallery.' : 'Open the clip editor to see why.', { kind: 'clips', chatId: '' }); }
+    if (!p.busy && p.kind === 'moments' && momentsFromPhone) { momentsFromPhone = false; if (!p.result?.stopped) alert('replies', p.result?.ok ? 'The best moments are ready' : 'The best moments could not be found', 'Open the clip editor to see them.', { kind: 'clips', chatId: '' }); }
+  }
+  if (channel === 'shorts:event') {
+    out = { type: 'short', ...p };
+    if (!p.busy && shortFromPhone && p.kind !== 'speak') { shortFromPhone = false; const done = { write: 'The script is ready', draw: 'The pictures are ready', make: 'Your short is ready' }[p.kind]; if (!p.result?.stopped) alert('replies', p.result?.ok ? done : 'Your short needs a look', p.result?.ok ? 'Tap to open it.' : 'Something went wrong. Tap to see what.', { kind: 'shorts', chatId: '' }); }
   }
   if (channel === 'tool:request') alert('approvals', p.safe ? 'Safe mode: needs your OK' : 'Needs your OK', `${p.connector}: ${p.tool}`, { chatId: p.chatId }, 'high');
   if (channel === 'chat:event') {
@@ -563,7 +584,7 @@ function event(channel, p) {
 // ---------------- http ----------------
 const PAGES = {
   '/': ['phone/index.html', 'text/html'], '/app.js': ['phone/app.js', 'text/javascript'], '/style.css': ['phone/style.css', 'text/css'],
-  '/util.js': ['renderer/util.js', 'text/javascript'], '/native.js': ['phone/native.js', 'text/javascript'], '/talk.js': ['phone/talk.js', 'text/javascript'], '/clipedit.js': ['renderer/clipedit.js', 'text/javascript'], '/change.js': ['renderer/change.js', 'text/javascript'], '/paint.js': ['renderer/paint.js', 'text/javascript'], '/create.css': ['renderer/create.css', 'text/css'], '/sw.js': ['phone/sw.js', 'text/javascript'],
+  '/util.js': ['renderer/util.js', 'text/javascript'], '/native.js': ['phone/native.js', 'text/javascript'], '/talk.js': ['phone/talk.js', 'text/javascript'], '/share.js': ['phone/share.js', 'text/javascript'], '/clipedit.js': ['renderer/clipedit.js', 'text/javascript'], '/shortmaker.js': ['renderer/shortmaker.js', 'text/javascript'], '/change.js': ['renderer/change.js', 'text/javascript'], '/paint.js': ['renderer/paint.js', 'text/javascript'], '/create.css': ['renderer/create.css', 'text/css'], '/sw.js': ['phone/sw.js', 'text/javascript'],
 };
 const HEADERS = {
   'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY', 'cache-control': 'no-store',
@@ -638,7 +659,9 @@ async function handle(req, res) {
     const url = new URL(req.url, 'http://x');
     if (req.method === 'GET') {
       if (PAGES[url.pathname]) return answer(res, 200, PAGES[url.pathname][1], fs.readFileSync(path.join(__dirname, PAGES[url.pathname][0])));
-      if (url.pathname === '/manifest.json') return json(res, 200, { name: 'A. I. Studio', short_name: 'A. I. Studio', start_url: '/', display: 'standalone', background_color: '#000000', theme_color: '#000000', icons: [192, 512].map((s) => ({ src: `/icon-${s}.png`, sizes: `${s}x${s}`, type: 'image/png' })) });
+      if (url.pathname === '/manifest.json') return json(res, 200, { name: 'A. I. Studio', short_name: 'A. I. Studio', start_url: '/', display: 'standalone', background_color: '#000000', theme_color: '#000000', id: '/',
+        // Android shows the app in its Share menu. What is shared stays on the phone: the page's own worker takes it (phone/sw.js)
+        share_target: { action: '/share', method: 'POST', enctype: 'multipart/form-data', params: { title: 'title', text: 'text', url: 'url', files: [{ name: 'files', accept: ['image/*', 'video/*'] }] } }, icons: [192, 512].map((s) => ({ src: `/icon-${s}.png`, sizes: `${s}x${s}`, type: 'image/png' })) });
       const icon = /^\/icon-(192|512)\.png$/.exec(url.pathname);
       if (icon) return answer(res, 200, 'image/png', deps.icon(Number(icon[1])));
       if (url.pathname === '/api/events') {
@@ -652,6 +675,7 @@ async function handle(req, res) {
       }
     } else if (req.method === 'POST') {
       if (url.pathname === '/api/pair') return json(res, 200, pair(await readJson(req)));
+      if (url.pathname === '/share') { req.resume(); res.writeHead(303, { ...HEADERS, location: '/#kind=shared&lost=1' }); return res.end(); } // only when the page's worker is not running yet: nothing is kept
       const dev = who(req);
       if (url.pathname === '/api/upload') return json(res, 200, await receiveVideo(req, url));
       if (url.pathname === '/api/uploadSound') return json(res, 200, await receiveVideo(req, url, SOUND));

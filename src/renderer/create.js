@@ -35,6 +35,8 @@ const clipIO = {
   ready: () => api('clips:ready'), info: (p) => api('clips:info', { part: clipPartOf(p) }), strip: (p) => api('clips:strip', { part: clipPartOf(p) }), src: async (p) => p.url,
   hear: (p) => api('clips:hear', { part: { ...clipPartOf(p), from: p.from, to: p.to } }), make: (spec) => api('clips:make', { spec }), stop: () => api('clips:stop'),
   own: () => api('clips:pick'), music: () => api('clips:pickMusic'), list: (offset) => api('gallery:list', { kind: 'video', offset, limit: 40 }), thumb: (file) => api('gallery:thumb', { file }),
+  voices: () => api('say:voices'), speak: (ask) => api('say:speak', ask), sound: (id) => api('say:sound', { id }), write: (ask) => api('say:write', ask),
+  known: (p) => api('moments:known', { part: clipPartOf(p) }), moments: (p) => api('moments:find', { part: clipPartOf(p) }),
   queue: (r) => { Object.assign(QForm, { open: true, path: `${S.dataDir}\\images\\${r.file}`, about: QForm.about || r.name }); go('queue'); },
   gallery: (r) => galleryViewer({ file: r.file, kind: 'video', prompt: r.name, w: r.w, h: r.h, secs: r.secs, op: 'clip', when: Date.now(), size: 0 }),
 };
@@ -43,8 +45,27 @@ function viewClips() {
   page('Clip editor', 'Cut a video, join several, make it upright, and add captions or music. Your own videos are never changed.', null, box);
   clipEditor(box, clipIO);
 }
+// ---- a topic becomes a short ----
+const shortIO = {
+  state: () => api('shorts:state'), save: (patch) => api('shorts:save', { patch }), fresh: () => api('shorts:new'), write: () => api('shorts:write', {}), draw: (id) => api('shorts:draw', { id }), listen: (id) => api('shorts:listen', { id }), make: () => api('shorts:make', {}), stop: () => api('shorts:stop'),
+  voices: () => api('say:voices'), sound: (id) => api('say:sound', { id }), thumb: (file) => api('gallery:thumb', { file }), models: () => chatModels(), music: () => api('clips:pickMusic'),
+  ownPic: () => pickPhoto(true), setPic: (id, file) => api('shorts:pic', { id, file }), pic: (file) => galleryViewer({ file, kind: 'image', prompt: '', when: Date.now() }),
+  view: clipIO.gallery, queue: clipIO.queue, edit: (r) => openInClips({ file: r.file, prompt: r.name }),
+};
+function viewShorts() {
+  const box = h('div');
+  page('Make a short', 'Say what it should be about. A model writes the scenes, ComfyUI draws a picture for each, and a narrator reads it.', null, box);
+  shortMaker(box, shortIO);
+}
+function onShortEvent(e) {
+  shortLive?.(e);
+  if (e.busy || e.kind === 'speak' || !e.result) return;
+  if (S.view === 'gallery') GalleryState.fresh?.();
+  if (S.view !== 'shorts' && !e.result.stopped) toast(!e.result.ok ? 'Make a short: ' + e.result.error : { write: 'The script of your short is ready.', draw: 'The pictures of your short are ready.', make: 'Your short is ready. It is in the Gallery.' }[e.kind], e.result.ok ? '' : 'err');
+}
 function onClipEvent(e) {
   clipLive?.(e);
+  if (!e.busy && e.kind === 'moments' && S.view !== 'clips' && e.result && !e.result.stopped) toast(e.result.ok ? 'The best moments are ready in the Clip editor.' : e.result.error, e.result.ok ? '' : 'err');
   if (e.busy || e.kind !== 'make') return;
   if (S.view === 'gallery') GalleryState.fresh?.();
   if (S.view !== 'clips' && e.result && !e.result.stopped) toast(e.result.ok ? 'Your clip is ready. It is in the Gallery.' : e.result.error, e.result.ok ? '' : 'err');
@@ -63,18 +84,21 @@ function editButtons(file, { chatId = '', cls = 'btn' } = {}) {
   ];
 }
 // bring in a photo of your own, then choose what to do with it
-function pickPhoto() {
-  const inp = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp' });
+// with only: the answer is its name in the Gallery, and nothing opens
+function pickPhoto(only) {
+  const inp = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp' }); let give = () => {};
+  inp.oncancel = () => give('');
   inp.onchange = async () => {
-    const f = inp.files[0]; if (!f) return;
+    const f = inp.files[0]; if (!f) return give('');
     try {
       if (f.size > 40 * 1024 * 1024) throw new Error('That picture is too large (40 MB at most).');
       const data = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => no(new Error('Could not read that file.')); r.readAsDataURL(f); });
       const { file } = await api('image:import', { data });
-      photoModal(file);
-    } catch (e) { toast(cleanErr(e), 'err'); }
+      only === true ? give(file) : photoModal(file);
+    } catch (e) { toast(cleanErr(e), 'err'); give(''); }
   };
   inp.click();
+  return only === true ? new Promise((ok) => { give = ok; }) : undefined;
 }
 function photoModal(file) {
   const pic = h('img', { class: 'galbig', alt: 'Your photo' });

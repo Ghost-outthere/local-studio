@@ -288,7 +288,7 @@ async function hand(name, buf) {
 const jobFor = (ask, chatId) => {
   const kind = ['animate', 'continue'].includes(ask.op) ? 'video' : ask.kind || 'image', prompt = String(ask.prompt || '').slice(0, 200);
   const about = ask.op === 'upscale' ? 'Making a picture larger' : (ask.op === 'continue' ? 'Continuing a clip' : ask.op === 'edit' ? 'Changing a picture' : kind === 'video' ? 'Making a video' : 'Making a picture') + (prompt ? ': ' + prompt : '');
-  return { kind, op: ask.op || '', prompt, about, pct: 0, eta: 0, stage: 'Getting ready', since: Date.now(), chatId: chatId || '' };
+  return { kind, op: ask.op || '', prompt, about: ask.about || about, pct: 0, eta: 0, stage: 'Getting ready', since: Date.now(), chatId: chatId || '' };
 };
 // said before the graphics card is freed and ComfyUI is started, so the wait shows as work; call the result when it is over
 function announce(ask, { chatId, onProgress } = {}) {
@@ -299,7 +299,9 @@ function announce(ask, { chatId, onProgress } = {}) {
 }
 async function generate(ask, opts = {}) {
   const mine = (job = asks.find((a) => a.chatId && a.chatId === opts.chatId) || jobFor(ask, opts.chatId));
-  const tell = (p) => { Object.assign(mine, p); try { opts.onProgress?.(p); } catch {} };
+  // one of several: the bar counts all of them, and the time left goes by how long the last one took
+  const { i = 0, n = 1, took = 0 } = opts.batch || {}, part = (p) => (n < 2 ? p : { ...p, ...(p.pct === undefined ? {} : { pct: Math.min(99, Math.round((i * 100 + p.pct) / n)) }), ...(p.eta === undefined ? {} : { eta: i && p.eta ? Math.round(p.eta + (n - i - 1) * took) : 0 }), ...(p.stage ? { stage: `${i + 1} of ${n}: ${p.stage}` } : {}) });
+  const tell = (p) => { p = part(p); Object.assign(mine, p); try { opts.onProgress?.(p); } catch {} };
   if (mine.stage !== 'Getting ready') tell({ pct: 0, eta: 0, stage: 'Getting ready' }); // its turn has come
   try { return await make(ask, { ...opts, tell }); }
   catch (e) { throw refused(e) || /ECONNRESET|UND_ERR_SOCKET/.test(netCode(e)) ? gone(mine.kind) : e; }
@@ -312,7 +314,7 @@ async function repaint(pr, v, { prompt, seed, src, paint }) {
   const field = await hand(`aistudio-paint-${crypto.randomUUID()}.png`, mask.png(mask.raster(paint, src.width, src.height, box, width, height, box.painted * mask.room(remove)), width, height));
   return pr.paint({ prompt: remove ? edits.REMOVE : prompt, seed, image: src.image, mask: field, box, width, height, remove, grow: 24 }, v);
 }
-async function make({ kind = 'image', op = '', source = '', prompt, negative = '', width, height, steps, seed, preset, frames, still, paint }, { signal, onStatus, keep, tell } = {}) {
+async function make({ kind = 'image', op = '', source = '', prompt, negative = '', width, height, steps, seed, preset, frames, secs, still, paint }, { signal, onStatus, keep, tell } = {}) {
   const c = cfg();
   if (!c.enabled) throw new Error('ComfyUI is turned off in Settings.');
   prompt = String(prompt || '').trim();
@@ -334,7 +336,7 @@ async function make({ kind = 'image', op = '', source = '', prompt, negative = '
   const round8 = (n) => Math.max(256, Math.min(2048, Math.round(n / 8) * 8));
   let w = 0, h = 0;
   if (!op) { w = round8(width || (isVideo ? pr.size[0] : c.size)); h = round8(height || (isVideo ? pr.size[1] : c.size)); }
-  const nFrames = isVideo ? (() => { const f = Math.max(9, Math.min(161, Math.round(((frames || pr.frames) - 1) / 4) * 4 + 1)); return f; })() : 1;
+  const nFrames = isVideo ? (() => { const f = Math.max(9, Math.min(161, Math.round(((frames || (secs > 0 && secs * pr.fps) || pr.frames) - 1) / 4) * 4 + 1)); return f; })() : 1;
   seed = Number.isFinite(+seed) && seed !== undefined && seed !== null && seed !== '' ? Math.floor(+seed) : crypto.randomInt(0, 2 ** 31);
   if (c.free) await freeLlmMemory(onStatus);
   const src = op ? await lend(asked === 'continue' ? still : source) : null;
