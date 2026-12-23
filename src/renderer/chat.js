@@ -193,7 +193,7 @@ function renderChat() {
   const composerBox = h('div', { class: 'composer' }, C.att, C.ta, h('div', { class: 'bar2' }, C.attachBtn, C.micBtn, C.convoBtn, C.thinkBtn, C.micStatus, h('div', { class: 'spacer' }), C.info, C.send));
   main.append(C.scroller, h('div', { class: 'composer-wrap' }, h('div', { class: 'composer-in' },
     composerBox,
-    h('div', { class: 'foot-hint' }, 'Runs locally on your PC through Ollama. Replies can be wrong — check anything important.'))));
+    C.foot = h('div', { class: 'foot-hint' }))));
 
   renderThread(true);
   renderAttachments();
@@ -216,6 +216,13 @@ function keepAtBottom() {
 }
 function toBottom() { C.scroller.scrollTop = C.scroller.scrollHeight; C.lastTop = C.scroller.scrollTop; }
 function autosize() { C.ta.style.height = 'auto'; C.ta.style.height = Math.min(C.ta.scrollHeight, 240) + 'px'; }
+
+// the open chat gets its name while it is on screen (after its first reply): show it at the top too, but never over a name being typed
+function showTitle() {
+  const now = S.chat && S.chats.find((c) => c.id === S.chat.id)?.title;
+  if (!now || !C.title || now === C.title.value || document.activeElement === C.title) return;
+  S.chat.title = now; C.title.value = now;
+}
 
 function syncControls() {
   if (!C.send) return;
@@ -243,6 +250,7 @@ function syncControls() {
   clear(C.docsBtn).append(icon('book', 14), attached ? `Docs · ${attached}` : 'Docs');
   C.docsBtn.classList.toggle('on', attached > 0);
   C.docsBtn.title = 'Attach document libraries so the model can answer from your files';
+  C.foot.textContent = (m?.cloud ? 'This model runs in the cloud, not on your PC.' : 'Runs locally on your PC.') + ' Replies can be wrong — check anything important.';
   // thinking chip
   C.thinkBtn.style.display = m && m.thinking ? '' : 'none';
   const th = chat.think ?? S.settings.think;
@@ -722,6 +730,9 @@ const regenImage = async (g) => {
   catch (e) { toast(cleanErr(e), 'err'); S.running.delete(S.chat.id); delete S.live[S.chat.id]; S.chat = await api('chats:get', { id: S.chat.id }); renderThread(); syncControls(); }
 };
 
+// a question without an answer: nothing came yet, or the model only got as far as thinking
+const noAnswer = (m) => (m?.role === 'user' ? 'No reply yet.' : m?.role !== 'assistant' || String(m.content || '').trim() || m.tool_calls?.length || m.gen?.length || !(m.thinking || m.stopped) ? '' : m.stopped ? 'Stopped before it answered.' : 'The model stopped thinking without an answer.');
+
 async function retryImage(m) {
   const id = S.chat.id;
   try { await api('image:generate', { chatId: id, ...m.ask, retry: m.id }); } catch (e) { toast(cleanErr(e), 'err'); }
@@ -849,6 +860,7 @@ function renderThread(forceBottom) {
   for (const a of S.approvals.filter((x) => x.chatId === chat.id)) C.thread.append(approvalCard(a));
   const last = msgs.at(-1);
   if (!running && last?.imageRequest) C.thread.append(h('div', { class: 'row', dataset: { unfinished: '1' }, style: { justifyContent: 'flex-end', gap: '8px', marginTop: '4px' } }, h('span', { class: 'faint' }, 'Stopped before it was finished.'), last.ask ? h('button', { class: 'mini', dataset: { retry: '1' }, onclick: () => retryImage(last) }, 'Try again') : null));
+  else if (!running && noAnswer(last)) C.thread.append(h('div', { class: 'row', dataset: { unanswered: '1' }, style: { justifyContent: last.role === 'user' ? 'flex-end' : 'flex-start', gap: '8px', marginTop: '4px' } }, h('span', { class: 'faint' }, noAnswer(last)), h('button', { class: 'mini', dataset: { getReply: '1' }, onclick: regenerate }, 'Get a reply')));
   if (running) { C.live = buildLive(); C.thread.append(C.live.el); updateLive(); } else C.live = null;
   if (forceBottom || C.stick) toBottom();
 }

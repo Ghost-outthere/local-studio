@@ -16,7 +16,7 @@ const INVOKE = new Set([
   'schedules:list', 'schedules:save', 'schedules:delete', 'schedules:toggle', 'schedules:run',
   'remote:status', 'remote:set', 'remote:pair', 'remote:revoke', 'remote:serve',
 ]);
-const EVENTS = new Set(['safe:changed', 'gpu:changed', 'quick:event', 'compare:event', 'chat:event', 'chats:changed', 'tool:request', 'models:pull', 'schedules:changed', 'queue:changed', 'library:progress', 'update:state', 'navigate', 'tool:done', 'chat:external', 'remote:changed']);
+const EVENTS = new Set(['safe:changed', 'gpu:changed', 'quick:event', 'compare:event', 'chat:event', 'chats:changed', 'tool:request', 'models:pull', 'schedules:changed', 'queue:changed', 'library:progress', 'update:state', 'navigate', 'tool:done', 'chat:external', 'remote:changed', 'models:changed']);
 
 contextBridge.exposeInMainWorld('ls', {
   pathForFile: (f) => { try { return webUtils.getPathForFile(f); } catch { return ''; } },

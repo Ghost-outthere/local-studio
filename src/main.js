@@ -210,7 +210,7 @@ handle('compare:run', ({ runId, prompt, models }) => {
   models.forEach(async (model, i) => {
     const t0 = Date.now(); let tFirst = 0, final = null, content = '';
     try {
-      if (backends.owns(model)) await backends.ensureRunning((text) => send('compare:event', { runId, i, type: 'notice', text }));
+      if (backends.owns(model)) await backends.ensureRunning((text) => send('compare:event', { runId, i, type: 'notice', text }), ac.signal);
       const info = await ollama.modelInfo(model);
       const body = { model, messages: [...(settings.systemPrompt ? [{ role: 'system', content: settings.systemPrompt }] : []), { role: 'user', content: prompt }], options: { temperature: settings.temperature, num_ctx: backends.owns(model) ? undefined : Math.min(settings.numCtx || 8192, info?.ctx || 1e9) }, keep_alive: settings.keepAlive || '10m' };
       for await (const part of ollama.chat(body, ac.signal)) {
@@ -710,10 +710,8 @@ handle('settings:set', ({ patch }) => {
 
 // models
 handle('models:list', async () => {
-  let list = [], error = null;
-  try { list = await ollama.listModels(); } catch (e) { error = String(e.message || e); }
-  const ext = await backends.listModels().catch(() => []);
-  const video = await comfy.videoModels().catch(() => []);
+  let error = null; // all three at once: one that is slow or closed does not hold up the others
+  const [list, ext, video] = await Promise.all([ollama.listModels().catch((e) => { error = String(e.message || e); return []; }), backends.listModels().catch(() => []), comfy.videoModels().catch(() => [])]);
   return { models: [...list, ...ext], video, error: list.length || ext.length ? null : error };
 });
 handle('models:ps', async () => { try { return (await ollama.ps()).models || []; } catch { return []; } });
@@ -1731,6 +1729,7 @@ app.on('second-instance', showWin);
 app.whenReady().then(() => {
   store.init(app.getPath('userData'));
   activity.init(app.getPath('userData'));
+  backends.setOnState(() => send('models:changed'));
   backends.setOnLoad((id, err, secs) => {
     activity.add('colibri', err ? `Colibri did not start (${String(err.message || err).slice(0, 100)})` : `Colibri is ready (${id}, ${secs}s)`);
     if (err || secs >= 20) remote.alert('colibri', err ? 'Colibri did not start' : 'Colibri is ready', err ? 'Open A. I. Studio to see why.' : 'Your model has finished loading.', { urgent: !!err });

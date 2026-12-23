@@ -31,6 +31,7 @@ async function refreshChats() {
   if (chatsBusy) return;
   chatsBusy = true;
   try { S.chats = await api('chats:list'); } finally { chatsBusy = false; }
+  showTitle();
   renderSidebar();
 }
 async function refreshQueueCount() {
@@ -211,6 +212,7 @@ async function go(view) {
   window.ls.on('update:state', onUpdateState);
   api('update:state').then(onUpdateState).catch(() => {});
   window.ls.on('chats:changed', () => refreshChats());
+  window.ls.on('models:changed', () => refreshModels().catch(() => {}));
   // a request answered on the phone, or one that no longer matters, leaves the screen here too
   window.ls.on('tool:done', ({ id }) => { if (!S.approvals.some((a) => a.id === id)) return; S.approvals = S.approvals.filter((a) => a.id !== id); if (S.view === 'chat') renderThread(); renderNav(); });
   window.ls.on('chat:external', async ({ chatId }) => { await refreshChats(); if (S.view === 'chat' && S.chatId === chatId) { S.chat = await api('chats:get', { id: chatId }); renderThread(); syncControls(); } });

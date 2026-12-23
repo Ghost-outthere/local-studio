@@ -72,7 +72,7 @@ function message(m) {
   return {
     id: m.id, role: m.role, ts: m.ts, model: m.model, name: m.name,
     content: m.role === 'tool' ? clip(m.content, 1500) : m.content || '',
-    thinking: m.thinking ? clip(m.thinking, 4000) : undefined,
+    thinking: m.thinking ? clip(m.thinking, 4000) : undefined, stopped: m.stopped || undefined,
     calls: m.tool_calls?.map((t) => t.name),
     pictures: m.images?.length || undefined,
     files: m.files?.map((f) => f.name),

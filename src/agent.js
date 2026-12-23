@@ -227,7 +227,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
 
   try {
     if (String(chat.model).startsWith('comfy::')) throw new Error('This chat uses a video model, which makes videos instead of text replies. Describe the video you want and send it, or pick a language model from the model menu to chat.');
-    if (backends.owns(chat.model)) { await gpu.waitIdle({ signal, notice: (text) => emit({ type: 'notice', text }) }); await backends.ensureRunning((text) => emit({ type: 'notice', text })); }
+    if (backends.owns(chat.model)) { await gpu.waitIdle({ signal, notice: (text) => emit({ type: 'notice', text }) }); await backends.ensureRunning((text) => emit({ type: 'notice', text }), signal); }
     await buildReg();
     if (canTools && reg.left.length) emit({ type: 'notice', text: 'Connectors are left out of Colibri chats to keep them quick. To use one, name it in your message (for example “search the web”).' });
     if (chat.library?.length) {
@@ -238,7 +238,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
     }
     for (let step = 0; step < MAX_STEPS; step++) {
       // a tool (a picture or video job) may have unloaded Colibri to free the graphics card: bring it back for this step
-      if (step > 0 && backends.owns(chat.model)) { await gpu.waitIdle({ signal, notice: (text) => emit({ type: 'notice', text }) }); await backends.ensureRunning((text) => emit({ type: 'notice', text })); }
+      if (step > 0 && backends.owns(chat.model)) { await gpu.waitIdle({ signal, notice: (text) => emit({ type: 'notice', text }) }); await backends.ensureRunning((text) => emit({ type: 'notice', text }), signal); }
       let sys = systemPrompt(chat, settings, reg, canTools, sources);
       const wire = toWire(chat, info ? !!info.vision : false);
       let numCtx = backends.owns(chat.model) ? (info?.ctx || 8192) : Math.min(chat.numCtx || settings.numCtx || 8192, info?.ctx || 1e9);
@@ -359,6 +359,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
     autoTitle(chat);
     emit({ type: 'done' });
   } catch (err) {
+    autoTitle(chat); // a chat stopped before its first answer still gets its name
     if (partial && (partial.content || partial.thinking)) {
       chat.messages.push({ id: store.uid(), role: 'assistant', content: partial.content, thinking: partial.thinking || undefined, model: chat.model, ts: Date.now(), stopped: true });
       store.saveChat(chat);

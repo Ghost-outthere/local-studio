@@ -63,7 +63,7 @@ require('./ollama').setBeforeChat(yieldToChat);
 const quit = () => { const s = takeSession(); if (s?.mine) comfy.stop().catch(() => {}); };
 
 // Make room for ComfyUI. Returns what was unloaded, for the message that goes back to the model.
-async function makeRoom({ chat, notice } = {}) {
+async function makeRoom({ chat, notice, signal } = {}) {
   const did = { colibri: false, ollama: 0, note: '' };
   if (!enabled()) return did;
   // Ollama keeps its model in memory for minutes after a reply; give that memory back too (it reloads on next use)
@@ -71,6 +71,7 @@ async function makeRoom({ chat, notice } = {}) {
     const ollama = require('./ollama'); const loaded = (await ollama.ps()).models || [];
     if (loaded.length) { notice?.('Unloading the chat model so ComfyUI can use the graphics card…'); for (const m of loaded) await ollama.unload(m.name).catch(() => {}); did.ollama = loaded.length; await sleep(1000); }
   } catch {}
+  await backends.settled({ signal, notice });
   const st = await backends.status({ quick: true }).catch(() => ({ running: false }));
   if (!st.running) return did;
   // a Colibri this chat is not using, and that is busy with someone else's request, is left alone
@@ -91,7 +92,7 @@ async function withGpu({ chat, notice, needComfy = true, label = 'a ComfyUI job'
   const release = await acquire(label, { signal, notice });
   let did;
   const had = takeSession();
-  try { if (had && !needComfy) await closeSession(had); did = await makeRoom({ chat, notice }); } catch (e) { if (had && needComfy) await closeSession(had); release(); throw e; }
+  try { if (had && !needComfy) await closeSession(had); did = await makeRoom({ chat, notice, signal }); } catch (e) { if (had && needComfy) await closeSession(had); release(); throw e; }
   did.startedComfy = !!had?.mine && needComfy; did.kept = keep && needComfy && keepMin() > 0;
   let up = false;
   try {

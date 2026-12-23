@@ -592,6 +592,9 @@ function bubble(m) {
 const atBottom = () => { const m = $('#main'); return m.scrollHeight - m.scrollTop - m.clientHeight < 80; };
 const toBottom = () => { const m = $('#main'); m.scrollTop = m.scrollHeight; };
 
+// a question without an answer: nothing came yet, or the model only got as far as thinking
+const noAnswer = (m) => (m?.role === 'user' ? 'No reply yet.' : m?.role !== 'assistant' || String(m.content || '').trim() || m.calls?.length || m.made?.length || !(m.thinking || m.stopped) ? '' : m.stopped ? 'Stopped before it answered.' : 'The model stopped thinking without an answer.');
+
 async function openChat(id, keep, find) {
   const fresh = P.chatId !== id || !P.chat;
   if (find !== undefined || fresh) P.find = find || '';
@@ -620,6 +623,7 @@ async function openChat(id, keep, find) {
   if (chat.earlier) main.append(h('div', { class: 'muted' }, `${chat.earlier} earlier messages are on your PC.`));
   main.append(...chat.messages.map(bubble));
   if (chat.messages.at(-1)?.making && !chat.later && !P.state.running.includes(id)) main.append(h('div', { class: 'muted', dataset: { unfinished: '1' }, style: { textAlign: 'right' } }, 'Stopped before it was finished.'));
+  else if (noAnswer(chat.messages.at(-1)) && !chat.later && !P.state.running.includes(id)) main.append(h('div', { class: 'row', dataset: { unanswered: '1' }, style: { justifyContent: chat.messages.at(-1).role === 'user' ? 'flex-end' : 'flex-start' } }, h('span', { class: 'muted' }, noAnswer(chat.messages.at(-1))), h('button', { class: 'btn sm', dataset: { getReply: '1' }, onclick: () => attempt(() => call('regenerate', { chatId: id })) }, 'Get a reply')));
   if (chat.later) main.append(h('button', { class: 'btn sm', onclick: () => openChat(id, false, '') }, `${chat.later} later messages. Jump to the latest`));
   main.append(h('div', { id: 'live' }));
   const hit = P.find ? markHits(main, P.find) : null;

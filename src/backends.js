@@ -66,11 +66,24 @@ async function listModels() {
   return cache;
 }
 // Start Colibri if it is installed but not answering (used before a chat with one of its models).
-async function ensureRunning(notice) {
+// wait for work that goes on by itself; Stop ends the waiting, not the work
+const orStopped = (work, signal) => (!signal ? work : new Promise((resolve, reject) => {
+  const off = () => reject(Object.assign(new Error('Stopped'), { name: 'AbortError' }));
+  work.then(resolve, reject).finally(() => signal.removeEventListener('abort', off));
+  if (signal.aborted) off(); else signal.addEventListener('abort', off, { once: true });
+}));
+// a Colibri that is still loading cannot be unloaded yet: whoever needs the card waits for it
+async function settled({ signal, notice } = {}) {
+  if (!loading) return;
+  notice?.('Colibri is still loading its model. This starts when it has finished, so the two do not need the graphics card at once…');
+  await orStopped(loading.promise.catch(() => {}), signal);
+}
+async function ensureRunning(notice, signal) {
+  if (!cfg().enabled) throw new Error('Colibri models are switched off. Switch on “Use Colibri models” in Settings, or choose another model for this chat.');
   if (!loading && (await status({ quick: true })).running) return;
   if (!installInfo().installed) throw new Error('Colibri isn’t installed.');
   notice?.('Colibri is stopped — starting it now. Loading the model takes a minute or two…');
-  await start();
+  await orStopped(start({ quiet: true }), signal); // after Stop it keeps loading, so the next message is quicker
 }
 const info = (name) => cache.find((m) => m.name === name) || null;
 const markNoTools = (name) => { const m = info(name); if (m) m.tools = false; };
@@ -199,14 +212,16 @@ async function* chat(body, signal) {
   }
 
   const calls = new Map();
+  let ended = false; // Colibri marks the end of a reply. Without that mark it was cut off: closing the connection looks the same as finishing
   let tFirst = 0, usage = null, lead = true; // the template emits blank lines between reasoning and answer
   const reader = r.body.getReader(), dec = new TextDecoder();
   let buf = '';
   const handle = function* (data) {
-    if (data === '[DONE]') return;
+    if (data === '[DONE]') { ended = true; return; }
     let j; try { j = JSON.parse(data); } catch { return; }
     if (j.error) throw new Error(j.error.message || JSON.stringify(j.error));
     if (j.usage) usage = j.usage;
+    if (j.usage || j.choices?.[0]?.finish_reason) ended = true;
     const d = j.choices?.[0]?.delta;
     if (!d) return;
     const think = d.reasoning_content ?? d.reasoning;
@@ -234,6 +249,8 @@ async function* chat(body, signal) {
     }
   }
   if (buf.trim()) { const data = buf.split(/\r?\n/).filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trim()).join(''); if (data) yield* handle(data); }
+  if (!ended && signal?.aborted) throw Object.assign(new Error('Stopped'), { name: 'AbortError' });
+  if (!ended) throw new Error('Colibri stopped in the middle of this reply. It may have been closed or run out of memory. Try again: it starts by itself.');
   if (calls.size) {
     const tool_calls = [...calls.values()].filter((x) => x.name).map((x) => {
       let args = {}; try { args = x.args ? JSON.parse(x.args) : {}; } catch { args = { _raw: x.args }; }
@@ -328,10 +345,12 @@ let loading = null; // { id, promise }
 const folderId = (dir) => (dir ? path.basename(dir) : '');
 let onLoad = null; // (id, error, seconds) when a load ends; lets the app tell you "it's ready"
 const setOnLoad = (fn) => { onLoad = fn; };
+let onState = () => {}; // it started or stopped: lists that say "stopped" are out of date
+const setOnState = (fn) => { onState = fn; };
 function track(id, work) {
   const began = Date.now();
   const told = (e) => { try { onLoad && onLoad(id, e, Math.round((Date.now() - began) / 1000)); } catch {} };
-  const promise = work().then((r) => { told(null); return r; }, (e) => { told(e || new Error('failed')); throw e; }).finally(() => { loading = null; });
+  const promise = work().then((r) => { told(null); return r; }, (e) => { told(e || new Error('failed')); throw e; }).finally(() => { loading = null; onState(); });
   loading = { id, promise };
   return promise;
 }
@@ -439,7 +458,8 @@ async function halt() {
   // `coli stop` can return before the server has gone: wait until it stops answering
   for (let i = 0; i < 30; i++) { if (!(await status({ quick: true })).running) break; await new Promise((x) => setTimeout(x, 1000)); }
   cache = [];
+  onState();
   return { code: r.code, output: r.out.slice(-300) };
 }
 
-module.exports = { setBeforeStart, touch, idleFor, ensureRunning, PREFIX, owns, bare, listModels, info, markNoTools, markNoThinking, chat, status, start, stop, use, setOnLoad, _track: track, modelsOnDisk, installInfo, toOpenAI, watch, describe };
+module.exports = { setBeforeStart, touch, idleFor, ensureRunning, settled, PREFIX, owns, bare, listModels, info, markNoTools, markNoThinking, chat, status, start, stop, use, setOnLoad, setOnState, _track: track, modelsOnDisk, installInfo, toOpenAI, watch, describe };
