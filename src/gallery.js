@@ -13,6 +13,15 @@ const saveFavs = (s) => store.writeJSON(F(), { ...store.readJSON(F(), {}), fav: 
 const made = () => { const m = store.readJSON(F(), {}).made; return m && typeof m === 'object' ? m : {}; };
 const note = (file, info) => { store.writeJSON(F(), { ...store.readJSON(F(), {}), made: { ...made(), [plain(file)]: info } }); metaAt = 0; };
 const plain = (f) => path.basename(String(f || ''));
+// how a picture or video was asked for, in the shape the rest of this file uses
+const asked = (g) => ({ prompt: String(g.prompt || ''), w: g.width, h: g.height, secs: g.secs, label: String(g.label || g.checkpoint || '').replace(/\.(safetensors|ckpt)$/i, ''), preset: g.preset, negative: g.negative, op: g.op, source: g.source, paint: g.paint });
+// a chat is about to be deleted: its pictures stay in the Gallery, so what they were made from is written down here
+function keep(chat) {
+  const add = {};
+  for (const msg of chat?.messages || []) for (const g of msg.gen || []) if (g?.file && fs.existsSync(path.join(dir(), plain(g.file)))) add[plain(g.file)] = asked(g);
+  metaAt = 0; // the chat they belonged to is no longer there to open
+  if (Object.keys(add).length) store.writeJSON(F(), { ...store.readJSON(F(), {}), made: { ...made(), ...add } });
+}
 
 // what each file was made from: read from the chats that show it
 let metaAt = 0, metaMap = new Map();
@@ -22,10 +31,10 @@ function meta(force) {
   for (const c of store.listChats()) {
     let chat; try { chat = store.getChat(c.id); } catch { continue; }
     for (const msg of chat?.messages || []) for (const g of msg.gen || []) {
-      if (g && g.file && !m.has(plain(g.file))) m.set(plain(g.file), { prompt: String(g.prompt || ''), w: g.width, h: g.height, secs: g.secs, chatId: chat.id, chat: chat.title || '', label: String(g.label || g.checkpoint || '').replace(/\.(safetensors|ckpt)$/i, ''), preset: g.preset, negative: g.negative, op: g.op, source: g.source, paint: g.paint });
+      if (g && g.file && !m.has(plain(g.file))) m.set(plain(g.file), { ...asked(g), chatId: chat.id, chat: chat.title || '' });
     }
   }
-  for (const [n, i] of Object.entries(made())) if (!m.has(n)) m.set(n, { prompt: String(i.prompt || ''), w: i.w, h: i.h, secs: i.secs, op: i.op, label: i.label || '', chatId: '', chat: '' });
+  for (const [n, i] of Object.entries(made())) if (!m.has(n)) m.set(n, { ...i, prompt: String(i.prompt || ''), label: i.label || '', chatId: '', chat: '' });
   metaMap = m; metaAt = Date.now();
   return m;
 }
@@ -93,4 +102,4 @@ async function remove(file, trash) {
   return true;
 }
 
-module.exports = { about, note, list, setFav, thumb, remove, KIND, plain, meta, dir };
+module.exports = { about, note, keep, list, setFav, thumb, remove, KIND, plain, meta, dir };

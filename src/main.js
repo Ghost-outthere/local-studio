@@ -839,10 +839,10 @@ handle('chats:update', ({ id, patch }) => {
   send('chats:changed');
   return c;
 });
-handle('chats:delete', ({ id }) => { runs.get(id)?.ac.abort(); store.deleteChat(id); allowed.delete(id); send('chats:changed', { deleted: id }); });
+handle('chats:delete', ({ id }) => { runs.get(id)?.ac.abort(); galleryMod.keep(store.getChat(id)); store.deleteChat(id); allowed.delete(id); send('chats:changed', { deleted: id }); });
 // deleted chats: kept for 30 days, then removed for good
 handle('chats:deleted', () => store.listDeleted());
-handle('chats:putBack', ({ id }) => { const c = store.putBack(id); if (!c) throw new Error('That chat is no longer in Recently deleted.'); send('chats:changed'); return { id: c.id, title: c.title }; });
+handle('chats:putBack', ({ id }) => { const c = store.putBack(id); if (!c) throw new Error('That chat is no longer in Recently deleted.'); galleryMod.meta(true); send('chats:changed'); return { id: c.id, title: c.title }; });
 handle('chats:erase', ({ id, all }) => { let n = 0; for (const x of all ? store.listDeleted().map((c) => c.id) : [id]) if (store.eraseDeleted(x)) n++; send('chats:changed'); return n; });
 setInterval(() => { if (store.sweepDeleted()) send('chats:changed'); }, 6 * 3600000).unref();
 // ---- digest of scheduled runs ----

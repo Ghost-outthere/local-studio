@@ -13,12 +13,29 @@ const CHAT = /^\W*(hi|hey|hello|thanks?( you)?|thx|ok(ay)?|great|cool|nice|good 
 const BACK = /^\W*(and|but|so|then|now|why|how come|also|or|continue|go on|more|again|try|make|add|change|use|fix|shorten|expand|redo|turn|give me (more|another)|what (about|if|else)|can you (make|add|change|also|explain|fix|do))\b|\b(it|its|this|that|these|those|them|they|above|previous|first|second|third|last|one|ones|shorter|longer|simpler|better|instead|same|other|another|your|you said)\b/i;
 const words = (t) => (String(t || '').match(/\S+/g) || []).length;
 
+// The picture or video that the app made in this chat and that the newest message asks about, if any: "what do you see in
+// the picture?", "is it too dark?". Models are not sent every picture made, only the one in question.
+const NAMED = /\b(pictures?|images?|photos?|drawings?|paintings?|videos?|clips?)\b/i, POINTS = /\b(it|its|this|that|there|they|he|she|these|those|colou?rs?|left|right|background|behind)\b/i;
+function shown(chat) {
+  const ms = chat.messages || [], i = ms.findLastIndex((m) => m.role === 'user'), q = ms[i];
+  if (!q || q.imageRequest || q.images?.length || q.files?.length) return null;
+  const text = String(q.content || ''); if (words(text) > 40 || !(NAMED.test(text) || (POINTS.test(text) && !CODE.test(text)))) return null;
+  for (let j = i - 1, asked = 0; j >= 0 && asked < 3; j--) {
+    const m = ms[j], g = m.gen?.at(-1);
+    if (g?.file) return { file: g.file, kind: g.kind === 'video' ? 'video' : 'image' };
+    if (m.images?.length && m.role === 'user') return null; // their own picture is newer, and the model has that one already
+    if (m.role === 'user' && !m.imageRequest) asked++;
+  }
+  return null;
+}
+
 // what kind of question this is: see, code, write, hard or quick
 function kindOf(chat) {
   const users = (chat.messages || []).filter((m) => m.role === 'user' && !m.imageRequest), q = users.at(-1) || {}, text = String(q.content || ''), n = words(text);
   if (q.images?.length) return 'see';
   const before = users.slice(0, -1), recent = before.slice(-2).some((m) => m.images?.length);
   if (recent && /\b(it|its|this|that|picture|image|photo|screenshot|there|they|he|she|these|those|colou?r|left|right|background|behind)\b/i.test(text) && n <= 40) return 'see'; // still about the picture
+  if (shown(chat)) return 'see';
   if (q.files?.length) return CODE.test(text) || q.files.some((f) => /\.(js|ts|tsx|jsx|py|java|c|cpp|cs|go|rs|php|rb|sql|html|css|ps1|sh)$/i.test(f.name || '')) ? 'code' : 'hard';
   const own = CODE.test(text) || (chat.project && n > 3) ? 'code' : WRITE.test(text) ? 'write' : HARD.test(text) || n > 60 ? 'hard' : '';
   if (own) return own;
@@ -55,4 +72,4 @@ function preview(o) {
   const ask = (messages) => { try { return choose({ messages }, o).display; } catch { return ''; } }, u = (content, x) => [{ role: 'user', content, ...x }];
   return { quick: ask(u('What is the capital of France?')), see: ask(u('What is this?', { images: ['x'] })), hard: ask(u('Analyse this in detail')), code: ask(u('Debug this function')) };
 }
-module.exports = { NAME, kindOf, choose, preview };
+module.exports = { NAME, kindOf, shown, choose, preview };

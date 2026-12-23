@@ -617,7 +617,17 @@ function bubble(m) {
   return h('div', { class: 'msg' }, m.auto ? h('div', { class: 'muted', dataset: { autoWhy: '1' }, style: { fontSize: '12.5px' } }, `${P.models.find((x) => x.name === m.model)?.display || m.model} · ${m.auto}`) : null, m.content ? h('div', { html: md(m.content) }) : null, m.content && canSpeak ? h('button', { class: 'icon-btn say', dataset: { readAloud: '1' }, 'aria-label': 'Read aloud', onclick: (e) => readAloud(m.content, e.currentTarget) }, icon('speaker', 16)) : null, m.media?.length ? mediaEl(m.media) : m.made?.length ? h('div', { class: 'muted' }, `Made a ${m.made[0]}. Open it on your PC.`) : null);
 }
 const atBottom = () => { const m = $('#main'); return m.scrollHeight - m.scrollTop - m.clientHeight < 80; };
-const toBottom = () => { const m = $('#main'); m.scrollTop = m.scrollHeight; };
+// The end of a chat stays in view while its pictures and videos load, the keyboard opens or an answer grows, until you
+// scroll away. P.stuck says whether it does; a scroll counts as yours when nothing on the page changed its height.
+let seen = {};
+const look = (m) => { seen = { h: m.scrollHeight, c: m.clientHeight, top: m.scrollTop }; };
+const toBottom = () => { const m = $('#main'); m.scrollTop = m.scrollHeight; look(m); };
+(() => {
+  const m = $('#main'), grown = () => { if (P.chatId && P.tab === 'chats' && P.stuck) toBottom(); else look(m); };
+  for (const t of ['load', 'loadedmetadata']) m.addEventListener(t, grown, true);
+  new ResizeObserver(grown).observe(m);
+  m.addEventListener('scroll', () => { if (m.scrollHeight === seen.h && m.clientHeight === seen.c && Math.abs(m.scrollTop - seen.top) > 1) P.stuck = atBottom(); look(m); }, { passive: true });
+})();
 
 // a question without an answer: nothing came yet, or the model only got as far as thinking or using a tool
 const noAnswer = (m) => (m?.role === 'user' ? 'No reply yet.' : m?.role === 'tool' || (m?.role === 'assistant' && m.calls?.length) ? 'Stopped before it was finished.' : m?.role !== 'assistant' || String(m.content || '').trim() || m.made?.length || !(m.thinking || m.stopped) ? '' : m.stopped ? 'Stopped before it answered.' : 'The model stopped thinking without an answer.');
@@ -631,7 +641,7 @@ async function openChat(id, keep, find) {
   let chat;
   try { chat = await call('chat', { id, find: P.find || undefined }); } catch (e) { toast(e.message, 'err'); return go('chats'); }
   if (P.chatId !== id) return;
-  const stick = (!keep || fresh || atBottom()) && !P.find;
+  const stick = (!keep || fresh || P.stuck || atBottom()) && !P.find;
   P.chat = chat;
   const typed = $('#say')?.value;
   if (typed !== undefined && $('#say').dataset.chat === id) P.draft[id] = typed;
@@ -667,7 +677,7 @@ function renameChat(chat) {
   modal({ title: 'Rename chat', body: input, buttons: [{ label: 'Cancel' }, { label: 'Save', primary: true, onclick: async () => { await save(); } }] });
   input.select();
 }
-function drawLive(stick = atBottom()) {
+function drawLive(stick = P.stuck || atBottom()) {
   const box = $('#live');
   if (!box || !P.chatId) return;
   const l = P.state.live[P.chatId];
@@ -679,7 +689,7 @@ function drawLive(stick = atBottom()) {
     l.progress ? progressEl(l.progress) : null,
     asks.length || (l.progress && !l.status) ? null : h('div', { class: 'waiting' }, l.status || (l.content ? 'Writing…' : l.thinking ? 'Thinking…' : 'Waiting for the model…')));
   box.append(...asks.map((a) => askCard(a)));
-  if (stick) toBottom();
+  P.stuck = stick; if (stick) toBottom();
 }
 
 // a phone photo is several megabytes: make it small enough to send and for the model to read

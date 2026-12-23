@@ -1,4 +1,5 @@
 // One "turn" of a chat: stream the model, run tool calls (with approval), loop until a final answer.
+const path = require('path');
 const store = require('./store');
 const ollama = require('./ollama');
 const tools = require('./tools');
@@ -8,6 +9,7 @@ const audit = require('./audit');
 const gpu = require('./gpu');
 const shellpolicy = require('./shellpolicy');
 const notes = require('./notes');
+const automodel = require('./automodel');
 
 const MAX_STEPS = 10;
 const estTokens = (s) => Math.ceil((s || '').length / 3.4);
@@ -73,7 +75,18 @@ const readable = (b64) => /^(iVBORw0KGgo|\/9j\/)/.test(b64);
 const RECENT_TOOLS = 6, OLD_KEEP = 2500;
 const toolCap = () => Math.max(2000, Math.min(100000, Number(store.getSettings().toolResultCap) || 12000));
 // blind: known not to see pictures. Sending it one, even from long ago, makes Ollama refuse the whole question.
-function toWire(chat, canSee = true, blind = false) {
+// made: the picture made in this chat that the newest message is about, as { data, kind }, for a model that can see it
+async function madePicture(chat) {
+  const s = automodel.shown(chat); if (!s) return null;
+  try {
+    const { nativeImage } = require('electron'), gallery = require('./gallery'), n = gallery.plain(s.file);
+    if (s.kind === 'video') { const b = await require('./clips').poster(n, 480); return b ? { kind: 'video', data: b.toString('base64') } : null; }
+    let img = nativeImage.createFromPath(path.join(gallery.dir(), n)); if (img.isEmpty()) return null;
+    const { width: w, height: h } = img.getSize(); if (Math.max(w, h) > 1024) img = img.resize({ ...(w >= h ? { width: 1024 } : { height: 1024 }), quality: 'good' });
+    return { kind: 'image', data: img.toJPEG(88).toString('base64') };
+  } catch { return null; }
+}
+function toWire(chat, canSee = true, blind = false, made = null) {
   const out = [];
   let note = '';
   // App notes travel with the user's side of the conversation, so a model never sees them as something it wrote.
@@ -126,9 +139,16 @@ function toWire(chat, canSee = true, blind = false) {
   }
   showFrames();
   for (const o of out) { delete o.appNote; if (typeof o.content === 'string') o.content = o.content.replace(/\u0000/g, ''); } // the model refuses NUL bytes, e.g. from a binary file read earlier
-  if (blind && chat.messages.some((m) => m.role === 'user' && m.images?.length)) {
+  if (made && canSee) {
     const ask = out.filter((m) => m.role === 'user').at(-1);
-    if (ask) ask.content += '\n\n(Note from A. I. Studio: you cannot see the picture in this chat. If this message asks about the picture, use no tool and do not ask for it again: say that this model cannot see pictures, and that choosing Auto or a model marked vision at the top will answer it. Otherwise just answer, without mentioning the picture.)';
+    if (ask) { ask.images = [...(ask.images || []), made.data]; ask.content += made.kind === 'video' ? '\n\n(Note from A. I. Studio: one still from the video that was made above is attached, so you can see what it shows, but not how it moves.)' : '\n\n(Note from A. I. Studio: the picture that was made above is attached, so you can see it.)'; }
+  }
+  const asksMade = blind && automodel.shown(chat);
+  if (asksMade || (blind && chat.messages.some((m) => m.role === 'user' && m.images?.length))) {
+    const ask = out.filter((m) => m.role === 'user').at(-1), it = asksMade?.kind === 'video' ? 'video' : 'picture';
+    // tried on qwen2.5:7b: told only that it cannot see, it makes up what the picture shows from the words of the request
+    if (ask && asksMade) ask.content += `\n\n(Note from A. I. Studio: you were not given the ${it} that was made above and you cannot see pictures. If this question is about that ${it}, do not describe it, do not guess what it shows from the request, and use no tool: say only that this model cannot see pictures, and that choosing Auto or a model marked vision at the top will answer the question. If it is about something else, just answer it, without mentioning the ${it}.)`;
+    else if (ask) ask.content += '\n\n(Note from A. I. Studio: you cannot see the picture in this chat. If this message asks about the picture, use no tool and do not ask for it again: say that this model cannot see pictures, and that choosing Auto or a model marked vision at the top will answer it. Otherwise just answer, without mentioning the picture.)';
   }
   return out;
 }
@@ -242,11 +262,12 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
       catch (e) { emit({ type: 'notice', text: 'Document search failed: ' + (e.message || e) }); }
       if (sources.length) emit({ type: 'sources', sources: sources.map((s) => ({ name: s.name, score: s.score })) });
     }
+    const made = info?.vision ? await madePicture(chat) : null;
     for (let step = 0; step < MAX_STEPS; step++) {
       // a tool (a picture or video job) may have unloaded Colibri to free the graphics card: bring it back for this step
       if (step > 0 && backends.owns(chat.model)) { await gpu.waitIdle({ signal, notice: (text) => emit({ type: 'notice', text }) }); await backends.ensureRunning((text) => emit({ type: 'notice', text }), signal); }
       let sys = systemPrompt(chat, settings, reg, canTools, sources);
-      const wire = toWire(chat, info ? !!info.vision : false, !!info && !info.vision);
+      const wire = toWire(chat, info ? !!info.vision : false, !!info && !info.vision, made);
       let numCtx = backends.owns(chat.model) ? (info?.ctx || 8192) : Math.min(chat.numCtx || settings.numCtx || 8192, info?.ctx || 1e9);
       // video frames take room: give the model a bigger window rather than dropping the question that asked for them
       if (!backends.owns(chat.model) && chat.messages.some((m) => m.role === 'tool' && m.images?.length)) numCtx = Math.max(numCtx, Math.min(16384, info?.ctx || 16384));
