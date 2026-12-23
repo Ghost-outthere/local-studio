@@ -218,6 +218,7 @@ handle('compare:run', ({ runId, prompt, models }) => {
       const body = { model, messages: [...(settings.systemPrompt ? [{ role: 'system', content: settings.systemPrompt }] : []), { role: 'user', content: prompt }], options: { temperature: settings.temperature, num_ctx: backends.owns(model) ? undefined : Math.min(settings.numCtx || 8192, info?.ctx || 1e9) }, keep_alive: settings.keepAlive || '10m' };
       for await (const part of ollama.chat(body, ac.signal)) {
         const m = part.message || {};
+        if (part.notice) notice(part.notice);
         if (!tFirst && (m.content || m.thinking)) tFirst = Date.now();
         if (m.thinking) send('compare:event', { runId, i, type: 'thinking', text: m.thinking });
         if (m.content) { content += m.content; send('compare:event', { runId, i, type: 'delta', text: m.content }); }

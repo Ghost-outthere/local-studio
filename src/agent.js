@@ -281,6 +281,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
       try {
         for await (const part of ollama.chat(body, signal)) {
           const m = part.message || {};
+          if (part.notice) emit({ type: 'notice', text: part.notice });
           if (!partial.tFirst && (m.content || m.thinking || m.tool_calls)) partial.tFirst = Date.now();
           if (m.thinking && !partial.tThink0) partial.tThink0 = Date.now();
           if (m.content && partial.tThink0 && !partial.tThink1) partial.tThink1 = Date.now();

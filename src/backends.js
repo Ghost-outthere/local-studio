@@ -177,6 +177,12 @@ async function readError(r) {
   return String(msg || `HTTP ${r.status}`).slice(0, 600);
 }
 
+// Colibri's server stays up when its engine goes, and starts a new one. Until it has noticed, it drops a request or fails it
+// at once, and right after a start it can do the same. Nothing of the reply has been written then, so the question is asked again.
+const ASK_AGAIN = [1500, 3000, 6000];
+let halted = 0; // when this app last stopped Colibri: a request that ended with it is not asked again
+const serverThere = () => fetch(cfg().url + '/health', { headers: headers(), signal: AbortSignal.timeout(3000) }).then(() => true, () => false);
+
 async function* chat(body, signal) {
   touch();
   const c = cfg();
@@ -186,19 +192,30 @@ async function* chat(body, signal) {
   if (body.tools?.length) req.tools = body.tools;
   if (body.think !== undefined) { req.enable_thinking = !!body.think; req.reasoning_effort = body.think ? 'medium' : 'none'; }
 
-  let r;
-  const payload = JSON.stringify(req);
+  let r, msg = '';
+  const payload = JSON.stringify(req), asked = Date.now();
   const tooBig = 'This chat is too large for Colibri, which accepts 4 MB per request. Start a new chat, or attach a smaller file.';
   if (Buffer.byteLength(payload) > MAX_BODY && !process.env.COLI_MAX_BODY) throw new Error(tooBig);
-  try { r = await longFetch(c.url + '/v1/chat/completions', { method: 'POST', headers: headers(), body: payload, signal }); }
-  catch (e) {
-    if (signal?.aborted) throw e;
-    const code = e.cause?.code || e.message;
-    if (/ECONNRESET|EPIPE/.test(code)) throw new Error(`Colibri dropped the connection before answering (${code}). It may have been restarting or switching models. Try again.`);
-    throw new Error(`Can't reach Colibri at ${c.url} — is it running? Start it from the Models screen. (${code})`);
+  for (let n = 0; ; n++) {
+    let gone = null;
+    try {
+      r = await longFetch(c.url + '/v1/chat/completions', { method: 'POST', headers: headers(), body: payload, signal });
+      msg = r.ok ? '' : await readError(r);
+      if (r.status === 500 && /engine failed/i.test(msg)) gone = new Error('Colibri’s engine stopped before it could answer. It may have run out of memory. Try again: it starts by itself.');
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      const code = e.cause?.code || e.message;
+      if (!/ECONNRESET|EPIPE/.test(code)) throw new Error(`Can't reach Colibri at ${c.url} — is it running? Start it from the Models screen. (${code})`);
+      gone = new Error(`Colibri dropped the connection before answering (${code}). It may have been restarting or switching models. Try again.`);
+    }
+    if (!gone) break;
+    if (n >= ASK_AGAIN.length || halted > asked || !(await serverThere())) throw gone;
+    if (!n) yield { notice: 'Colibri wasn’t ready for this message yet. It is sent again by itself in a moment…' };
+    await orStopped(new Promise((x) => setTimeout(x, ASK_AGAIN[n])), signal);
+    if (halted > asked || !(await serverThere())) throw gone;
+    await ensureRunning(null, signal);
   }
   if (!r.ok) {
-    const msg = await readError(r);
     // Colibri lists a model as able to see, but its Python lacks what it needs to read pictures: go on without them
     if (/image support needs/i.test(msg) && !noPictures.has(body.model)) {
       noPictures.add(body.model);
@@ -455,6 +472,7 @@ function stop() {
 async function halt() {
   const inst = installInfo();
   if (!inst.installed) throw new Error('Colibri isn’t installed.');
+  halted = Date.now();
   const r = await run(inst.cmd, ['stop']);
   // `coli stop` can return before the server has gone: wait until it stops answering
   for (let i = 0; i < 30; i++) { if (!(await status({ quick: true })).running) break; await new Promise((x) => setTimeout(x, 1000)); }
