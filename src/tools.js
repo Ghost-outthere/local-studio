@@ -478,4 +478,7 @@ async function build({ chat, warn = () => {}, only, without = [] }) {
   return { defs, byName, skills: enabledSkills, left };
 }
 
-module.exports = { testTor, projectContext, build, allConnectors, BUILTIN, clip, capResult };
+// the names of a connector's tools, as far as they are known without starting it
+const toolNames = (c) => (c.kind === 'builtin' ? BUILTIN[c.id]?.tools || [] : mcp.known(c.id)).map((t) => String(t.name));
+
+module.exports = { testTor, projectContext, build, toolNames, allConnectors, BUILTIN, clip, capResult };

@@ -84,7 +84,7 @@ function drawCompare() {
   wrap.style.gridTemplateColumns = `repeat(${Compare.cols.length}, minmax(0, 1fr))`;
   Compare.cols.forEach((c, i) => {
     const btn = modelButton(c.model, () => openModelPicker(btn, { current: c.model, onPick: (m) => { c.model = m.name; drawCompare(); } }));
-    const st = c.stats ? `${c.stats.tps ? c.stats.tps + ' tok/s · ' : ''}${c.stats.tokens} tokens · first token ${(c.stats.firstMs / 1000).toFixed(1)}s · total ${(c.stats.totalMs / 1000).toFixed(1)}s` : c.state === 'run' ? (c.wait ? 'Waiting for its turn…' : 'Generating…') : c.state === 'stopped' ? 'Stopped.' : '';
+    const st = c.stats ? `${c.stats.tps ? c.stats.tps + ' tok/s · ' : ''}${c.stats.tokens} tokens · ${c.stats.loadMs > 1500 ? `model load ${(c.stats.loadMs / 1000).toFixed(1)}s · ` : ''}first token ${(c.stats.firstMs / 1000).toFixed(1)}s · total ${(c.stats.totalMs / 1000).toFixed(1)}s` : c.state === 'run' ? (c.wait ? 'Waiting for its turn…' : 'Generating…') : c.state === 'stopped' ? 'Stopped.' : '';
     wrap.append(h('div', { class: 'card cmpcol' },
       h('div', { class: 'row', style: { marginBottom: '8px' } }, btn, h('div', { class: 'spacer' }),
         Compare.cols.length > 2 ? h('button', { class: 'icon-btn', title: 'Remove this column', disabled: Compare.running, onclick: () => { Compare.cols.splice(i, 1); drawCompare(); } }, icon('x', 14)) : null),

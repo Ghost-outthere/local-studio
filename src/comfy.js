@@ -24,6 +24,10 @@ async function api(p, opts = {}, ms = 8000) {
   const r = await fetch(c.url + p, { ...opts, signal: opts.signal || AbortSignal.timeout(ms) });
   return r;
 }
+// A ComfyUI that is closed refuses the connection; one that is only busy answers late. Each needs its own words.
+const netCode = (e) => String(e?.cause?.code || e?.cause?.errors?.[0]?.code || '');
+const refused = (e) => netCode(e) === 'ECONNREFUSED';
+const gone = (kind) => Object.assign(new Error(`ComfyUI closed while it was making this ${kind === 'video' ? 'video' : 'picture'}. It may have run out of memory. ${launcherIn(cfg().dir) ? 'Try again: it starts by itself.' : 'Start it, then try again.'}`), { comfyGone: true });
 const getJson = async (p, ms) => { const r = await api(p, {}, ms); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); };
 
 // ---------- install detection & lifecycle ----------
@@ -78,6 +82,7 @@ async function start(onStatus, signal) {
   if (L.kind === 'bat') started = spawn('cmd.exe', ['/c', L.file], { cwd: L.cwd, windowsHide: true, detached: true, stdio: 'ignore' });
   else started = spawn(L.py, ['-s', L.main, '--windows-standalone-build', '--port', port], { cwd: L.cwd, windowsHide: true, detached: true, stdio: 'ignore' });
   started.unref();
+  const mine = started; mine.once?.('exit', () => { if (started === mine) started = null; }); // closed by itself: its number may soon belong to another program
   let up = false, asking = false; // asked on the side: a ComfyUI that is still opening can take seconds to say no
   for (let i = 1; i <= 1200; i++) {
     await sleep(250);
@@ -292,7 +297,9 @@ async function generate(ask, opts = {}) {
   const mine = (job = asks.find((a) => a.chatId && a.chatId === opts.chatId) || jobFor(ask, opts.chatId));
   const tell = (p) => { Object.assign(mine, p); try { opts.onProgress?.(p); } catch {} };
   if (mine.stage !== 'Getting ready') tell({ pct: 0, eta: 0, stage: 'Getting ready' }); // its turn has come
-  try { return await make(ask, { ...opts, tell }); } finally { if (job === mine) job = null; }
+  try { return await make(ask, { ...opts, tell }); }
+  catch (e) { throw refused(e) || /ECONNRESET|UND_ERR_SOCKET/.test(netCode(e)) ? gone(mine.kind) : e; }
+  finally { if (job === mine) job = null; }
 }
 async function make({ kind = 'image', op = '', source = '', prompt, negative = '', width, height, steps, seed, preset, frames }, { signal, onStatus, keep, tell } = {}) {
   const c = cfg();
@@ -332,13 +339,13 @@ async function make({ kind = 'image', op = '', source = '', prompt, negative = '
     throw new Error('ComfyUI rejected the job: ' + String(msg).slice(0, 400));
   }
   const { prompt_id } = await r.json();
-  let entry = null;
+  let entry = null, no = 0, lost = 0, round = 0;
   const deadline = Date.now() + (isVideo ? 90 : 25) * 60 * 1000;
   while (Date.now() < deadline) {
     if (signal?.aborted) { api('/interrupt', { method: 'POST' }, 3000).catch(() => {}); throw Object.assign(new Error('Stopped'), { name: 'AbortError' }); }
     await sleep(isVideo ? 2500 : 900);
     try {
-      const hh = await getJson('/history/' + prompt_id, 8000);
+      const hh = await getJson('/history/' + prompt_id, 8000); no = 0;
       if (hh[prompt_id]) {
         const st = hh[prompt_id].status;
         if (st?.status_str === 'error') {
@@ -347,7 +354,13 @@ async function make({ kind = 'image', op = '', source = '', prompt, negative = '
         }
         if (hh[prompt_id].outputs && Object.keys(hh[prompt_id].outputs).length) { entry = hh[prompt_id]; break; }
       }
-    } catch (e) { if (/ComfyUI failed/.test(e.message)) throw e; }
+      // one that was closed and opened again no longer knows this job, and would be waited for in vain
+      if (++round % 6 === 0) {
+        const q = await getJson('/queue', 8000);
+        if (Array.isArray(q.queue_running)) lost = [...q.queue_running, ...(q.queue_pending || [])].some((x) => x?.[1] === prompt_id) ? 0 : lost + 1;
+        if (lost >= 2) throw Object.assign(new Error('ComfyUI no longer has this job. It may have been restarted in between. Try again.'), { lost: true });
+      }
+    } catch (e) { if (e.lost || /ComfyUI failed/.test(e.message)) throw e; if (refused(e) && ++no >= 3) throw gone(isVideo ? 'video' : 'image'); }
   }
   if (!entry) throw new Error('ComfyUI took too long to finish.');
   const outs = Object.values(entry.outputs);

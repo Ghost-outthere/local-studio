@@ -208,11 +208,11 @@ handle('compare:run', ({ runId, prompt, models }) => {
   const settings = store.getSettings();
   const answer = async ({ model, i, first }) => {
     const notice = (text) => send('compare:event', { runId, i, type: 'notice', text });
-    let t0 = Date.now(), tFirst = 0, final = null, content = '';
+    let t0 = Date.now(), tFirst = 0, loadMs = 0, final = null, content = ''; // loading is told apart, or a fast model that had to load looks slow
     try {
       if (ac.signal.aborted) throw new Error('Stopped');
       send('compare:event', { runId, i, type: 'turn' });
-      if (backends.owns(model)) { await gpu.waitIdle({ signal: ac.signal, notice }); await backends.ensureRunning(notice, ac.signal); }
+      if (backends.owns(model)) { await gpu.waitIdle({ signal: ac.signal, notice }); t0 = Date.now(); await backends.ensureRunning(notice, ac.signal); loadMs = Date.now() - t0; }
       else if (first) { await gpu.clearColibri({ signal: ac.signal, notice, usedByChat: colibriInUse }); t0 = Date.now(); }
       const info = await ollama.modelInfo(model);
       const body = { model, messages: [...(settings.systemPrompt ? [{ role: 'system', content: settings.systemPrompt }] : []), { role: 'user', content: prompt }], options: { temperature: settings.temperature, num_ctx: backends.owns(model) ? undefined : Math.min(settings.numCtx || 8192, info?.ctx || 1e9) }, keep_alive: settings.keepAlive || '10m' };
@@ -223,8 +223,8 @@ handle('compare:run', ({ runId, prompt, models }) => {
         if (m.content) { content += m.content; send('compare:event', { runId, i, type: 'delta', text: m.content }); }
         if (part.done) final = part;
       }
-      const genMs = (final?.eval_duration || 0) / 1e6;
-      send('compare:event', { runId, i, type: 'done', content, stats: { tokens: final?.eval_count || 0, tps: genMs > 0 ? +((final.eval_count || 0) / (genMs / 1000)).toFixed(1) : 0, firstMs: tFirst ? tFirst - t0 : 0, totalMs: Date.now() - t0 } });
+      const genMs = (final?.eval_duration || 0) / 1e6; loadMs += Math.round((final?.load_duration || 0) / 1e6);
+      send('compare:event', { runId, i, type: 'done', content, stats: { tokens: final?.eval_count || 0, tps: genMs > 0 ? +((final.eval_count || 0) / (genMs / 1000)).toFixed(1) : 0, loadMs, firstMs: tFirst ? Math.max(0, tFirst - t0 - loadMs) : 0, totalMs: Date.now() - t0 } });
     } catch (e) {
       send('compare:event', { runId, i, type: ac.signal.aborted ? 'stopped' : 'error', text: String(e.message || e) });
     }

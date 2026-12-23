@@ -247,6 +247,15 @@ const routes = {
     const t = String(text || ''), pics = pictures(images);
     const ids = (Array.isArray(fileIds) ? fileIds : []).slice(0, 4).map((x) => sentFile(x));
     if (!t.trim() && !pics.length && !ids.length) throw new Refused(400, 'Write something first.');
+    // “/image a red fox”, and anything said to a video model, is for ComfyUI, as on the PC
+    const videoModel = String(model || chatOf(chatId).model).startsWith('comfy::'), im = !pics.length && !ids.length && (t.trim().match(/^\/(image|video)\s+([\s\S]+)$/i) || (videoModel && !/^\s*\//.test(t) && ['', 'video', t]));
+    if (im) {
+      if (deps.runningIds().includes(chatId)) throw new Refused(409, 'This chat is still busy. Let it finish, or press Stop.');
+      const kind = im[1].toLowerCase();
+      await deps.call('image:generate', { chatId, prompt: im[2].trim(), kind, ...(kind === 'video' && videoModel ? { preset: String(model || chatOf(chatId).model).slice(7) } : {}) });
+      phoneRuns.set(chatId, Date.now()); deps.external(chatId);
+      return true;
+    }
     const read = ids.length ? await deps.call('files:read', { paths: ids }) : { files: [] };
     await deps.call('chat:send', { chatId, text: t, images: pics, files: read.files, model: model ? String(model) : undefined, without: without() });
     for (const f of ids) fs.rmSync(f, { force: true });

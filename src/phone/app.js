@@ -592,8 +592,8 @@ function bubble(m) {
 const atBottom = () => { const m = $('#main'); return m.scrollHeight - m.scrollTop - m.clientHeight < 80; };
 const toBottom = () => { const m = $('#main'); m.scrollTop = m.scrollHeight; };
 
-// a question without an answer: nothing came yet, or the model only got as far as thinking
-const noAnswer = (m) => (m?.role === 'user' ? 'No reply yet.' : m?.role !== 'assistant' || String(m.content || '').trim() || m.calls?.length || m.made?.length || !(m.thinking || m.stopped) ? '' : m.stopped ? 'Stopped before it answered.' : 'The model stopped thinking without an answer.');
+// a question without an answer: nothing came yet, or the model only got as far as thinking or using a tool
+const noAnswer = (m) => (m?.role === 'user' ? 'No reply yet.' : m?.role === 'tool' || (m?.role === 'assistant' && m.calls?.length) ? 'Stopped before it was finished.' : m?.role !== 'assistant' || String(m.content || '').trim() || m.made?.length || !(m.thinking || m.stopped) ? '' : m.stopped ? 'Stopped before it answered.' : 'The model stopped thinking without an answer.');
 
 async function openChat(id, keep, find) {
   const fresh = P.chatId !== id || !P.chat;

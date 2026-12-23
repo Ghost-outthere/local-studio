@@ -160,12 +160,13 @@ function pickTools(reg, budget, userText) {
   return { defs: reg.defs.filter((d) => keep.has(d)), dropped };
 }
 
-// Whether the user's words name a connector: its whole name, the part in brackets, or a long enough first word.
-function namesConnector(name, text) {
+// Whether the user's words name a connector: its whole name, the part in brackets, a long enough first word, or one of
+// its tools exactly (“use current_datetime”). Only tool names with an underscore count; “search” is also just a word.
+function namesConnector(name, text, toolNames = []) {
   const n = String(name).toLowerCase();
   const base = n.replace(/\(.*?\)/g, '').trim(), extra = (n.match(/\((.*?)\)/) || [])[1], first = base.split(/[^a-z0-9]+/)[0];
   const said = String(text || '').toLowerCase();
-  return [base, extra, first.length >= 5 ? first : ''].filter(Boolean)
+  return [base, extra, first.length >= 5 ? first : '', ...toolNames.filter((t) => /_/.test(t)).map((t) => t.toLowerCase())].filter(Boolean)
     .some((w) => new RegExp(`(?<![a-z0-9])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9])`).test(said));
 }
 
@@ -219,7 +220,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
   // its chats only get the ones the user has named. Looking at every message keeps a named one for the follow-ups.
   const buildReg = async () => {
     const said = chat.messages.filter((m) => m.role === 'user').map((m) => m.content).join('\n');
-    const only = backends.owns(chat.model) ? (c) => namesConnector(c.name, said) : undefined;
+    const only = backends.owns(chat.model) ? (c) => namesConnector(c.name, said, tools.toolNames(c)) : undefined;
     reg = await tools.build({ chat, warn: (text) => emit({ type: 'notice', text }), only, without });
   };
   let partial = null;

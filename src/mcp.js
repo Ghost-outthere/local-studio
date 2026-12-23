@@ -203,4 +203,6 @@ function status(id) {
 function drop(id) { const e = clients.get(id); if (e) { e.client.close(); clients.delete(id); } }
 function closeAll() { for (const [, e] of clients) e.client.close(); clients.clear(); }
 
-module.exports = { McpClient, tools, call, status, drop, closeAll };
+// tools of a connector that has already been started; nothing is started to find out
+const known = (id) => clients.get(id)?.tools || [];
+module.exports = { known, McpClient, tools, call, status, drop, closeAll };

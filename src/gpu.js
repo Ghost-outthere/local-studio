@@ -115,13 +115,14 @@ async function withGpu({ chat, notice, needComfy = true, label = 'a ComfyUI job'
   const had = takeSession();
   try { if (had && !needComfy) await closeSession(had); did = await makeRoom({ chat, notice, signal }); } catch (e) { if (had && needComfy) await closeSession(had); release(); throw e; }
   did.startedComfy = !!had?.mine && needComfy; did.kept = keep && needComfy && keepMin() > 0;
-  let up = false;
+  let up = false, gone = false;
   try {
     if (needComfy && !(await comfy.status()).running) { await comfy.start(notice, signal); did.startedComfy = true; }
     up = needComfy;
     return await fn(did);
-  } finally {
-    if (did.kept && up) startSession(did.startedComfy);
+  } catch (e) { gone = !!e?.comfyGone; throw e; } finally {
+    if (gone) await comfy.stop().catch(() => {}); // it closed by itself: there is nothing to keep warm, only what is left of our own start
+    else if (did.kept && up) startSession(did.startedComfy);
     else if (did.startedComfy) { notice?.('Closing ComfyUI so the chat model can come back…'); await comfy.stop().catch(() => {}); await sleep(1500); }
     release();
   }

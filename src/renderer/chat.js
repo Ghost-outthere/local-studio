@@ -730,8 +730,8 @@ const regenImage = async (g) => {
   catch (e) { toast(cleanErr(e), 'err'); S.running.delete(S.chat.id); delete S.live[S.chat.id]; S.chat = await api('chats:get', { id: S.chat.id }); renderThread(); syncControls(); }
 };
 
-// a question without an answer: nothing came yet, or the model only got as far as thinking
-const noAnswer = (m) => (m?.role === 'user' ? 'No reply yet.' : m?.role !== 'assistant' || String(m.content || '').trim() || m.tool_calls?.length || m.gen?.length || !(m.thinking || m.stopped) ? '' : m.stopped ? 'Stopped before it answered.' : 'The model stopped thinking without an answer.');
+// a question without an answer: nothing came yet, or the model only got as far as thinking or using a tool
+const noAnswer = (m) => (m?.role === 'user' ? 'No reply yet.' : m?.role === 'tool' || (m?.role === 'assistant' && m.tool_calls?.length) ? 'Stopped before it was finished.' : m?.role !== 'assistant' || String(m.content || '').trim() || m.gen?.length || !(m.thinking || m.stopped) ? '' : m.stopped ? 'Stopped before it answered.' : 'The model stopped thinking without an answer.');
 
 // beside the last failure: ask for the same thing again
 function againBtn(m) {
