@@ -29,7 +29,7 @@ async function call(name, body) {
 }
 const attempt = async (fn) => { try { return await fn(); } catch (e) { toast(e.message, 'err'); } };
 const put = (el, ...kids) => el.append(...kids.filter(Boolean)); // append() would print a missing one as “null”
-function forget() { P.token = ''; localStorage.removeItem(KEY); localStorage.removeItem(DKEY); for (const k of Object.keys(P.draft)) delete P.draft[k]; P.stream?.abort(); showPair(); }
+function forget() { P.token = ''; localStorage.removeItem(KEY); localStorage.removeItem(DKEY); localStorage.removeItem('ls-clip'); for (const k of Object.keys(P.draft)) delete P.draft[k]; P.stream?.abort(); showPair(); }
 
 // ---------------- live updates ----------------
 async function listen() {
@@ -495,12 +495,12 @@ function mediaEl(list) {
 
 // ---------------- gallery, create, chat doctor ----------------
 const blobCache = new Map();
-async function mediaUrl(file, thumb) {
-  const key = (thumb ? 't:' : '') + file;
+async function mediaUrl(file, thumb, upload) { // upload: a video this phone sent
+  const key = upload ? 'u:' + upload : (thumb ? 't:' : '') + file;
   if (blobCache.has(key)) return blobCache.get(key);
-  const r = await fetch('/api/media', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + P.token }, body: JSON.stringify({ file, thumb: !!thumb }) });
+  const r = await fetch('/api/media', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + P.token }, body: JSON.stringify(upload ? { upload } : { file, thumb: !!thumb }) });
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Could not load it.');
-  const b = await r.blob(), u = URL.createObjectURL(b); if (!thumb) fullBlobs.set(file, b); blobCache.set(key, u); return u;
+  const b = await r.blob(), u = URL.createObjectURL(b); if (!thumb && !upload) fullBlobs.set(file, b); blobCache.set(key, u); return u;
 }
 const overlay = (name) => (guard(), h('div', { role: 'dialog', dataset: { [name]: '1' }, style: { position: 'fixed', inset: 0, background: 'var(--bg, #111)', zIndex: 50, display: 'flex', flexDirection: 'column', padding: '12px', gap: '10px', overflow: 'auto' } }));
 
@@ -563,7 +563,7 @@ async function sendAll(files, route, what) {
 }
 const clipIO = {
   ownLabel: 'Add from this phone', ref: clipPartOf, musicRef: (m) => ({ upload: m.upload }),
-  ready: () => call('clipReady'), info: (p) => call('clipInfo', { part: clipPartOf(p) }), strip: (p) => call('clipStrip', { part: clipPartOf(p) }), src: async (p) => p.blob || mediaUrl(p.file),
+  ready: () => call('clipReady'), info: (p) => call('clipInfo', { part: clipPartOf(p) }), strip: (p) => call('clipStrip', { part: clipPartOf(p) }), src: async (p) => p.blob || mediaUrl(p.file, false, p.upload),
   hear: (p) => call('clipHear', { part: { ...clipPartOf(p), from: p.from, to: p.to } }), make: (spec) => call('clipMake', { spec }), stop: () => call('clipStop'),
   own: async () => sendAll(await phoneFiles('video/*', true), 'upload', 'video'), music: async () => (await sendAll((await phoneFiles('audio/*', false)).slice(0, 1), 'uploadSound', 'music'))[0],
   list: (offset) => call('galleryList', { kind: 'video', offset }), thumb: (file) => mediaUrl(file, true),

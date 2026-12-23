@@ -28,17 +28,20 @@ async function getJson(p, ms = 2500) {
 let cache = [];
 const noPictures = new Set(); // models whose server turned out to be unable to read pictures (missing add-ons)
 const NO_TOOLS = /inkling|olmoe/i;           // engines whose API refuses tool declarations (Colibri docs)
-const THINKS = /qwen3[68]|qwen36|glm|kimi|mimo|deepseek/i;
+const THINKS = /qwen3[68]|qwen4|glm|kimi|mimo|deepseek/i;
 
 async function listModels() {
   const c = cfg();
   if (!c.enabled) return (cache = []);
   try {
     const [m, h] = await Promise.all([getJson('/v1/models'), getJson('/health').catch(() => ({}))]);
-    const arch = String(h.arch || '');
+    // while it starts or is busy it may give its models but not yet its kind. Then what was known before counts: a model that is
+    // not told to leave thinking out thinks for minutes, and nobody sees why
+    const before = new Map((store.getSettings().colibriLast || []).map((x) => [x.id, x]));
     cache = (m.data || []).map((x) => {
-      const mods = x.input_modalities || h.input_modalities || ['text'];
-      const ctx = x.context_length || x.max_model_len || h.context_tokens || 0;
+      const was = h.arch ? null : before.get(x.id), arch = String(h.arch || was?.family || '');
+      const mods = x.input_modalities || h.input_modalities || (was?.vision ? ['text', 'image'] : ['text']);
+      const ctx = x.context_length || x.max_model_len || h.context_tokens || was?.ctx || 0;
       const vision = mods.includes('image') && !noPictures.has(PREFIX + x.id);
       const tools = !NO_TOOLS.test(arch + ' ' + x.id);
       const thinking = THINKS.test(arch + ' ' + x.id);

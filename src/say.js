@@ -54,11 +54,21 @@ async function voices() {
 }
 
 // ---- pieces of text and sound ----
+// “St. Louis”, “Mr. Smith”, “J. R. Jones”, “Aug. 19”, “No. 7”: a dot that is not the end. Without this the narrator stops in the middle of a name
+const NAMES = /(?:^|[^\p{L}])(?:Mr|Mrs|Ms|Dr|Prof|Rev|Hon|Gen|Col|Maj|Capt|Lt|Sgt|Cpl|Pvt|Adm|Gov|Sen|Rep|Pres|Sra|Dra|Srta|vs)\.$/u, PLACES = /(?:^|[^\p{L}])(?:St|Ste|Mt|Ft|(?!I\.$)\p{Lu}|(?:\p{Lu}\.)+\p{Lu})\.$/u;
+const NUMBERED = /(?:^|[^\p{L}])(?:Nos?|Nr|Vol|Fig|pp?|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec|ca|approx)\.$/iu, INSIDE = /(?:^|[^\p{L}])(?:Jr|Sr|Inc|Co|Corp|Ltd|Bros|Dept|Ave|Blvd|etc|ca|approx|a\.m|p\.m|e\.g|i\.e)\.$/iu;
+const BEGINS = /^["“‘'(]*(?:He|She|It|We|You|They|The|An?|In|On|At|But|And|So|Then|When|While|This|That|There|These|Those|His|Her|Its|Our|My|Their|After|Before|By|For|From|With|No|Not|One|If|As|Now|Today|What|Who|How|Why|Every|All|Some)(?![\p{L}’'])/u;
+const goesOn = (a, b) => (/^["“‘'(]*\p{Ll}/u.test(b) && (INSIDE.test(a) || NUMBERED.test(a) || /[!?]["”’)]+$/.test(a))) || NAMES.test(a) || (NUMBERED.test(a) && /^[#\d]/.test(b)) || (/(?:^|[^\p{L}])Sr\.$/u.test(a) && /^\p{Lu}/u.test(b) && !BEGINS.test(b)) || (PLACES.test(a) && !BEGINS.test(b));
+const over = (a, b) => /[.!?…]["”’)]*$/.test(a) && !(b && goesOn(a, b)); // does the sentence end between these two?
 // one sentence at a time, so the time of each is exact and a long text cannot trip a model up
 function sentences(text) {
-  const out = [];
-  for (const m of String(text).matchAll(/[^.!?…\n]+(?:[.!?…]+["”’)]*(?=\s|$)|[.!?…]+(?=\S)[^.!?…\n]*)*[.!?…]*["”’)]*/g)) {
-    let s = m[0].trim(); if (!/[\p{L}\p{N}]/u.test(s)) continue;
+  const out = [], whole = []; let end = 0; text = String(text);
+  for (const m of text.matchAll(/[^.!?…\n]+(?:[.!?…]+["”’)]*(?=\s|$)|[.!?…]+(?=\S)[^.!?…\n]*)*[.!?…]*["”’)]*/g)) {
+    const s = m[0].trim(), same = whole.length && !text.slice(end, m.index).includes('\n'); end = m.index + m[0].length;
+    if (!/[\p{L}\p{N}]/u.test(s)) continue;
+    if (same && goesOn(whole.at(-1), s)) whole[whole.length - 1] += ' ' + s; else whole.push(s);
+  }
+  for (let s of whole) {
     while (s.length > 260) { const c = Math.max(s.lastIndexOf(', ', 240), s.lastIndexOf('; ', 240), s.lastIndexOf(' – ', 240)), k = c > 60 ? c + 1 : s.lastIndexOf(' ', 240); if (k < 1) break; out.push(s.slice(0, k).trim()); s = s.slice(k).trim(); }
     out.push(s);
   }
@@ -102,11 +112,11 @@ function lines(words, secs, max = 34) {
     if (cur && (cur.text.length + 1 + w.text.length > max || w.at - cur.from > 3.6)) { out.push(cur); cur = null; }
     if (cur) cur.text += ' ' + w.text; else cur = { from: w.at, text: w.text };
     cur.to = w.to ?? next;
-    if (/[.!?…]["”’)]*$/.test(w.text) || w.stop || (/[,;:]$/.test(w.text) && cur.text.length > max * 0.55)) { out.push(cur); cur = null; }
+    if (over(w.text, words[i + 1]?.text) || w.stop || (/[,;:]$/.test(w.text) && cur.text.length > max * 0.55)) { out.push(cur); cur = null; }
   });
   if (cur) out.push(cur);
   // a last word by itself flashes by: it joins the line before it when they belong together
-  for (let i = out.length - 1; i > 0; i--) { const a = out[i - 1], b = out[i]; if (b.to - b.from < 0.5 && b.from - a.to < 0.15 && !/[.!?…]["”’)]*$/.test(a.text) && a.text.length + b.text.length < max * 1.5) { a.text += ' ' + b.text; a.to = b.to; out.splice(i, 1); } }
+  for (let i = out.length - 1; i > 0; i--) { const a = out[i - 1], b = out[i]; if (b.to - b.from < 0.5 && b.from - a.to < 0.15 && !over(a.text, b.text) && a.text.length + b.text.length < max * 1.5) { a.text += ' ' + b.text; a.to = b.to; out.splice(i, 1); } }
   return out.map((l) => ({ from: Math.round(l.from * 100) / 100, to: Math.round(Math.min(secs, l.to) * 100) / 100, text: l.text }));
 }
 

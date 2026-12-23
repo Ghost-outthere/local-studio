@@ -14,12 +14,36 @@ const clipTotal = () => Clip.parts.reduce((n, p) => n + p.to - p.from, 0);
 const CLIP_SHAPES = [['', 'As it is'], ['tall', 'Upright 9:16'], ['square', 'Square'], ['wide', 'Wide 16:9']];
 const clipSay = (e) => toast(String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 'err');
 
+// what you are working on is kept on this device: a phone closes a page when it likes, and an app gets restarted
+const CLIP_KEEP = 'ls-clip', CLIP_DAY = 86400000; // videos sent from a phone stay on the PC for a day
+let clipKept = '', clipBack = null;
+function clipKeep() {
+  const c = Clip, some = (o, keys) => Object.fromEntries(keys.map((k) => [k, o[k]])), job = ['make', 'moments'].includes(c.job?.kind) ? { kind: c.job.kind } : null;
+  const s = c.parts.length ? JSON.stringify({ parts: c.parts.map((p) => some(p, ['file', 'path', 'upload', 'name', 'from', 'to', 'pos', 'caps'])), ...some(c, ['sel', 'shape', 'fit', 'caps', 'sound', 'music', 'name', 'took', 'about', 'result']), voice: c.voice && some(c.voice, ['text', 'voice', 'rate', 'volume', 'captions']), job }) : '';
+  if (s === clipKept) return; clipKept = s;
+  try { s ? localStorage.setItem(CLIP_KEEP, JSON.stringify({ at: Date.now(), clip: s })) : localStorage.removeItem(CLIP_KEEP); } catch {}
+}
+document.addEventListener('visibilitychange', () => document.hidden && clipKeep()); addEventListener('pagehide', () => clipKeep());
+// once for each time the page is opened. adding: another video is on its way, so a clip that was finished does not come back
+function clipRestore(io, adding) {
+  return (clipBack ||= (async () => {
+    let k; try { const o = JSON.parse(localStorage.getItem(CLIP_KEEP) || 'null'); if (o && Date.now() - o.at < CLIP_DAY) k = JSON.parse(o.clip); } catch {}
+    if (!k?.parts?.length || Clip.parts.length || (adding && k.result)) return;
+    const parts = []; let gone = 0;
+    for (const p of k.parts) try { const i = await io.info(p); parts.push({ ...p, ...i, name: p.name || i.name, key: ++clipSeq, from: Math.min(p.from, i.secs), to: Math.min(p.to, i.secs), caps: p.caps || [], strip: null }); } catch (e) { if (/no longer|any more/i.test(String(e?.message || e))) gone++; else { clipBack = null; return; } } // the PC does not answer now: it is tried again next time
+    if (gone) toast(gone === k.parts.length ? 'The video you were working on is no longer on the PC.' : gone === 1 ? 'One piece of your clip is no longer on the PC.' : `${gone} pieces of your clip are no longer on the PC.`, 'err');
+    if (!parts.length) { try { localStorage.removeItem(CLIP_KEEP); } catch {} return; }
+    Object.assign(Clip, { ...k, parts, sel: Math.max(0, Math.min(k.sel || 0, parts.length - 1)), voice: k.voice ? { ...k.voice, id: '', secs: 0, lines: [], for: '' } : null, error: '' });
+  })());
+}
 async function clipAdd(io, list) {
+  if (list?.length) await clipRestore(io, true);
   for (const p of list || []) {
     try { const i = await io.info(p); Clip.parts.push({ ...p, ...i, key: ++clipSeq, from: 0, to: i.secs, pos: 0.5, caps: [], strip: null }); Clip.sel = Clip.parts.length - 1; Clip.result = null; }
     catch (e) { clipSay(e); }
   }
 }
+const clipFresh = () => { Object.assign(Clip, { parts: [], sel: 0, music: null, voice: null, name: '', took: '', about: '', result: null, error: '' }); clipKept = null; clipKeep(); };
 // choose videos from the Gallery
 function clipFromGallery(io) {
   return new Promise((done) => {
@@ -234,7 +258,7 @@ function clipEditor(box, io) {
     const name = h('input', { type: 'text', maxLength: 120, value: Clip.name, placeholder: 'Name in the Gallery (optional)', 'aria-label': 'Name in the Gallery', dataset: { clipName: '1' }, oninput: (e) => { Clip.name = e.target.value; } });
     end.append(h('div', { class: 'clipsect' }, making ? progress(Clip.job) : h('div', { style: { display: 'grid', gap: '8px' } }, name, h('div', { class: 'cliprow' }, h('button', { class: 'btn primary', dataset: { clipMake: '1' }, disabled: !!Clip.job, onclick: make }, 'Make the clip'), h('span', { class: 'muted', dataset: { clipTotal: '1' } }, `${clipTime(clipTotal())} long. Your videos stay as they are.`))),
       Clip.error ? h('div', { class: 'err', dataset: { clipError: '1' } }, Clip.error) : null,
-      r ? h('div', { class: 'card', dataset: { clipResult: r.file } }, h('b', {}, 'Your clip is ready'), h('div', { class: 'muted' }, `${r.name} · ${r.w}×${r.h} · ${clipTime(r.secs)}. It is in your Gallery.`), h('div', { class: 'cliprow', style: { marginTop: '8px' } }, h('button', { class: 'btn sm primary', dataset: { clipView: '1' }, onclick: () => io.gallery(r) }, 'Watch it'), h('button', { class: 'btn sm', dataset: { clipQueue: '1' }, onclick: () => io.queue(r) }, 'Put in the Post queue'), io.share ? h('button', { class: 'btn sm', dataset: { share: '1' }, onclick: (e) => io.share(r, e.currentTarget) }, 'Share') : null, h('button', { class: 'btn sm', dataset: { clipNew: '1' }, onclick: () => { Object.assign(Clip, { parts: [], sel: 0, music: null, voice: null, name: '', took: '', about: '', result: null, error: '' }); draw(); } }, 'Start a new one'))) : null));
+      r ? h('div', { class: 'card', dataset: { clipResult: r.file } }, h('b', {}, 'Your clip is ready'), h('div', { class: 'muted' }, `${r.name} · ${r.w}×${r.h} · ${clipTime(r.secs)}. It is in your Gallery.`), h('div', { class: 'cliprow', style: { marginTop: '8px' } }, h('button', { class: 'btn sm primary', dataset: { clipView: '1' }, onclick: () => io.gallery(r) }, 'Watch it'), h('button', { class: 'btn sm', dataset: { clipQueue: '1' }, onclick: () => io.queue(r) }, 'Put in the Post queue'), io.share ? h('button', { class: 'btn sm', dataset: { share: '1' }, onclick: (e) => io.share(r, e.currentTarget) }, 'Share') : null, h('button', { class: 'btn sm', dataset: { clipNew: '1' }, onclick: () => { clipFresh(); draw(); } }, 'Start a new one'))) : null));
   }
   async function make() {
     vid.pause(); Clip.error = ''; Clip.result = null; if (stale() && !(await say())) return;
@@ -255,7 +279,7 @@ function clipEditor(box, io) {
     if (e.kind === 'make') { Clip.job = null; if (e.result?.ok) Clip.result = e.result; else if (e.result && !e.result.stopped) Clip.error = e.result.error; if (box.isConnected) { drawEnd(); drawCaps(); drawBest(); drawTalk(); } }
   };
 
-  const adder = () => h('div', { class: 'cliprow' }, h('button', { class: 'btn sm' + (Clip.parts.length ? '' : ' primary'), dataset: { clipAddGallery: '1' }, onclick: async () => { const l = await clipFromGallery(io); if (l.length) { await clipAdd(io, l); draw(); } } }, 'Add from the Gallery'), h('button', { class: 'btn sm', dataset: { clipAddOwn: '1' }, onclick: async () => { try { const l = await io.own(); if (l?.length) { await clipAdd(io, l); draw(); } } catch (e) { clipSay(e); } } }, io.ownLabel));
+  const adder = () => h('div', { class: 'cliprow' }, h('button', { class: 'btn sm' + (Clip.parts.length ? '' : ' primary'), dataset: { clipAddGallery: '1' }, onclick: async () => { const l = await clipFromGallery(io); if (l.length) { await clipAdd(io, l); draw(); } } }, 'Add from the Gallery'), h('button', { class: 'btn sm', dataset: { clipAddOwn: '1' }, onclick: async () => { try { const l = await io.own(); if (l?.length) { await clipAdd(io, l); draw(); } } catch (e) { clipSay(e); } } }, io.ownLabel), Clip.parts.length ? h('button', { class: 'btn sm', dataset: { clipClear: '1' }, onclick: async () => { if (!(await confirmBox('Start over?', 'This clears the clip you are working on. Your videos and finished clips stay as they are.', 'Start over', false))) return; clipFresh(); draw(); } }, 'Start over') : null);
   const addTop = h('div');
   function draw() {
     const has = Clip.parts.length > 0; stageBox.hidden = !has;
@@ -265,7 +289,8 @@ function clipEditor(box, io) {
     if (has) load(); else { vid.pause(); vid.removeAttribute('src'); delete vid.dataset.key; }
   }
   box.append(h('div', { class: 'clipedit', dataset: { clipEditor: '1' } }, h('div', { class: 'clipmain' }, addTop, stageBox, trim), h('div', { class: 'clipside' }, parts, best, shape, capBox, talk, sound, end)));
-  io.ready().then((r) => { if (!r.ok) { clear(box).append(h('div', { class: 'card err', dataset: { clipMissing: '1' } }, r.why)); return; } if (r.busy) { Clip.job = { kind: r.kind, pct: r.pct, stage: r.stage }; } else if (Clip.job) { Clip.job = null; if (r.last?.kind === 'moments') { for (const q of Clip.parts) delete q.best; } else if (r.last?.ok) Clip.result = r.last; else if (r.last && !r.last.stopped) Clip.error = r.last.error; } drawEnd(); drawCaps(); drawBest(); drawTalk(); }).catch(clipSay);
+  const keeper = setInterval(() => { clipKeep(); if (!box.isConnected) clearInterval(keeper); }, 1500), had = Clip.parts.length;
+  clipRestore(io).then(() => { if (!had && Clip.parts.length) draw(); return io.ready(); }).then((r) => { if (!r.ok) { clear(box).append(h('div', { class: 'card err', dataset: { clipMissing: '1' } }, r.why)); return; } if (r.busy) { Clip.job = { kind: r.kind, pct: r.pct, stage: r.stage }; } else if (Clip.job) { Clip.job = null; if (r.last?.kind === 'moments') { for (const q of Clip.parts) delete q.best; } else if (r.last?.ok) Clip.result = r.last; else if (r.last && !r.last.stopped) Clip.error = r.last.error; } drawEnd(); drawCaps(); drawBest(); drawTalk(); }).catch(clipSay);
   draw();
   return { draw };
 }

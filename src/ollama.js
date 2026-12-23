@@ -118,7 +118,7 @@ async function listModels() {
   return modelsCache;
 }
 async function modelInfo(name) {
-  if (backends.owns(name)) { if (!backends.info(name)) await backends.listModels(); return backends.info(name); }
+  if (backends.owns(name)) { const i = backends.info(name); if (!i || (!i.family && !i.offline)) await backends.listModels(); return backends.info(name); } // no kind known yet: ask again
   if (!modelsCache.length) { try { await listModels(); } catch {} }
   return modelsCache.find((m) => m.name === name) || modelsCache.find((m) => m.name === name + ':latest') || null;
 }

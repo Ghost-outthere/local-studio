@@ -52,23 +52,27 @@ function shortMaker(box, io) {
   }
 
   // ---- scenes ----
+  // marks on nearly every scene help nobody: then it is said once, above them
+  const mostly = () => { const n = St.scenes.filter((x) => x.added).length; return n >= 5 && n > St.scenes.length * 0.8; }, warn = h('div', { class: 'muted', dataset: { shortWarn: '1' } });
   function sceneCard(x) {
     const now = () => St.scenes.find((q) => q.id === x.id), at = () => St.scenes.findIndex((q) => q.id === x.id);
     const change = (k, v) => { const q = now(); if (q) { q[k] = v; later({ scenes: scenes() }); } };
     const say = h('textarea', { rows: 2, value: x.say, maxLength: 600, 'aria-label': 'What the narrator says', placeholder: 'What the narrator says', dataset: { sceneSay: x.id }, oninput: () => change('say', say.value) });
     const show = h('textarea', { rows: 2, value: x.show, maxLength: 800, 'aria-label': 'What the picture shows', placeholder: 'What the picture shows', class: 'shortshow', dataset: { sceneShow: x.id }, oninput: () => change('show', show.value) });
+    const more = h('div', { class: 'shortadded', dataset: { sceneAdded: x.id }, hidden: true });
     const pic = h('button', { class: 'shortpic', title: 'Look at this picture', dataset: { scenePic: x.id }, onclick: () => { const q = now(); if (q?.pic) io.pic(q.pic); } }), num = h('b', {}), note = h('span', { class: 'muted' });
     const small = (label, title, key, fn) => h('button', { class: 'btn sm', title, 'aria-label': title, dataset: { [key]: x.id }, onclick: fn }, label);
     const move = (d) => { const i = at(), l = St.scenes; if (i + d < 0 || i + d >= l.length) return; const [q] = l.splice(i, 1); l.splice(i + d, 0, q); drawScenes(); later({ scenes: scenes() }); };
     const play = small('▶ Listen', 'Hear the narrator say this', 'sceneListen', () => { if (Sound.id === x.id) return Sound.stop(); start(async () => { const r = await io.listen(x.id); if (r.voice) hearIt(x.id, r.voice); else wantPlay = x.id; }); });
     const redo = small('New picture', 'Make another picture for this scene', 'sceneDraw', () => start(() => io.draw(x.id)));
     const own = small('Own picture', 'Use a picture of your own', 'sceneOwn', () => start(async () => { const f = await io.ownPic(); if (f) take(await io.setPic(x.id, f)); }));
-    const el = h('div', { class: 'card shortscene', dataset: { scene: x.id } }, pic, h('div', { class: 'shorttext' }, h('div', { class: 'cliprow' }, num, note, h('span', { class: 'clipgrow' }), small('↑', 'Move up', 'sceneUp', () => move(-1)), small('↓', 'Move down', 'sceneDown', () => move(1)), small('✕', 'Remove this scene', 'sceneRemove', () => { St.scenes.splice(at(), 1); drawScenes(); later({ scenes: scenes() }); })), say, show, h('div', { class: 'cliprow' }, play, redo, own)));
+    const el = h('div', { class: 'card shortscene', dataset: { scene: x.id } }, pic, h('div', { class: 'shorttext' }, h('div', { class: 'cliprow' }, num, note, h('span', { class: 'clipgrow' }), small('↑', 'Move up', 'sceneUp', () => move(-1)), small('↓', 'Move down', 'sceneDown', () => move(1)), small('✕', 'Remove this scene', 'sceneRemove', () => { St.scenes.splice(at(), 1); drawScenes(); later({ scenes: scenes() }); })), say, more, show, h('div', { class: 'cliprow' }, play, redo, own)));
     let shown = null;
     return { el, update() {
       const q = now(), i = at(); if (!q) return;
       num.textContent = String(i + 1); note.textContent = [q.secs ? q.secs.toFixed(1) + ' s' : '', q.moves && St.motion === 'moving' ? 'moves' : ''].filter(Boolean).join(' · ');
       if (!typing(say) && say.value !== q.say) say.value = q.say; if (!typing(show) && show.value !== q.show) show.value = q.show;
+      more.hidden = !q.added || mostly(); more.textContent = more.hidden ? '' : `Not in your text${q.added === '?' ? '' : ': ' + q.added}. Check this.`;
       const busy = St.job?.id === x.id && ['draw', 'make'].includes(St.job.kind);
       pic.classList.toggle('busy', busy); pic.dataset.old = q.old ? '1' : ''; pic.disabled = !q.pic; redo.textContent = q.pic ? 'New picture' : 'Make picture'; redo.disabled = own.disabled = !!St.job; play.disabled = !!St.job; play.textContent = Sound.id === x.id ? '❚❚ Stop' : '▶ Listen';
       if (shown !== q.pic) { shown = q.pic; clear(pic); if (q.pic) io.thumb(q.pic).then((u) => { if (u && shown === q.pic) clear(pic).append(h('img', { src: u, alt: 'Picture of scene ' + (i + 1) })); }).catch(() => {}); else pic.append(h('span', { class: 'muted' }, 'No picture yet')); }
@@ -80,9 +84,11 @@ function shortMaker(box, io) {
       ids = key; for (const id of [...cards.keys()]) if (!St.scenes.some((x) => x.id === id)) cards.delete(id);
       for (const x of St.scenes) if (!cards.has(x.id)) cards.set(x.id, sceneCard(x));
       const focus = document.activeElement; clear(list);
-      if (St.scenes.length) list.append(h('b', {}, St.title || 'Scenes'), h('div', { class: 'muted' }, 'Change what you like. A model wrote this and can be wrong, so check names, dates and numbers before you post it.'), ...St.scenes.map((x) => cards.get(x.id).el), h('div', {}, h('button', { class: 'btn sm', dataset: { sceneAdd: '1' }, onclick: () => set({ scenes: [...scenes(), { say: '', show: '' }] }) }, 'Add a scene')));
+      if (St.scenes.length) list.append(h('b', {}, St.title || 'Scenes'), warn, ...St.scenes.map((x) => cards.get(x.id).el), h('div', {}, h('button', { class: 'btn sm', dataset: { sceneAdd: '1' }, onclick: () => set({ scenes: [...scenes(), { say: '', show: '' }] }) }, 'Add a scene')));
       if (list.contains(focus)) focus.focus();
     }
+    const marked = St.scenes.some((x) => x.added);
+    warn.textContent = mostly() ? 'Change what you like. Most of this is not in what you wrote: the model added it and can be wrong. Check it before you post it.' : marked ? 'Change what you like. The model added what is marked below, and it can be wrong. Check that before you post it.' : 'Change what you like. A model wrote this and can be wrong, so check names, dates and numbers before you post it.';
     for (const c of cards.values()) c.update();
   }
   const hearIt = async (id, voice) => { try { await Sound.play(id, io.sound(voice), () => { if (box.isConnected) cards.get(id)?.update(); }); cards.get(id)?.update(); } catch (e) { if (e.name === 'NotAllowedError') toast('It is ready. Tap Listen again to hear it.'); else if (e.name !== 'AbortError') fail(e); cards.get(id)?.update(); } };

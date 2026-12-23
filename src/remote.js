@@ -641,11 +641,11 @@ function tidy(queued) {
 
 // a picture or video the model made, shown in the phone's chat; only files in the images folder, by plain name
 const MEDIA = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.mp4': 'video/mp4', '.webm': 'video/webm' };
-async function sendMedia(res, { file, thumb }) {
-  const name = path.basename(need(file, 'The file')), type = MEDIA[path.extname(name).toLowerCase()];
+async function sendMedia(res, { file, thumb, upload }) {
+  const sent = upload ? uploaded(upload) : '', name = path.basename(sent || need(file, 'The file')), type = MEDIA[path.extname(name).toLowerCase()] || (sent ? 'video/mp4' : '');
   if (!type) throw new Refused(400, 'That is not a picture or video.');
-  if (thumb && deps.thumb) { const b = await deps.thumb(name); if (b) { res.writeHead(200, { ...HEADERS, 'content-type': 'image/jpeg', 'content-length': b.length, 'cache-control': 'private, max-age=3600' }); return res.end(b); } if (type.startsWith('video/')) throw new Refused(404, 'There is no small picture of that video.'); }
-  const f = deps.mediaPath(name);
+  if (thumb && !sent && deps.thumb) { const b = await deps.thumb(name); if (b) { res.writeHead(200, { ...HEADERS, 'content-type': 'image/jpeg', 'content-length': b.length, 'cache-control': 'private, max-age=3600' }); return res.end(b); } if (type.startsWith('video/')) throw new Refused(404, 'There is no small picture of that video.'); }
+  const f = sent || deps.mediaPath(name);
   let st; try { st = fs.statSync(f); } catch {}
   if (!st || !st.isFile()) throw new Refused(404, 'That file is no longer on the PC.');
   if (st.size > 200 * 1024 * 1024) throw new Refused(413, 'That file is too large to show on the phone.');
