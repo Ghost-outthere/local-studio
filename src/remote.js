@@ -77,7 +77,7 @@ function message(m) {
     pictures: m.images?.length || undefined,
     files: m.files?.map((f) => f.name),
     made: m.gen?.map((g) => g.kind || 'picture'),
-    source: m.source ? path.basename(String(m.source)) : undefined, making: m.imageRequest ? true : undefined,
+    source: m.source ? path.basename(String(m.source)) : undefined, making: m.imageRequest ? true : undefined, again: m.ask ? true : undefined,
     media: m.gen?.filter((g) => g && g.file).slice(0, 8).map((g) => ({ file: path.basename(String(g.file)), kind: g.kind === 'video' ? 'video' : 'image', prompt: clip(g.prompt, 200), w: g.width, h: g.height })),
   };
 }
@@ -254,7 +254,14 @@ const routes = {
     deps.external(chatId);
     return true;
   },
-  regenerate: async ({ chatId }) => { chatOf(chatId); const ok = await deps.call('chat:regenerate', { chatId, without: without() }); phoneRuns.set(chatId, Date.now()); deps.external(chatId); return ok; },
+  // get the answer that did not come: a reply goes on where it stopped, a picture or video is asked for again
+  regenerate: async ({ chatId }) => {
+    const q = [...chatOf(chatId).messages].reverse().find((m) => m.role === 'user');
+    if (q?.imageRequest && !q.ask) throw new Refused(400, 'Ask for this picture again in a new message.');
+    if (q?.imageRequest && chatOf(chatId).messages.at(-1).role === 'assistant') return false; // it is there already
+    const ok = q?.imageRequest ? await deps.call('image:generate', { chatId, ...q.ask, retry: q.id }) : await deps.call('chat:regenerate', { chatId, without: without(), resume: true });
+    phoneRuns.set(chatId, Date.now()); deps.external(chatId); return ok;
+  },
   stop: async ({ chatId }) => { await deps.call('chat:stop', { chatId: need(chatId, 'The chat') }); return true; },
   answer: async ({ id, decision }) => {
     const a = approvals().find((x) => x.id === id);

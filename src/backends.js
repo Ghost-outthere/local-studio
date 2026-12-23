@@ -78,6 +78,7 @@ async function settled({ signal, notice } = {}) {
   notice?.('Colibri is still loading its model. This starts when it has finished, so the two do not need the graphics card at once…');
   await orStopped(loading.promise.catch(() => {}), signal);
 }
+const isLoading = () => !!loading;
 async function ensureRunning(notice, signal) {
   if (!cfg().enabled) throw new Error('Colibri models are switched off. Switch on “Use Colibri models” in Settings, or choose another model for this chat.');
   if (!loading && (await status({ quick: true })).running) return;
@@ -462,4 +463,4 @@ async function halt() {
   return { code: r.code, output: r.out.slice(-300) };
 }
 
-module.exports = { setBeforeStart, touch, idleFor, ensureRunning, settled, PREFIX, owns, bare, listModels, info, markNoTools, markNoThinking, chat, status, start, stop, use, setOnLoad, setOnState, _track: track, modelsOnDisk, installInfo, toOpenAI, watch, describe };
+module.exports = { setBeforeStart, touch, idleFor, ensureRunning, isLoading, settled, PREFIX, owns, bare, listModels, info, markNoTools, markNoThinking, chat, status, start, stop, use, setOnLoad, setOnState, _track: track, modelsOnDisk, installInfo, toOpenAI, watch, describe };

@@ -733,8 +733,15 @@ const regenImage = async (g) => {
 // a question without an answer: nothing came yet, or the model only got as far as thinking
 const noAnswer = (m) => (m?.role === 'user' ? 'No reply yet.' : m?.role !== 'assistant' || String(m.content || '').trim() || m.tool_calls?.length || m.gen?.length || !(m.thinking || m.stopped) ? '' : m.stopped ? 'Stopped before it answered.' : 'The model stopped thinking without an answer.');
 
+// beside the last failure: ask for the same thing again
+function againBtn(m) {
+  const chat = S.chat, q = [...chat.messages].reverse().find((x) => x.role === 'user');
+  if (m !== chat.messages.at(-1) || S.running.has(chat.id) || !q || (q.imageRequest && !q.ask)) return null;
+  return h('button', { class: 'mini', dataset: { again: '1' }, onclick: () => (q.imageRequest ? retryImage(q) : regenerate(true)) }, 'Try again');
+}
 async function retryImage(m) {
-  const id = S.chat.id;
+  const id = S.chat.id, at = S.chat.messages.indexOf(m);
+  if (at >= 0 && S.chat.messages.slice(at + 1).every((x) => x.role === 'error')) S.chat.messages.length = at + 1;
   try { await api('image:generate', { chatId: id, ...m.ask, retry: m.id }); } catch (e) { toast(cleanErr(e), 'err'); }
 }
 
@@ -814,7 +821,7 @@ function renderMsg(m, i, results, isLastAsst) {
         h('button', { class: 'icon-btn', title: 'Edit and resend', onclick: () => editFrom(i) }, icon('edit', 14))));
     return el;
   }
-  if (m.role === 'error') return h('div', {}, h('div', { class: 'errbox' }, m.content), h('div', { class: 'row', style: { margin: '4px 0' } }, h('button', { class: 'mini', dataset: { doctor: '1' }, title: 'Find out why this chat fails and repair it', onclick: () => doctorModal(S.chat.id) }, 'Check this chat')), m.ts ? h('div', { class: 'stats' }, msgTime(m.ts)) : null);
+  if (m.role === 'error') return h('div', {}, h('div', { class: 'errbox' }, m.content), h('div', { class: 'row', style: { margin: '4px 0', gap: '8px' } }, againBtn(m), h('button', { class: 'mini', dataset: { doctor: '1' }, title: 'Find out why this chat fails and repair it', onclick: () => doctorModal(S.chat.id) }, 'Check this chat')), m.ts ? h('div', { class: 'stats' }, msgTime(m.ts)) : null);
   if (m.role !== 'assistant') return null;
   const mm = modelByName(m.model);
   const el = h('div', { class: 'msg assistant' + (m.starred ? ' starred' : '') }, h('div', { class: 'who' }, icon('cpu', 12), mm ? mm.display : m.model || 'Assistant'));
@@ -860,7 +867,7 @@ function renderThread(forceBottom) {
   for (const a of S.approvals.filter((x) => x.chatId === chat.id)) C.thread.append(approvalCard(a));
   const last = msgs.at(-1);
   if (!running && last?.imageRequest) C.thread.append(h('div', { class: 'row', dataset: { unfinished: '1' }, style: { justifyContent: 'flex-end', gap: '8px', marginTop: '4px' } }, h('span', { class: 'faint' }, 'Stopped before it was finished.'), last.ask ? h('button', { class: 'mini', dataset: { retry: '1' }, onclick: () => retryImage(last) }, 'Try again') : null));
-  else if (!running && noAnswer(last)) C.thread.append(h('div', { class: 'row', dataset: { unanswered: '1' }, style: { justifyContent: last.role === 'user' ? 'flex-end' : 'flex-start', gap: '8px', marginTop: '4px' } }, h('span', { class: 'faint' }, noAnswer(last)), h('button', { class: 'mini', dataset: { getReply: '1' }, onclick: regenerate }, 'Get a reply')));
+  else if (!running && noAnswer(last)) C.thread.append(h('div', { class: 'row', dataset: { unanswered: '1' }, style: { justifyContent: last.role === 'user' ? 'flex-end' : 'flex-start', gap: '8px', marginTop: '4px' } }, h('span', { class: 'faint' }, noAnswer(last)), h('button', { class: 'mini', dataset: { getReply: '1' }, onclick: () => regenerate(true) }, 'Get a reply')));
   if (running) { C.live = buildLive(); C.thread.append(C.live.el); updateLive(); } else C.live = null;
   if (forceBottom || C.stick) toBottom();
 }
@@ -942,16 +949,22 @@ async function editFrom(i) {
   C.ta.value = m.content || ''; autosize(); C.ta.focus();
 }
 
-async function regenerate() {
+// resume: go on after a failure or a stop, keeping the tools that already ran (the app does the same with the saved chat)
+async function regenerate(resume) {
   const chat = S.chat;
   let i = chat.messages.length;
-  while (i > 0 && chat.messages[i - 1].role !== 'user') i--;
+  if (resume === true) while (i > 0 && (chat.messages[i - 1].role === 'error' || (chat.messages[i - 1].role === 'assistant' && !chat.messages[i - 1].gen?.length))) i--;
+  else while (i > 0 && chat.messages[i - 1].role !== 'user') i--;
   chat.messages.length = i;
   S.running.add(chat.id);
   S.live[chat.id] = { content: '', thinking: '', t0: Date.now(), notices: [] };
   C.stick = true;
   renderThread(); syncControls(); renderSidebar();
-  try { await api('chat:regenerate', { chatId: chat.id }); } catch (e) { toast(String(e.message || e), 'err'); }
+  let ok = false; try { ok = await api('chat:regenerate', { chatId: chat.id, resume: resume === true }); } catch (e) { toast(String(e.message || e), 'err'); }
+  if (ok || (await api('chat:running')).includes(chat.id)) return;
+  // nothing was started, e.g. the phone got the answer first: show the chat as it is
+  S.running.delete(chat.id); delete S.live[chat.id];
+  const now = await api('chats:get', { id: chat.id }); if (now && S.chatId === chat.id) { S.chat = now; if (S.view === 'chat') { renderThread(); syncControls(); } } renderSidebar();
 }
 
 async function deleteChat(id) {
@@ -988,7 +1001,7 @@ function onChatEvent(e) {
       refreshChats();
       if (viewing) api('chats:get', { id }).then((c) => { if (S.chatId === id) { S.chat = c; renderThread(); syncControls(); if (S.settings.autoRead && e.type === 'done') { const la = [...c.messages].reverse().find((m) => m.role === 'assistant' && m.content); if (la) Speech.speak(la.content); } } });
       return;
-    case 'error': if (viewing) toast(e.message.slice(0, 180), 'err'); return;
+    case 'error': if (viewing && !C.stick) toast(e.message.slice(0, 180), 'err'); return; // it shows at the end of the chat; say it here only to someone reading further up
   }
   if (viewing) { renderThread(); syncControls(); }
 }

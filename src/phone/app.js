@@ -77,7 +77,7 @@ function onEvent(e) {
     if (l && e.kind === 'notice') l.notices.push(e.text);
     if (l && e.kind === 'progress') { l.progress = e.progress; if (e.about) l.about = e.about; drawMaking(); }
     Talk.event(e, l);
-    if (e.kind === 'error') toast(e.message || 'The model reported an error.', 'err');
+    if (e.kind === 'error' && !(e.chatId === P.chatId && atBottom())) toast(e.message || 'The model reported an error.', 'err'); // in the open chat it shows at the end
     if (['done', 'stopped'].includes(e.kind)) { delete live[e.chatId]; drawMaking(); P.state.running = P.state.running.filter((x) => x !== e.chatId); }
     if (['assistant', 'tool'].includes(e.kind) && l?.progress && P.tab === 'gallery') P.galFresh?.(); // a new picture shows in the open Gallery by itself
     if (['assistant', 'tool'].includes(e.kind) && l) { l.content = ''; l.thinking = ''; l.status = ''; l.progress = null; }
@@ -586,7 +586,7 @@ async function phoneDoctor(chatId) {
 function bubble(m) {
   if (m.role === 'user') return h('div', { class: 'msg user' }, m.source ? sourcePic(m.source) : null, m.content, m.pictures ? h('div', { class: 'muted' }, `${m.pictures} picture(s)`) : null, m.files?.length ? h('div', { class: 'muted' }, m.files.join(', ')) : null);
   if (m.role === 'tool') { const d = h('details', { class: 'msg tool' }, h('summary', {}, `Used ${String(m.name || 'a tool').replace('__', ' · ')}`), h('pre', {}, m.content)); return m.media?.length ? h('div', {}, d, mediaEl(m.media)) : d; }
-  if (m.role === 'error') return h('div', { class: 'msg err' }, m.content, h('div', {}, h('button', { class: 'btn sm', dataset: { doctor: '1' }, onclick: () => phoneDoctor(P.chatId) }, 'Check this chat')));
+  if (m.role === 'error') return h('div', { class: 'msg err' }, m.content, h('div', { class: 'row' }, m.last && (!m.last.making || m.last.again) ? h('button', { class: 'btn sm', dataset: { again: '1' }, onclick: () => attempt(() => call('regenerate', { chatId: P.chatId })) }, 'Try again') : null, h('button', { class: 'btn sm', dataset: { doctor: '1' }, onclick: () => phoneDoctor(P.chatId) }, 'Check this chat')));
   return h('div', { class: 'msg' }, m.content ? h('div', { html: md(m.content) }) : null, m.content && canSpeak ? h('button', { class: 'icon-btn say', dataset: { readAloud: '1' }, 'aria-label': 'Read aloud', onclick: (e) => readAloud(m.content, e.currentTarget) }, icon('speaker', 16)) : null, m.media?.length ? mediaEl(m.media) : m.made?.length ? h('div', { class: 'muted' }, `Made a ${m.made[0]}. Open it on your PC.`) : null);
 }
 const atBottom = () => { const m = $('#main'); return m.scrollHeight - m.scrollTop - m.clientHeight < 80; };
@@ -621,8 +621,10 @@ async function openChat(id, keep, find) {
     h('button', { class: 'btn sm', dataset: { pin: '1' }, onclick: () => attempt(async () => { await call('chatPin', { id, pinned: !chat.pinned }); toast(chat.pinned ? 'Unpinned.' : 'Pinned to the top of your chats.'); await openChat(id, true); }) }, chat.pinned ? '📌 Unpin' : '📌 Pin'),
     h('button', { class: 'btn sm danger', dataset: { chatDelete: '1' }, disabled: running, onclick: () => deleteChat(chat) }, 'Delete')));
   if (chat.earlier) main.append(h('div', { class: 'muted' }, `${chat.earlier} earlier messages are on your PC.`));
+  const end = chat.messages.at(-1), idle = !chat.later && !P.state.running.includes(id);
+  if (end?.role === 'error' && idle) end.last = [...chat.messages].reverse().find((m) => m.role === 'user');
   main.append(...chat.messages.map(bubble));
-  if (chat.messages.at(-1)?.making && !chat.later && !P.state.running.includes(id)) main.append(h('div', { class: 'muted', dataset: { unfinished: '1' }, style: { textAlign: 'right' } }, 'Stopped before it was finished.'));
+  if (chat.messages.at(-1)?.making && !chat.later && !P.state.running.includes(id)) main.append(h('div', { class: 'row', dataset: { unfinished: '1' }, style: { justifyContent: 'flex-end' } }, h('span', { class: 'muted' }, 'Stopped before it was finished.'), chat.messages.at(-1).again ? h('button', { class: 'btn sm', dataset: { again: '1' }, onclick: () => attempt(() => call('regenerate', { chatId: id })) }, 'Try again') : null));
   else if (noAnswer(chat.messages.at(-1)) && !chat.later && !P.state.running.includes(id)) main.append(h('div', { class: 'row', dataset: { unanswered: '1' }, style: { justifyContent: chat.messages.at(-1).role === 'user' ? 'flex-end' : 'flex-start' } }, h('span', { class: 'muted' }, noAnswer(chat.messages.at(-1))), h('button', { class: 'btn sm', dataset: { getReply: '1' }, onclick: () => attempt(() => call('regenerate', { chatId: id })) }, 'Get a reply')));
   if (chat.later) main.append(h('button', { class: 'btn sm', onclick: () => openChat(id, false, '') }, `${chat.later} later messages. Jump to the latest`));
   main.append(h('div', { id: 'live' }));

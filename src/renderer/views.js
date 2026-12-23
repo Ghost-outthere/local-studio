@@ -71,6 +71,7 @@ function onCompareEvent(e) {
   if (e.type === 'delta') { c.text += e.text; if (!c.first) c.first = Date.now(); }
   else if (e.type === 'thinking') c.think += e.text;
   else if (e.type === 'notice') c.note = e.text;
+  else if (e.type === 'turn') c.wait = false;
   else if (e.type === 'done') { c.state = 'done'; c.stats = e.stats; if (!c.text) c.text = e.content || ''; }
   else if (e.type === 'error') { c.state = 'error'; c.err = e.text; }
   else if (e.type === 'stopped') { c.state = 'stopped'; }
@@ -83,7 +84,7 @@ function drawCompare() {
   wrap.style.gridTemplateColumns = `repeat(${Compare.cols.length}, minmax(0, 1fr))`;
   Compare.cols.forEach((c, i) => {
     const btn = modelButton(c.model, () => openModelPicker(btn, { current: c.model, onPick: (m) => { c.model = m.name; drawCompare(); } }));
-    const st = c.stats ? `${c.stats.tps ? c.stats.tps + ' tok/s · ' : ''}${c.stats.tokens} tokens · first token ${(c.stats.firstMs / 1000).toFixed(1)}s · total ${(c.stats.totalMs / 1000).toFixed(1)}s` : c.state === 'run' ? 'Generating…' : '';
+    const st = c.stats ? `${c.stats.tps ? c.stats.tps + ' tok/s · ' : ''}${c.stats.tokens} tokens · first token ${(c.stats.firstMs / 1000).toFixed(1)}s · total ${(c.stats.totalMs / 1000).toFixed(1)}s` : c.state === 'run' ? (c.wait ? 'Waiting for its turn…' : 'Generating…') : c.state === 'stopped' ? 'Stopped.' : '';
     wrap.append(h('div', { class: 'card cmpcol' },
       h('div', { class: 'row', style: { marginBottom: '8px' } }, btn, h('div', { class: 'spacer' }),
         Compare.cols.length > 2 ? h('button', { class: 'icon-btn', title: 'Remove this column', disabled: Compare.running, onclick: () => { Compare.cols.splice(i, 1); drawCompare(); } }, icon('x', 14)) : null),
@@ -112,7 +113,7 @@ async function viewCompare() {
     if (!prompt) return toast('Type a prompt first.', 'err');
     if (Compare.cols.some((c) => !c.model)) return toast('Choose a model for every column.', 'err');
     Compare.prompt = prompt; Compare.runId = uid(); Compare.running = true;
-    Compare.cols.forEach((c) => Object.assign(c, { text: '', think: '', state: 'run', stats: null, err: '', note: '', first: 0 }));
+    Compare.cols.forEach((c) => Object.assign(c, { text: '', think: '', state: 'run', wait: true, stats: null, err: '', note: '', first: 0 }));
     drawCompare();
     try { await api('compare:run', { runId: Compare.runId, prompt, models: Compare.cols.map((c) => c.model) }); } catch (e) { toast(cleanErr(e), 'err'); Compare.running = false; drawCompare(); }
   };
@@ -120,7 +121,7 @@ async function viewCompare() {
   const el = page('Compare models', 'Send one prompt to several models and read the answers side by side — handy for picking the right model.',
     h('button', { class: 'btn', onclick: () => { if (Compare.cols.length < 3) { Compare.cols.push({ model: '', text: '', think: '', state: 'idle' }); drawCompare(); } else toast('Three columns is the maximum.'); } }, icon('plus', 14), 'Add column'));
   $('.page-in', el).append(ta, h('div', { class: 'row', style: { margin: '8px 0 14px' } }, h('button', { id: 'cmpRun', class: 'btn primary', onclick: start }, 'Compare'),
-    h('span', { class: 'faint', style: { fontSize: '12px' } }, 'No tools or memory are used here, so the comparison is fair. Colibri models take about a minute to load and answer one at a time.')),
+    h('span', { class: 'faint', style: { fontSize: '12px' } }, 'No tools or memory are used here, so the comparison is fair. Models on this PC take turns, so each has the graphics card to itself. Colibri can take a minute to load.')),
     h('div', { id: 'cmpCols', style: { display: 'grid', gap: '12px', alignItems: 'start' } }));
   drawCompare();
 }
@@ -1120,7 +1121,7 @@ async function viewSettings() {
         h('button', { class: 'btn', onclick: async (e) => { const b = e.currentTarget; b.disabled = true; try { const st = await api('comfy:status'); S.comfyPre = st.presets || { image: [], video: [] }; toast(st.running ? `Connected — ${S.comfyPre.image.length} image and ${S.comfyPre.video.length} video model(s).` : st.installed ? 'ComfyUI is set up but not running; start it on the Models screen.' : 'Not reachable at ' + st.url); viewSettings(); } catch (err) { toast(cleanErr(err), 'err'); } b.disabled = false; } }, icon('refresh', 14), 'Test'))),
       row('Video style', 'Which model makes /video clips. Wan 2.2 and LTX-Video are used when this ComfyUI has them.', (() => { const sel = h('select', { style: { minWidth: '240px' }, onchange: () => set({ comfyVideoPreset: sel.value }) }, h('option', { value: '' }, 'Automatic')); ((S.comfyPre || {}).video || []).forEach((p) => sel.append(h('option', { value: p.id, selected: p.id === s.comfyVideoPreset }, p.label))); if (s.comfyVideoPreset && !((S.comfyPre || {}).video || []).some((p) => p.id === s.comfyVideoPreset)) sel.append(h('option', { value: s.comfyVideoPreset, selected: true }, s.comfyVideoPreset)); return sel; })()),
       row('Image size', 'Width and height of new images, in pixels.', (() => { const sel = h('select', { onchange: () => set({ comfySize: +sel.value }) }); [512, 768, 1024, 1280].forEach((n) => sel.append(h('option', { value: n, selected: n === (s.comfySize || 1024) }, `${n} × ${n}`))); return sel; })()),
-      row('Free GPU memory', 'Unloads language models before drawing, and ComfyUI’s model afterwards, so a graphics card with limited memory can do both.', toggle(s.comfyFree !== false, (v) => set({ comfyFree: v }))),
+      row('Free GPU memory', 'Unloads language models before drawing, and ComfyUI’s model afterwards, so a graphics card with limited memory can do both. Also unloads an Ollama model before Colibri loads, because sharing the card makes Colibri several times slower.', toggle(s.comfyFree !== false, (v) => set({ comfyFree: v }))),
       row('Keep ComfyUI ready', 'How long ComfyUI stays loaded after a picture, so the next one starts right away. A chat model that needs the graphics card ends it early.', (() => { const cur = s.comfyKeepMin ?? 5, sel = h('select', { dataset: { keepMin: '1' }, onchange: () => set({ comfyKeepMin: +sel.value }) }); [[0, 'Close it right away'], [2, '2 minutes'], [5, '5 minutes'], [15, '15 minutes'], [30, '30 minutes']].forEach(([v, l]) => sel.append(h('option', { value: v, selected: v === cur }, l))); return sel; })()),
       row('Safe mode', 'Every action asks first, in every chat: shell commands, file changes and connector actions. Saved limits and “allow for this chat” are paused, and scheduled runs cannot take actions. Reading stays free. Turn it on when you leave the PC running unattended.', toggle(!!S.safeOn, async (v) => { await api('safe:set', { on: v }); S.safeOn = v; refreshSafeChip(); })),
       row('Switch Colibri and ComfyUI for me', 'When a chat makes a picture or video, or runs a ComfyUI job, Colibri is unloaded first, ComfyUI runs, then ComfyUI closes and Colibri comes back for the next step. Off means you stop Colibri yourself.', toggle(s.gpuHandoff !== false, (v) => set({ gpuHandoff: v })))),

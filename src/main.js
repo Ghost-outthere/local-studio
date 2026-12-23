@@ -206,11 +206,14 @@ handle('compare:run', ({ runId, prompt, models }) => {
   const ac = new AbortController();
   compareRuns.set(runId, ac);
   const settings = store.getSettings();
-  let left = models.length;
-  models.forEach(async (model, i) => {
-    const t0 = Date.now(); let tFirst = 0, final = null, content = '';
+  const answer = async ({ model, i, first }) => {
+    const notice = (text) => send('compare:event', { runId, i, type: 'notice', text });
+    let t0 = Date.now(), tFirst = 0, final = null, content = '';
     try {
-      if (backends.owns(model)) await backends.ensureRunning((text) => send('compare:event', { runId, i, type: 'notice', text }), ac.signal);
+      if (ac.signal.aborted) throw new Error('Stopped');
+      send('compare:event', { runId, i, type: 'turn' });
+      if (backends.owns(model)) { await gpu.waitIdle({ signal: ac.signal, notice }); await backends.ensureRunning(notice, ac.signal); }
+      else if (first) { await gpu.clearColibri({ signal: ac.signal, notice, usedByChat: colibriInUse }); t0 = Date.now(); }
       const info = await ollama.modelInfo(model);
       const body = { model, messages: [...(settings.systemPrompt ? [{ role: 'system', content: settings.systemPrompt }] : []), { role: 'user', content: prompt }], options: { temperature: settings.temperature, num_ctx: backends.owns(model) ? undefined : Math.min(settings.numCtx || 8192, info?.ctx || 1e9) }, keep_alive: settings.keepAlive || '10m' };
       for await (const part of ollama.chat(body, ac.signal)) {
@@ -224,8 +227,18 @@ handle('compare:run', ({ runId, prompt, models }) => {
       send('compare:event', { runId, i, type: 'done', content, stats: { tokens: final?.eval_count || 0, tps: genMs > 0 ? +((final.eval_count || 0) / (genMs / 1000)).toFixed(1) : 0, firstMs: tFirst ? tFirst - t0 : 0, totalMs: Date.now() - t0 } });
     } catch (e) {
       send('compare:event', { runId, i, type: ac.signal.aborted ? 'stopped' : 'error', text: String(e.message || e) });
-    } finally { if (--left === 0) compareRuns.delete(runId); }
-  });
+    }
+  };
+  // Two models on one graphics card slow each other down, and then their speeds mean nothing: they take turns.
+  // A Colibri that is already loaded goes first, otherwise last. Cloud models do not use the card.
+  (async () => {
+    const all = await Promise.all(models.map(async (model, i) => ({ model, i, colibri: backends.owns(model), cloud: !backends.owns(model) && !!(await ollama.modelInfo(model).catch(() => null))?.cloud })));
+    const coli = all.filter((x) => x.colibri), local = all.filter((x) => !x.colibri && !x.cloud);
+    if (local[0]) local[0].first = true;
+    const up = coli.length && local.length && (backends.isLoading() || (await backends.status({ quick: true }).catch(() => ({}))).running);
+    const turns = up ? [...coli, ...local] : [...local, ...coli];
+    await Promise.all([(async () => { for (const x of turns) await answer(x); })(), ...all.filter((x) => x.cloud).map(answer)]);
+  })().catch((e) => log('ERROR', 'compare: ' + (e.stack || e))).finally(() => compareRuns.delete(runId));
   return true;
 });
 handle('compare:stop', ({ runId }) => compareRuns.get(runId)?.abort());
@@ -547,8 +560,9 @@ handle('image:generate', ({ chatId, prompt, negative, width, height, seed, kind,
   const said = op === 'upscale' ? 'Make this picture larger' : op === 'animate' ? 'Turn this picture into a video' + (prompt ? ': ' + prompt : '') : prompt;
   const emit = (e) => send('chat:event', { chatId, ...e });
   // everything needed to ask again, for a request that was stopped; asking again does not repeat the message
-  const ask = JSON.parse(JSON.stringify({ prompt, negative, width, height, kind, preset, frames, op, source })), last = chat.messages.at(-1);
-  if (!(retry && last?.id === retry && last.imageRequest)) chat.messages.push({ id: store.uid(), role: 'user', content: said, imageRequest: true, ...(kind === 'video' ? { videoRequest: true } : {}), ...(op ? { source } : {}), ask, ts: Date.now() });
+  const ask = JSON.parse(JSON.stringify({ prompt, negative, width, height, kind, preset, frames, op, source })), at = retry ? chat.messages.findIndex((m) => m.id === retry) : -1;
+  if (at >= 0 && chat.messages[at].imageRequest && chat.messages.slice(at + 1).every((m) => m.role === 'error')) chat.messages.length = at + 1;
+  else chat.messages.push({ id: store.uid(), role: 'user', content: said, imageRequest: true, ...(kind === 'video' ? { videoRequest: true } : {}), ...(op ? { source } : {}), ask, ts: Date.now() });
   if (!chat.title || chat.title === 'New chat') chat.title = said.length > 52 ? said.slice(0, 50).trimEnd() + '…' : said;
   store.saveChat(chat);
   const ac = new AbortController();
@@ -954,11 +968,17 @@ handle('chat:send', ({ chatId, text, images, files, model, skills: sk, without }
   return true;
 });
 handle('chat:stop', ({ chatId }) => runs.get(chatId)?.ac.abort());
-handle('chat:regenerate', ({ chatId, without }) => {
+// resume: go on after a reply that failed or was stopped. Tools that already ran are kept, so nothing is done twice.
+handle('chat:regenerate', ({ chatId, without, resume }) => {
   const chat = store.getChat(chatId);
   if (!chat || runs.has(chatId)) return false;
   let i = chat.messages.length;
-  while (i > 0 && chat.messages[i - 1].role !== 'user') i--;
+  if (resume) {
+    const unfinished = (m) => m.role === 'error' || (m.role === 'assistant' && !m.gen?.length && (m.stopped || m.tool_calls?.length || !String(m.content || '').trim()));
+    while (i > 0 && unfinished(chat.messages[i - 1])) i--;
+    const last = chat.messages[i - 1];
+    if (last?.role === 'assistant' && !last.gen?.length) return false; // the answer is there after all
+  } else while (i > 0 && chat.messages[i - 1].role !== 'user') i--;
   if (!i) return false;
   chat.messages.length = i;
   store.saveChat(chat);
@@ -1649,9 +1669,10 @@ function jobFinished(j, did) {
 }
 
 // give Colibri's memory back after it has sat idle for the time set in Settings
+const colibriInUse = () => [...runs.keys()].some((id) => backends.owns(store.getChat(id)?.model));
 function idleCheck() {
   const min = Math.max(0, +store.getSettings().colibriIdleMin || 0);
-  gpu.idleCheck(() => [...runs.keys()].some((id) => backends.owns(store.getChat(id)?.model))).then((stopped) => {
+  gpu.idleCheck(colibriInUse).then((stopped) => {
     if (stopped) { log('INFO', `colibri: unloaded after ${min} idle minute(s)`); activity.add('colibri', `Colibri unloaded after ${min} idle minute(s), to free memory`); }
   }).catch(() => {});
 }

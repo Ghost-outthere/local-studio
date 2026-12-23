@@ -21,7 +21,7 @@ Run: double-click `A. I. Studio.vbs`, or `npm start`. Test: see `test/e2e.js`
 - **Memory & prompts** (left bar): facts every chat should know, and prompts you reuse. Click the bulb under a message to remember it.
 - **Search**: the sidebar search looks inside messages; **Ctrl+F** finds text in the open chat; **Ctrl+K** opens a command palette for chats, models, prompts and screens.
 - **Star** messages and jump between them, or **branch** a chat from any message. Code blocks have Copy and Save.
-- **Compare**: send one prompt to up to three models and read the answers side by side, with speed numbers.
+- **Compare**: send one prompt to up to three models and read the answers side by side, with speed numbers. Models on your PC take turns, so each runs at its full speed.
 - **Usage**: replies, tokens and average speed per model, from your own chats.
 - **Backup / restore** in Settings, and a **starter skills** browser on the Skills screen.
 - Colibri models start automatically when you pick one while Colibri is stopped.

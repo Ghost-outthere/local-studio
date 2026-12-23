@@ -57,7 +57,28 @@ function startSession(mine) {
 }
 // an Ollama model is about to answer: ComfyUI may stay open, but its model gives the memory back
 async function yieldToChat() { if (!session?.warm || busy()) return; session.warm = false; if (frees()) await comfy.freeModels().catch(() => {}); }
-backends.setBeforeStart(async () => { if (!busy()) await endSession(); });
+// Ollama keeps its model on the card for minutes after a reply. Colibri works with the memory that is free when it loads,
+// so a model left there makes it several times slower. One that is still answering goes when it has finished.
+async function clearOllama() {
+  if (!frees()) return 0;
+  const ollama = require('./ollama'), loaded = (await ollama.ps()).models || [];
+  for (const m of loaded) await ollama.unload(m.name).catch(() => {});
+  for (let i = 0; i < 16 && loaded.length && ((await ollama.ps()).models || []).length; i++) await sleep(250);
+  if (loaded.length) { vramAt = 0; await sleep(500); }
+  return loaded.length;
+}
+// The other way round, for a comparison: a Colibri nobody is using gives the card to an Ollama model. It reloads by itself when it is needed.
+async function clearColibri({ signal, notice, usedByChat = () => false } = {}) {
+  if (!enabled()) return false;
+  await backends.settled({ signal, notice });
+  const st = await backends.status({ quick: true }).catch(() => ({ running: false }));
+  if (!st.running || st.health?.active || st.health?.queued || usedByChat()) return false;
+  notice?.('Unloading Colibri, so this model has the graphics card to itself…');
+  try { await backends.stop(); } catch { return false; }
+  vramAt = 0; await sleep(1500);
+  return true;
+}
+backends.setBeforeStart(async () => { if (!busy()) await endSession(); await Promise.race([clearOllama().catch(() => {}), sleep(8000)]); });
 require('./ollama').setBeforeChat(yieldToChat);
 // closing the app: do not leave the ComfyUI we opened behind
 const quit = () => { const s = takeSession(); if (s?.mine) comfy.stop().catch(() => {}); };
@@ -251,4 +272,4 @@ async function selfTest({ chatRunning = () => false, notice } = {}) {
   return { ok: steps.every((s) => s.ok !== false), steps };
 }
 
-module.exports = { onChange, endSession, keepMin, quit, selfTest, idleCheck, enabled, makeRoom, withGpu, summary, runCommand, runJob, acquire, waitIdle, busy, holderLabel, status, freeNow };
+module.exports = { clearColibri, onChange, endSession, keepMin, quit, selfTest, idleCheck, enabled, makeRoom, withGpu, summary, runCommand, runJob, acquire, waitIdle, busy, holderLabel, status, freeNow };

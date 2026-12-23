@@ -376,6 +376,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
 }
 
 function friendly(msg, model) {
+  if (backends.owns(model)) return msg; // Colibri's messages already say what to do; the ones below are about Ollama
   if (/fetch failed|ECONNREFUSED/i.test(msg)) return `Can't reach Ollama at ${ollama.getHost()}. Is it running? (${msg})`;
   if (/not found/i.test(msg) && /model/i.test(msg)) return `Model "${model}" isn't installed. ${msg}`;
   if (/requires more system memory|out of memory|not enough memory/i.test(msg)) return `"${model}" is too large for this PC's free memory. Pick a smaller model. (${msg})`;
