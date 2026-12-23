@@ -1019,7 +1019,7 @@ async function viewSettings() {
   const hostMsg = h('span', { class: 'hint' });
   host.onchange = async () => { await set({ host: host.value.trim() }); await refreshModels(); };
   const defModel = h('div');
-  const drawDef = () => clear(defModel).append(modelButton(s.defaultModel, () => openModelPicker(defModel.firstChild, { current: s.defaultModel, onPick: async (m) => { await set({ defaultModel: m.name }); drawDef(); } })));
+  const drawDef = () => clear(defModel).append(modelButton(s.defaultModel, () => openModelPicker(defModel.firstChild, { current: s.defaultModel, auto: true, onPick: async (m) => { await set({ defaultModel: m.name }); drawDef(); } })));
   drawDef();
   const sys = h('textarea', { rows: 4, placeholder: 'Applies to every chat…', onchange: (e) => set({ systemPrompt: e.target.value }) });
   sys.value = s.systemPrompt || '';
@@ -1101,8 +1101,9 @@ async function viewSettings() {
     h('div', { class: 'sect' }, h('h3', {}, 'Diagnostics'),
       row('Error log', 'Errors from chats, schedules and the app itself are kept here, which helps when something goes wrong.', h('button', { class: 'btn', onclick: showLog }, 'View log'))),
     h('div', { class: 'sect' }, h('h3', {}, 'Models for tasks'),
-      h('div', { class: 'faint', style: { marginBottom: '8px' } }, 'Pick a model for each kind of work. They show up as one-click chips at the top of the model picker. Star models in the picker to pin them to the top.'),
-      ...[['coding', 'Coding'], ['writing', 'Writing'], ['vision', 'Looking at images'], ['fast', 'Quick answers']].map(([k, lbl]) => {
+      h('div', { class: 'faint', style: { marginBottom: '8px' } }, 'Pick a model for each kind of work. They show up as one-click chips at the top of the model picker, and “Auto” uses them too. Star models in the picker to pin them to the top.'),
+      (() => { const box = h('div', { class: 'faint', dataset: { autoNow: '1' }, style: { marginBottom: '8px' } }); api('auto:preview').then((p) => { box.textContent = `Auto would use now: ${p.quick || 'nothing'} for quick questions, ${p.see || 'nothing'} for pictures, ${p.hard || 'nothing'} for hard questions${p.code && p.code !== p.hard ? `, ${p.code} for code` : ''}. It prefers what is loaded already.`; }).catch(() => {}); return box; })(),
+      ...[['coding', 'Coding'], ['writing', 'Writing'], ['vision', 'Looking at images'], ['fast', 'Quick answers'], ['hard', 'Hard questions']].map(([k, lbl]) => {
         const sel = h('select', { style: { minWidth: '240px' }, onchange: async () => { const tm = { ...(S.settings.taskModels || {}) }; if (sel.value) tm[k] = sel.value; else delete tm[k]; await set({ taskModels: tm }); } }, h('option', { value: '' }, 'Not set'));
         chatModels().forEach((m) => sel.append(h('option', { value: m.name, selected: (s.taskModels || {})[k] === m.name }, m.display)));
         return row(lbl, '', sel);

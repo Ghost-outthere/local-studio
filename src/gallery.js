@@ -8,7 +8,10 @@ const KIND = (n) => (/\.(png|jpe?g|webp|gif)$/i.test(n) ? 'image' : /\.(mp4|webm
 const dir = () => store.p('images');
 const F = () => store.p('gallery.json');
 const favs = () => { const v = store.readJSON(F(), {}); return new Set(Array.isArray(v.fav) ? v.fav.filter((x) => typeof x === 'string') : []); };
-const saveFavs = (s) => store.writeJSON(F(), { fav: [...s].slice(0, 5000) });
+const saveFavs = (s) => store.writeJSON(F(), { ...store.readJSON(F(), {}), fav: [...s].slice(0, 5000) });
+// what the clip editor made has no chat to read its name from, so it is written down here
+const made = () => { const m = store.readJSON(F(), {}).made; return m && typeof m === 'object' ? m : {}; };
+const note = (file, info) => { store.writeJSON(F(), { ...store.readJSON(F(), {}), made: { ...made(), [plain(file)]: info } }); metaAt = 0; };
 const plain = (f) => path.basename(String(f || ''));
 
 // what each file was made from: read from the chats that show it
@@ -19,9 +22,10 @@ function meta(force) {
   for (const c of store.listChats()) {
     let chat; try { chat = store.getChat(c.id); } catch { continue; }
     for (const msg of chat?.messages || []) for (const g of msg.gen || []) {
-      if (g && g.file && !m.has(plain(g.file))) m.set(plain(g.file), { prompt: String(g.prompt || ''), w: g.width, h: g.height, secs: g.secs, chatId: chat.id, chat: chat.title || '', label: String(g.label || g.checkpoint || '').replace(/\.(safetensors|ckpt)$/i, ''), preset: g.preset, negative: g.negative, op: g.op, source: g.source });
+      if (g && g.file && !m.has(plain(g.file))) m.set(plain(g.file), { prompt: String(g.prompt || ''), w: g.width, h: g.height, secs: g.secs, chatId: chat.id, chat: chat.title || '', label: String(g.label || g.checkpoint || '').replace(/\.(safetensors|ckpt)$/i, ''), preset: g.preset, negative: g.negative, op: g.op, source: g.source, paint: g.paint });
     }
   }
+  for (const [n, i] of Object.entries(made())) if (!m.has(n)) m.set(n, { prompt: String(i.prompt || ''), w: i.w, h: i.h, secs: i.secs, op: i.op, label: i.label || '', chatId: '', chat: '' });
   metaMap = m; metaAt = Date.now();
   return m;
 }
@@ -43,13 +47,14 @@ function list({ q = '', kind = '', fav = false, offset = 0, limit = 40 } = {}) {
     const info = m.get(n) || {};
     if (needle && !(String(info.prompt || '').toLowerCase().includes(needle) || n.toLowerCase().includes(needle))) continue;
     let st; try { st = fs.statSync(path.join(dir(), n)); } catch { continue; }
-    all.push({ file: n, kind: k, prompt: info.op === 'upscale' ? info.prompt || 'Made larger' : info.prompt || (/^photo-/.test(n) ? 'Your photo' : ''), op: info.op || '', again: !!(info.prompt || info.op), w: info.w, h: info.h, secs: info.secs, chatId: info.chatId || '', chat: info.chat || '', label: info.label || '', preset: info.preset, negative: info.negative, fav: f.has(n), size: st.size, when: st.mtimeMs });
+    all.push({ file: n, kind: k, prompt: info.op === 'upscale' ? info.prompt || 'Made larger' : info.prompt || (info.paint ? 'Something removed' : '') || (/^photo-/.test(n) ? 'Your photo' : ''), op: info.op || '', again: info.op !== 'clip' && !!(info.prompt || info.op), w: info.w, h: info.h, secs: info.secs, chatId: info.chatId || '', chat: info.chat || '', label: info.label || '', preset: info.preset, negative: info.negative, fav: f.has(n), size: st.size, when: st.mtimeMs });
   }
   all.sort((a, b) => b.when - a.when);
   const o = Math.max(0, Number(offset) || 0), l = Math.max(1, Math.min(100, Number(limit) || 40));
   return { items: all.slice(o, o + l), total: all.length, favourites: f.size };
 }
 
+const about = (file) => { const n = plain(file); return fresh([n]).get(n) || null; };
 function setFav(file, on) {
   const n = plain(file), s = favs();
   if (!KIND(n) || !fs.existsSync(path.join(dir(), n))) throw new Error('That file is no longer there.');
@@ -82,9 +87,10 @@ async function remove(file, trash) {
   if (!KIND(n) || !fs.existsSync(p)) throw new Error('That file is no longer there.');
   await trash(p);
   const s = favs(); if (s.delete(n)) saveFavs(s);
+  const m = made(); if (m[n]) { delete m[n]; store.writeJSON(F(), { ...store.readJSON(F(), {}), made: m }); }
   try { for (const w of [240, 480]) fs.rmSync(path.join(store.p('thumbs'), `${w}-${n}.jpg`), { force: true }); } catch {}
   metaAt = 0;
   return true;
 }
 
-module.exports = { list, setFav, thumb, remove, KIND, plain, meta, dir };
+module.exports = { about, note, list, setFav, thumb, remove, KIND, plain, meta, dir };

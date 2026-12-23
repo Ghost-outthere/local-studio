@@ -206,7 +206,7 @@ async function summarize(chat, removed, signal) {
   return text;
 }
 
-async function run({ chat, signal, emit, approve, unattended = false, allowActions = false, useTools = true, without }) {
+async function run({ chat, signal, emit, approve, unattended = false, allowActions = false, useTools = true, without, started = false }) {
   const turn = store.uid(); // everything this reply changes in files can be undone together
   const settings = store.getSettings();
   const info = await ollama.modelInfo(chat.model);
@@ -214,7 +214,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
   let canTools = useTools && (info ? info.tools : true);
   let useThink = info?.thinking ? (chat.think ?? settings.think) : undefined;
   let reg = { defs: [], byName: {}, skills: [] };
-  emit({ type: 'start', model: chat.model });
+  if (!started) emit({ type: 'start', model: chat.model });
 
   // Colibri reads every tool description from disk before its first word, many minutes for a full set of connectors, so
   // its chats only get the ones the user has named. Looking at every message keeps a named one for the follow-ups.
@@ -309,7 +309,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
       const genMs = (f.eval_duration || 0) / 1e6;
       const asst = {
         id: store.uid(), role: 'assistant', content: partial.content, thinking: partial.thinking || undefined,
-        model: chat.model, ts: Date.now(),
+        model: chat.model, ...(chat.auto && chat.autoWhy ? { auto: chat.autoWhy } : {}), ts: Date.now(),
         stats: {
           tokens: f.eval_count || 0, promptTokens: f.prompt_eval_count || 0,
           tps: genMs > 0 ? +((f.eval_count || 0) / (genMs / 1000)).toFixed(1) : 0,

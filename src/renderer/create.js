@@ -7,8 +7,8 @@ function progressEl(p) {
     h('div', { class: 'faint', style: { fontSize: '12px', marginTop: '4px' } }, [p?.stage || 'Getting ready', pct ? pct + '%' : '', etaText(p?.eta)].filter(Boolean).join(' · ')));
 }
 
-async function startEdit(file, op, prompt, preset, chatId) {
-  const r = await api('image:edit', { file, op, prompt, preset, chatId });
+async function startEdit(file, op, prompt, preset, chatId, more) {
+  const r = await api('image:edit', { file, op, prompt, preset, chatId, ...more });
   $$('.backdrop').forEach((b) => b.remove());
   await refreshChats();
   await openChat(r.chatId);
@@ -16,18 +16,43 @@ async function startEdit(file, op, prompt, preset, chatId) {
 // ask what to change, or how it should move
 async function editModal(file, op, { chatId = '', source = '' } = {}) {
   const st = await api('comfy:status').catch(() => null), list = st?.presets?.[op] || [];
-  if (st?.running && !list.length) return toast(op === 'edit' ? 'This ComfyUI has no model that can change a picture (Flux 2 Klein or Flux Kontext).' : 'This ComfyUI has no image-to-video model A. I. Studio knows (Wan 2.2).', 'err');
-  const say = h('textarea', { rows: 3, dataset: { editPrompt: '1' }, placeholder: op === 'edit' ? 'What should change? For example: make it night, remove the car, give the fox a green scarf' : 'How should it move? For example: the camera moves closer, her hair blows in the wind (you can leave this empty)' });
+  if (st?.running && !list.length) return toast(CHANGE[op].none, 'err');
+  const say = h('textarea', { rows: 3, dataset: { editPrompt: '1' }, placeholder: CHANGE[op].hint });
   const model = h('select', { dataset: { editModel: '1' } }, h('option', { value: '' }, 'Model: automatic'), list.map((p) => h('option', { value: p.id }, p.label)));
   const pic = h('img', { class: 'galbig', style: { maxHeight: '34vh' }, alt: source || 'The picture' });
-  api('image:get', { file }).then((u) => { pic.src = u; }).catch(() => {});
-  modal({ title: op === 'edit' ? 'Change this picture' : 'Turn into a video', body: h('div', { style: { display: 'grid', gap: '10px' } }, pic, say, list.length > 1 ? model : null,
-    h('div', { class: 'faint', style: { fontSize: '12.5px' } }, op === 'edit' ? 'The original stays as it is. The new picture appears in the chat.' : 'Makes a clip of about 3 seconds. It takes several minutes, and you can keep using the app.')),
-  buttons: [{ label: 'Cancel' }, { label: op === 'edit' ? 'Change it' : 'Make the video', primary: true, onclick: async () => {
-    if (op === 'edit' && !say.value.trim()) { toast('Say what to change first.', 'err'); return false; }
-    try { await startEdit(file, op, say.value.trim(), model.value, chatId); } catch (e) { toast(cleanErr(e), 'err'); return false; }
+  api(op === 'continue' ? 'clips:last' : 'image:get', { file }).then((u) => { u ? pic.src = u : pic.remove(); }).catch(() => {});
+  let dlg = null; const pad = op === 'edit' ? paintBox(pic, say, (t) => { const b = dlg?.box.querySelector('.modal-foot .primary'); if (b) b.textContent = t; }) : null;
+  dlg = modal({ wide: !!pad, title: CHANGE[op].title, body: h('div', { style: { display: 'grid', gap: '10px' } }, pad ? pad.box : pic, say, list.length > 1 ? model : null,
+    h('div', { class: 'faint', style: { fontSize: '12.5px' } }, CHANGE[op].note)),
+  buttons: [{ label: 'Cancel' }, { label: CHANGE[op].go, primary: true, onclick: async () => {
+    try { await startEdit(file, op, say.value.trim(), model.value, chatId, pad?.ready()); } catch (e) { toast(cleanErr(e), 'err'); return false; }
   } }] });
 }
+// ---- the clip editor in this window ----
+const clipPartOf = (p) => (p.file ? { file: p.file } : { path: p.path });
+const clipIO = {
+  ownLabel: 'Add from this PC', ref: clipPartOf, musicRef: (m) => ({ path: m.path }),
+  ready: () => api('clips:ready'), info: (p) => api('clips:info', { part: clipPartOf(p) }), strip: (p) => api('clips:strip', { part: clipPartOf(p) }), src: async (p) => p.url,
+  hear: (p) => api('clips:hear', { part: { ...clipPartOf(p), from: p.from, to: p.to } }), make: (spec) => api('clips:make', { spec }), stop: () => api('clips:stop'),
+  own: () => api('clips:pick'), music: () => api('clips:pickMusic'), list: (offset) => api('gallery:list', { kind: 'video', offset, limit: 40 }), thumb: (file) => api('gallery:thumb', { file }),
+  queue: (r) => { Object.assign(QForm, { open: true, path: `${S.dataDir}\\images\\${r.file}`, about: QForm.about || r.name }); go('queue'); },
+  gallery: (r) => galleryViewer({ file: r.file, kind: 'video', prompt: r.name, w: r.w, h: r.h, secs: r.secs, op: 'clip', when: Date.now(), size: 0 }),
+};
+function viewClips() {
+  const box = h('div');
+  page('Clip editor', 'Cut a video, join several, make it upright, and add captions or music. Your own videos are never changed.', null, box);
+  clipEditor(box, clipIO);
+}
+function onClipEvent(e) {
+  clipLive?.(e);
+  if (e.busy || e.kind !== 'make') return;
+  if (S.view === 'gallery') GalleryState.fresh?.();
+  if (S.view !== 'clips' && e.result && !e.result.stopped) toast(e.result.ok ? 'Your clip is ready. It is in the Gallery.' : e.result.error, e.result.ok ? '' : 'err');
+}
+async function openInClips(g) { $$('.backdrop').forEach((b) => b.remove()); await clipAdd(clipIO, [{ file: g.file, name: g.prompt || '' }]); go('clips'); }
+const videoButtons = (g, { chatId = '', cls = 'btn' } = {}) => [h('button', { class: cls, dataset: { op: 'continue' }, title: 'Make about 3 more seconds that go on from the last picture', onclick: () => { if (chatId && S.running.has(chatId)) return toast('This chat is still busy. Let it finish first.', 'err'); editModal(g.file, 'continue', { chatId }); } }, 'Continue…'),
+  h('button', { class: cls, dataset: { clipOpen: '1' }, title: 'Cut it, join it with others, make it upright, add captions or music', onclick: () => openInClips(g) }, 'Edit clip…')];
+
 // the same three buttons in the Gallery and under a picture in a chat
 function editButtons(file, { chatId = '', cls = 'btn' } = {}) {
   const busy = () => { if (chatId && S.running.has(chatId)) { toast('This chat is still busy. Let it finish first.', 'err'); return true; } return false; };

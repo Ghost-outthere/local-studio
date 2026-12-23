@@ -83,7 +83,8 @@ function onEvent(e) {
     if (['assistant', 'tool'].includes(e.kind) && l) { l.content = ''; l.thinking = ''; l.status = ''; l.progress = null; }
     if (e.chatId !== P.chatId) return;
     if (['start', 'done', 'stopped', 'assistant', 'tool'].includes(e.kind)) openChat(P.chatId, true); else drawSoon();
-  } else if (e.type === 'approvals') refresh();
+  } else if (e.type === 'clip') { clipLive?.(e); if (!e.busy && e.kind === 'make' && e.result) { if (P.tab === 'gallery') P.galFresh?.(); if (P.tab !== 'clips' && e.result.ok) toast('Your clip is ready. It is in the Gallery.'); } }
+  else if (e.type === 'approvals') refresh();
   else if (e.type === 'chats' && P.tab === 'chats' && !P.chatId) viewChats();
   else if (e.type === 'queue' && P.tab === 'queue' && !P.editing) viewQueue();
   else if (e.type === 'tasks' && P.tab === 'tasks') viewTasks();
@@ -103,7 +104,7 @@ function frame(title, { back, action } = {}) {
   return clear($('#main'));
 }
 // four tabs; a tab with more than one screen shows them as a row under the title
-const TABS = [['chats', 'Chats', 'chat', [['chats', 'Chats']]], ['create', 'Create', 'image', [['gallery', 'Gallery'], ['queue', 'Posts']]], ['auto', 'Automate', 'bolt', [['tasks', 'Tasks'], ['tools', 'Tools']]], ['more', 'More', 'dots', [['models', 'Models'], ['phone', 'This phone']]]];
+const TABS = [['chats', 'Chats', 'chat', [['chats', 'Chats']]], ['create', 'Create', 'image', [['gallery', 'Gallery'], ['clips', 'Clips'], ['queue', 'Posts']]], ['auto', 'Automate', 'bolt', [['tasks', 'Tasks'], ['tools', 'Tools']]], ['more', 'More', 'dots', [['models', 'Models'], ['phone', 'This phone']]]];
 const groupOf = (tab) => TABS.find((t) => t[3].some(([id]) => id === tab)) || TABS[0];
 function drawSub(hide) {
   const subs = groupOf(P.tab)[3], el = clear($('#sub'));
@@ -118,7 +119,7 @@ function drawTabs() {
 }
 function go(tab) {
   P.tab = tab; (P.last ||= {})[groupOf(tab)[0]] = tab; P.chatId = null; P.chat = null; P.editing = false; drawTabs();
-  return ({ phone: viewPhone, chats: viewChats, gallery: viewGallery, queue: viewQueue, tasks: viewTasks, tools: viewTools, models: viewModels })[tab]();
+  return ({ phone: viewPhone, chats: viewChats, gallery: viewGallery, clips: viewClips, queue: viewQueue, tasks: viewTasks, tools: viewTools, models: viewModels })[tab]();
 }
 
 // ---------------- pairing ----------------
@@ -309,7 +310,7 @@ function goTo(g) {
   else if (g.kind === 'updates') { go('chats'); setTimeout(() => attempt(showUpdate), 900); }
   else if (g.kind === 'posts') { P.focusPost = g.postId || ''; go('queue'); }
   else if (g.kind === 'tasks' && g.chatId) openChat(g.chatId);
-  else go({ approvals: 'chats', tasks: 'tasks' }[g.kind] || 'chats');
+  else go({ approvals: 'chats', tasks: 'tasks', clips: 'clips' }[g.kind] || 'chats');
 }
 
 // ---------------- approvals ----------------
@@ -410,6 +411,7 @@ async function viewChats() {
     rows.append(...list.map((c) => swipeRow(c, h('button', { class: 'card tap', onclick: () => openChat(c.id) },
       h('div', { class: 'row' }, h('b', { class: 'grow one' }, (c.pinned ? '📌 ' : '') + c.title), P.state.running.includes(c.id) ? h('span', { class: 'pill warn' }, 'Replying') : h('span', { class: 'muted' }, ago(c.updated))),
       h('div', { class: 'muted one' }, c.preview || 'No reply yet')))));
+    rows.append(h('button', { class: 'btn sm', dataset: { deletedOpen: '1' }, style: { alignSelf: 'center' }, onclick: deletedSheet }, 'Recently deleted'));
     if (list.length && !localStorage.getItem('ls-swiped')) rows.prepend(h('div', { class: 'muted', dataset: { swipeTip: '1' } }, 'Swipe a chat right to pin it, left to delete it. Pull down to refresh.'));
   };
   const runSearch = async () => {
@@ -467,7 +469,7 @@ function mediaEl(list) {
     const note = h('div', { class: 'muted' }, vid ? 'Loading video…' : 'Loading picture…');
     const wrap = h('div', { class: 'gen' }, note, el);
     if (!vid) el.addEventListener('click', () => galleryViewer(g, null, (list || []).filter((x) => x.kind !== 'video')));
-    if (!vid) wrap.append(h('div', { class: 'row', style: { marginTop: '6px' } }, ...editRow(g, P.chatId)));
+    wrap.append(h('div', { class: 'row', style: { marginTop: '6px' } }, ...(vid ? videoRow(g, P.chatId) : editRow(g, P.chatId))));
     el.hidden = true;
     (async () => {
       try {
@@ -507,11 +509,11 @@ async function viewGallery() {
   const chip = (label, on, set, key) => h('button', { class: 'btn sm' + (on ? ' primary' : ''), dataset: { galChip: key }, onclick: () => { set(); viewGallery(); } }, label);
   const shownItems = [];
   const tile = (g) => {
-    const img = g.kind === 'video' ? null : h('img', { alt: g.prompt, style: { width: '100%', height: '100%', objectFit: 'cover', display: 'block' } });
+    const vid = g.kind === 'video', img = h('img', { hidden: vid, alt: g.prompt, style: { width: '100%', height: '100%', objectFit: 'cover', display: 'block' } });
     const box = h('button', { dataset: { galFile: g.file }, style: { aspectRatio: '1', padding: 0, border: '1px solid var(--border)', borderRadius: '8px', overflow: 'hidden', position: 'relative', background: 'var(--panel2)', color: 'var(--muted)' },
       onclick: () => galleryViewer(g, (gone) => { if (gone) load(true); else box.style.outline = g.fav ? '2px solid var(--accent)' : ''; }, shownItems.slice()) },
-      img || h('span', { style: { fontSize: '12px' } }, '▶ Video' + (g.secs ? ' ' + g.secs + 's' : '')), g.fav ? h('span', { style: { position: 'absolute', top: '3px', right: '5px', color: '#f5c542' } }, '★') : null);
-    if (img) mediaUrl(g.file, true).then((u) => { img.src = u; }).catch(() => {});
+      img, vid ? h('span', { class: 'vidmark' }, '▶ Video' + (g.secs ? ' ' + g.secs + 's' : '')) : null, g.fav ? h('span', { style: { position: 'absolute', top: '3px', right: '5px', color: '#f5c542' } }, '★') : null);
+    mediaUrl(g.file, true).then((u) => { img.src = u; img.hidden = false; }).catch(() => {});
     return box;
   };
   async function load(reset) {
@@ -538,6 +540,30 @@ async function viewGallery() {
   put(main, q, h('div', { class: 'row', style: { flexWrap: 'wrap', marginTop: '10px' } }, chip('All', !P.gal.kind && !P.gal.fav, () => { P.gal.kind = ''; P.gal.fav = false; }, 'all'), chip('Pictures', P.gal.kind === 'image', () => { P.gal.kind = 'image'; }, 'image'), chip('Videos', P.gal.kind === 'video', () => { P.gal.kind = 'video'; }, 'video'), chip('★ Favorites', P.gal.fav, () => { P.gal.fav = !P.gal.fav; }, 'fav')), info, grid, more);
   await load(true);
 }
+
+// ---------------- the clip editor ----------------
+const clipPartOf = (p) => (p.file ? { file: p.file } : { upload: p.upload });
+// a file from this phone, sent to the PC with its progress in a message at the bottom
+function phoneFiles(accept, many) { return new Promise((done) => { const i = h('input', { type: 'file', accept, multiple: many, hidden: true }); i.onchange = () => { i.remove(); done([...i.files]); }; i.oncancel = () => { i.remove(); done([]); }; document.body.append(i); i.click(); }); }
+async function sendAll(files, route, what) {
+  const out = [];
+  for (const f of files) {
+    const bar = h('div', { class: 'toast', dataset: { sending: '1' } }, `Sending ${f.name} to your PC…`); $('#layer').append(bar);
+    try { out.push({ upload: (await upload(f, (n) => { bar.textContent = `Sending ${f.name} to your PC… ${n}%`; }, route, what)).uploadId, name: f.name, blob: URL.createObjectURL(f) }); } finally { bar.remove(); }
+  }
+  return out;
+}
+const clipIO = {
+  ownLabel: 'Add from this phone', ref: clipPartOf, musicRef: (m) => ({ upload: m.upload }),
+  ready: () => call('clipReady'), info: (p) => call('clipInfo', { part: clipPartOf(p) }), strip: (p) => call('clipStrip', { part: clipPartOf(p) }), src: async (p) => p.blob || mediaUrl(p.file),
+  hear: (p) => call('clipHear', { part: { ...clipPartOf(p), from: p.from, to: p.to } }), make: (spec) => call('clipMake', { spec }), stop: () => call('clipStop'),
+  own: async () => sendAll(await phoneFiles('video/*', true), 'upload', 'video'), music: async () => (await sendAll((await phoneFiles('audio/*', false)).slice(0, 1), 'uploadSound', 'music'))[0],
+  list: (offset) => call('galleryList', { kind: 'video', offset }), thumb: (file) => mediaUrl(file, true),
+  queue: async (r) => { const q = await attempt(() => call('queue')); if (!q) return; if (!q.accounts.length) return toast('Connect social accounts on your PC first.', 'err'); P.tab = 'queue'; drawTabs(); await newPost(q.accounts, r); },
+  gallery: (r) => galleryViewer({ file: r.file, kind: 'video', prompt: r.name, secs: r.secs }, () => {}),
+};
+function viewClips() { const box = h('div'); frame('Clip editor').append(box); clipEditor(box, clipIO); }
+async function openInClips(g) { document.querySelectorAll('[role=dialog]').forEach((x) => (x._close ? x._close() : x.remove())); await clipAdd(clipIO, [{ file: g.file, name: g.prompt || '' }]); go('clips'); }
 
 // ask for a picture or video: made by ComfyUI on the PC, shown in the chat when ready
 async function phoneCreate(chatId, prefill = '') {
@@ -587,7 +613,7 @@ function bubble(m) {
   if (m.role === 'user') return h('div', { class: 'msg user' }, m.source ? sourcePic(m.source) : null, m.content, m.pictures ? h('div', { class: 'muted' }, `${m.pictures} picture(s)`) : null, m.files?.length ? h('div', { class: 'muted' }, m.files.join(', ')) : null);
   if (m.role === 'tool') { const d = h('details', { class: 'msg tool' }, h('summary', {}, `Used ${String(m.name || 'a tool').replace('__', ' · ')}`), h('pre', {}, m.content)); return m.media?.length ? h('div', {}, d, mediaEl(m.media)) : d; }
   if (m.role === 'error') return h('div', { class: 'msg err' }, m.content, h('div', { class: 'row' }, m.last && (!m.last.making || m.last.again) ? h('button', { class: 'btn sm', dataset: { again: '1' }, onclick: () => attempt(() => call('regenerate', { chatId: P.chatId })) }, 'Try again') : null, h('button', { class: 'btn sm', dataset: { doctor: '1' }, onclick: () => phoneDoctor(P.chatId) }, 'Check this chat')));
-  return h('div', { class: 'msg' }, m.content ? h('div', { html: md(m.content) }) : null, m.content && canSpeak ? h('button', { class: 'icon-btn say', dataset: { readAloud: '1' }, 'aria-label': 'Read aloud', onclick: (e) => readAloud(m.content, e.currentTarget) }, icon('speaker', 16)) : null, m.media?.length ? mediaEl(m.media) : m.made?.length ? h('div', { class: 'muted' }, `Made a ${m.made[0]}. Open it on your PC.`) : null);
+  return h('div', { class: 'msg' }, m.auto ? h('div', { class: 'muted', dataset: { autoWhy: '1' }, style: { fontSize: '12.5px' } }, `${P.models.find((x) => x.name === m.model)?.display || m.model} · ${m.auto}`) : null, m.content ? h('div', { html: md(m.content) }) : null, m.content && canSpeak ? h('button', { class: 'icon-btn say', dataset: { readAloud: '1' }, 'aria-label': 'Read aloud', onclick: (e) => readAloud(m.content, e.currentTarget) }, icon('speaker', 16)) : null, m.media?.length ? mediaEl(m.media) : m.made?.length ? h('div', { class: 'muted' }, `Made a ${m.made[0]}. Open it on your PC.`) : null);
 }
 const atBottom = () => { const m = $('#main'); return m.scrollHeight - m.scrollTop - m.clientHeight < 80; };
 const toBottom = () => { const m = $('#main'); m.scrollTop = m.scrollHeight; };
@@ -609,10 +635,10 @@ async function openChat(id, keep, find) {
   const typed = $('#say')?.value;
   if (typed !== undefined && $('#say').dataset.chat === id) P.draft[id] = typed;
   const running = P.state.running.includes(id);
-  const sel = h('select', { style: { width: '42%' }, disabled: running }, P.models.map((m) => h('option', { value: m.name, selected: m.name === chat.model }, m.display)));
+  const sel = h('select', { style: { width: '42%' }, disabled: running }, h('option', { value: 'auto', selected: chat.auto }, 'Auto'), P.models.map((m) => h('option', { value: m.name, selected: !chat.auto && m.name === chat.model }, m.display)));
   sel.addEventListener('change', () => attempt(async () => {
-    try { await call('chatModel', { id, model: sel.value }); chat.model = sel.value; toast(`This chat now uses ${P.models.find((m) => m.name === sel.value)?.display || sel.value}.`); }
-    catch (e) { sel.value = chat.model; throw e; }
+    try { await call('chatModel', { id, model: sel.value }); chat.auto = sel.value === 'auto'; if (!chat.auto) chat.model = sel.value; toast(chat.auto ? 'Auto picks a model for each message.' : `This chat now uses ${P.models.find((m) => m.name === sel.value)?.display || sel.value}.`); }
+    catch (e) { sel.value = chat.auto ? 'auto' : chat.model; throw e; }
   }));
   const main = frame(chat.title, { back: () => go('chats'), action: sel });
   main.append(h('div', { class: 'row', dataset: { chatbar: '1' } },
@@ -668,7 +694,7 @@ function composer(running) {
   const say = h('textarea', { id: 'say', rows: 2, placeholder: 'Message your model…', value: P.draft[id] || '', dataset: { chat: id } });
   say.addEventListener('input', () => { P.draft[id] = say.value; });
   const thumbs = h('div', { class: 'thumbs' });
-  const sees = () => { const m = P.models.find((x) => x.name === P.chat?.model); return m ? m.vision : true; }; // unknown counts as yes
+  const sees = () => { if (P.chat?.auto) return P.models.some((x) => x.vision); const m = P.models.find((x) => x.name === P.chat?.model); return m ? m.vision : true; }; // unknown counts as yes
   const note = h('div', { class: 'muted' });
   const showThumbs = () => {
     clear(thumbs).append(...P.attach.map((url, i) => h('img', { src: url, title: 'Tap to remove', onclick: () => { P.attach.splice(i, 1); showThumbs(); } })));
@@ -701,7 +727,7 @@ function composer(running) {
     : h('button', { class: 'btn primary', onclick: () => attempt(async () => {
       if (!say.value.trim() && !P.attach.length && !P.docs.length) return;
       main.disabled = true;
-      try { await call('send', { chatId: id, text: say.value, images: P.attach.map((u) => u.split(',')[1]), fileIds: P.docs.map((d) => d.fileId), model: P.chat.model }); P.draft[id] = ''; say.value = ''; P.attach = []; P.docs = []; P.state = await call('state'); await openChat(id, false, ''); }
+      try { await call('send', { chatId: id, text: say.value, images: P.attach.map((u) => u.split(',')[1]), fileIds: P.docs.map((d) => d.fileId), model: P.chat.auto ? 'auto' : P.chat.model }); P.draft[id] = ''; say.value = ''; P.attach = []; P.docs = []; P.state = await call('state'); await openChat(id, false, ''); }
       finally { main.disabled = false; }
     }) }, 'Send');
   const panel = h('div', { class: 'stack' });
@@ -817,17 +843,18 @@ function fieldsOf(a) {
   const box = h('div', { class: 'stack', style: { display: 'none', marginTop: '8px' } }, title, ...extra, a.platform === 'instagram' ? h('div', { class: 'muted' }, 'Instagram Reels are always public.') : null);
   return { box, title, desc, read };
 }
-async function newPost(accounts) {
+async function newPost(accounts, clip) { // clip: a video already in the PC's Gallery
   P.editing = true;
   if (!P.models.length) await loadModels();
   const main = frame('New post', { back: viewQueue });
-  let uploadId = '', name = '';
+  let uploadId = '', name = '', made = '';
   const note = h('div', { class: 'muted' }, 'Choose a video from your phone.');
+  if (clip) { made = clip.file; name = clip.name; note.textContent = `“${clip.name}” from your Gallery. Choose another below if you want.`; note.dataset.fromGallery = '1'; }
   const pick = h('input', { type: 'file', accept: 'video/*', onchange: () => attempt(async () => {
     const f = pick.files[0];
     if (!f) return;
     uploadId = ''; send.disabled = true;
-    try { uploadId = (await upload(f, (n) => { note.textContent = `Sending to your PC… ${n}%`; })).uploadId; name = f.name; note.textContent = `${f.name} is on your PC.`; }
+    try { uploadId = (await upload(f, (n) => { note.textContent = `Sending to your PC… ${n}%`; })).uploadId; made = ''; name = f.name; note.textContent = `${f.name} is on your PC.`; }
     catch (e) { note.textContent = 'The video was not sent.'; throw e; }
     finally { send.disabled = false; }
   }) });
@@ -865,13 +892,13 @@ async function newPost(accounts) {
     }
   }) }, 'Suggest a time');
   const send = h('button', { class: 'btn primary wide', onclick: () => attempt(async () => {
-    if (!uploadId) throw new Error('Choose a video first.');
+    if (!uploadId && !made) throw new Error('Choose a video first.');
     const chosen = rows.filter((r) => r.on.checked);
     if (!chosen.length) throw new Error('Tick at least one account.');
     const at = time.value ? new Date(time.value).getTime() : Date.now();
     const list = chosen.map((r) => `${NAMES[r.a.platform]} · ${r.a.label}`).join(', ');
     if (!(await confirmBox(time.value ? 'Approve and queue?' : 'Post now?', `“${name}” will be uploaded to ${list}${time.value ? ' on ' + when(at) : ' right away'}.`, 'Approve', false))) return;
-    await call('queueAdd', { uploadId, when: at, targets: chosen.map((r) => ({ accountId: r.a.id, fields: r.read() })) });
+    await call('queueAdd', { uploadId, file: made, when: at, targets: chosen.map((r) => ({ accountId: r.a.id, fields: r.read() })) });
     viewQueue();
   }) }, 'Review and post');
   main.append(h('div', { class: 'stack' }, pick, note, ...rows.map((r) => r.el), about, model, draft, h('div', { class: 'muted' }, 'When (leave empty to post now)'), time, bestBtn, send));

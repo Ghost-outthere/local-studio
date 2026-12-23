@@ -48,10 +48,11 @@ const DEFAULTS = {
 let settings = null;
 const chatCache = new Map(); // id -> chat object (shared identity with the agent)
 let chatIndex = new Map(); // id -> meta
+let trashed = new Set(); // ids of chats in Recently deleted
 
 function init(dir) {
   root = dir;
-  for (const d of ['chats', 'skills', 'plugins']) fs.mkdirSync(path.join(root, d), { recursive: true });
+  for (const d of ['chats', 'deleted', 'skills', 'plugins']) fs.mkdirSync(path.join(root, d), { recursive: true });
   settings = null;
   chatCache.clear();
   chatIndex = new Map();
@@ -60,6 +61,8 @@ function init(dir) {
     const c = readJSON(path.join(root, 'chats', f), null);
     if (c && c.id) chatIndex.set(c.id, meta(c));
   }
+  trashed = new Set(fs.readdirSync(path.join(root, 'deleted')).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)).filter((id) => !chatIndex.has(id)));
+  sweepDeleted();
 }
 const p = (...a) => path.join(root, ...a);
 const dataDir = () => root;
@@ -97,7 +100,7 @@ const oneLine = (t) => String(t || '').replace(/```[\s\S]*?(```|$)/g, ' ').repla
 function meta(c) {
   const last = [...(c.messages || [])].reverse().find((m) => m.role === 'assistant' && m.content);
   return {
-    id: c.id, title: c.title, model: c.model, updated: c.updated, created: c.created,
+    id: c.id, title: c.title, model: c.model, ...(c.auto ? { auto: true } : {}), updated: c.updated, created: c.created,
     pinned: !!c.pinned, scheduleId: c.scheduleId || null,
     preview: last ? oneLine(last.content) : '',
     count: (c.messages || []).length,
@@ -124,19 +127,50 @@ function createChat(init = {}) {
     id: uid(), title: 'New chat', model: init.model || getSettings().defaultModel || '',
     system: '', messages: [], created: now, updated: now, pinned: false, toolsOff: [], ...init,
   };
+  if (c.model === 'auto') { c.auto = true; c.model = ''; } // Auto fills in the model it picks for each message
   chatCache.set(c.id, c);
   saveChat(c);
   return c;
 }
 function saveChat(c) {
+  // a reply that was still being written when its chat was deleted stays with the deleted chat
+  if (trashed.has(c.id)) { const f = trashFile(c.id), was = readJSON(f, null); if (was) writeJSON(f, { ...c, deletedAt: was.deletedAt }); return; }
   c.updated = Date.now();
   writeJSON(p('chats', c.id + '.json'), c);
   chatIndex.set(c.id, meta(c));
 }
+// ---- deleted chats wait 30 days before they are gone for good ----
+const KEEP_DELETED = 30 * 86400000;
+const trashFile = (id) => p('deleted', path.basename(String(id)) + '.json');
 function deleteChat(id) {
+  const c = getChat(id);
   chatCache.delete(id);
   chatIndex.delete(id);
+  if (c?.messages?.length) { writeJSON(trashFile(id), { ...c, deletedAt: Date.now() }); trashed.add(id); } // an empty chat has nothing to bring back
   try { fs.unlinkSync(p('chats', id + '.json')); } catch {}
+}
+function listDeleted() {
+  return [...trashed].map((id) => readJSON(trashFile(id), null)).filter((c) => c && c.id)
+    .map((c) => ({ ...meta(c), deletedAt: c.deletedAt || 0, goneAt: (c.deletedAt || 0) + KEEP_DELETED })).sort((a, b) => b.deletedAt - a.deletedAt);
+}
+function putBack(id) {
+  const c = trashed.has(id) && readJSON(trashFile(id), null);
+  if (!c) return null;
+  const { deletedAt, ...out } = c;
+  if (chatIndex.has(out.id)) out.id = uid(); // a backup brought it back already: keep both
+  importChat(out);
+  eraseDeleted(id);
+  return out;
+}
+function eraseDeleted(id) {
+  if (!trashed.has(id)) return false;
+  fs.rmSync(trashFile(id), { force: true });
+  return trashed.delete(id);
+}
+function sweepDeleted(now = Date.now()) {
+  let n = 0;
+  for (const id of [...trashed]) { const c = readJSON(trashFile(id), null); if (c && now - (c.deletedAt || 0) > KEEP_DELETED && eraseDeleted(id)) n++; }
+  return n;
 }
 
 // ---- simple collections ----
@@ -149,6 +183,6 @@ const saveModelCache = (o) => writeJSON(p('model-cache.json'), o);
 
 module.exports = { oneLine,
   init, uid, dataDir, p, readJSON, writeJSON, getSettings, setSettings,
-  listChats, getChat, createChat, importChat, saveChat, deleteChat,
+  listChats, getChat, createChat, importChat, saveChat, deleteChat, listDeleted, putBack, eraseDeleted, sweepDeleted,
   connectors, saveConnectors, schedules, saveSchedules, modelCache, saveModelCache,
 };

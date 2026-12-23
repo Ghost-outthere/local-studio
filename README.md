@@ -2,14 +2,15 @@
 
 Desktop chat app for every model in your local Ollama install.
 
-- **Model dropdown** â€“ all installed models, searchable, with vision / tools / thinking badges and memory warnings.
-- **Separate chats** â€“ one JSON file per chat, own model, system prompt and connector set.
-- **Connectors** â€“ built-in Time, Web, Files, Shell plus any MCP server (stdio or HTTP). Actions ask for approval.
-- **Skills** â€“ SKILL.md folders; use `/skill-name` in a message or let tool-capable models load them.
-- **Plugins** â€“ folders bundling skills + connectors (own `plugin.json` or Claude-style layout).
-- **Library (RAG)** â€“ index folders/PDF/DOCX/text/code with a local embedding model; attach libraries per chat (or per schedule) and answers cite their sources.
-- **Voice** â€“ dictate with the mic (Windows offline recognizer or any audio-capable Ollama model such as gemma4) and have replies read aloud.
-- **Schedules** â€“ interval / daily / weekly / once; every run becomes its own chat; lives in the tray.
+- **Model dropdown** – all installed models, searchable, with vision / tools / thinking badges and memory warnings.
+- **Auto** – the first entry in the model menu picks a model for each message: a quick one for simple questions, one that can see for pictures, your big one for hard questions. It prefers what is loaded already, says under each answer which model it was and why, and never picks a cloud model by itself. Settings → *Models for tasks* sets your own choices.
+- **Separate chats** – one JSON file per chat, own model, system prompt and connector set.
+- **Connectors** – built-in Time, Web, Files, Shell plus any MCP server (stdio or HTTP). Actions ask for approval.
+- **Skills** – SKILL.md folders; use `/skill-name` in a message or let tool-capable models load them.
+- **Plugins** – folders bundling skills + connectors (own `plugin.json` or Claude-style layout).
+- **Library (RAG)** – index folders/PDF/DOCX/text/code with a local embedding model; attach libraries per chat (or per schedule) and answers cite their sources.
+- **Voice** – dictate with the mic (Windows offline recognizer or any audio-capable Ollama model such as gemma4) and have replies read aloud.
+- **Schedules** – interval / daily / weekly / once; every run becomes its own chat; lives in the tray.
 
 Run: double-click `A. I. Studio.vbs`, or `npm start`. Test: see `test/e2e.js`
 (`LS_TEST=test/e2e.js LS_DATA=<tmp> electron .`). Data lives in `%APPDATA%\LocalStudio`.
@@ -21,6 +22,7 @@ Run: double-click `A. I. Studio.vbs`, or `npm start`. Test: see `test/e2e.js`
 - **Memory & prompts** (left bar): facts every chat should know, and prompts you reuse. Click the bulb under a message to remember it.
 - **Search**: the sidebar search looks inside messages; **Ctrl+F** finds text in the open chat; **Ctrl+K** opens a command palette for chats, models, prompts and screens.
 - **Star** messages and jump between them, or **branch** a chat from any message. Code blocks have Copy and Save.
+- **Recently deleted** – deleted chats stay for 30 days and can be put back.
 - **Compare**: send one prompt to up to three models and read the answers side by side, with speed numbers. Models on your PC take turns, so each runs at its full speed.
 - **Usage**: replies, tokens and average speed per model, from your own chats.
 - **Backup / restore** in Settings, and a **starter skills** browser on the Skills screen.
@@ -36,7 +38,7 @@ Run: double-click `A. I. Studio.vbs`, or `npm start`. Test: see `test/e2e.js`
 
 ## Installer and auto-update
 
-Build the installer: `npm run dist` â†’ `dist/AI-Studio-Setup-<version>.exe` (+ `latest.yml`, `.blockmap`).
+Build the installer: `npm run dist` → `dist/AI-Studio-Setup-<version>.exe` (+ `latest.yml`, `.blockmap`).
 
 **Publishing an update** (feed = the GitHub releases of https://github.com/Ghost-outthere/local-studio, already set as the default)
 1. Bump `version` in `package.json` and run `npm run dist`.
@@ -74,6 +76,9 @@ Options: an OV/EV code-signing certificate from a CA; Azure Trusted Signing; or 
 ## Newer features
 
 - **Images with ComfyUI** – type `/image a red fox in snow` in any chat (or turn on *Images (ComfyUI)* under Connectors so a model can call it). Settings → ComfyUI holds the address, the ComfyUI folder (so A. I. Studio can start it), the default model and image size. GPU memory is freed around each image.
+- **Change only a part of a picture** – under a picture, *Change…* → *Paint only a part*: brush over it or draw a line around it (with a finger on the phone), then say what should be there, or say nothing to remove it. Everything you did not paint stays exactly the same. Needs Flux 2 Klein 4B or Flux Kontext in ComfyUI.
+- **Continue a clip** – *Continue…* under a video makes the next few seconds from its last picture and joins the two.
+- **Clip editor** – Create → *Clip editor*, on the PC and the phone: trim, join, make upright (9:16), add captions (typed, or heard from the video) and music. Your own videos are never changed; the finished clip goes to the Gallery or the Post queue. Needs ffmpeg.
 - **Work in a folder** – + menu → *Work in a folder*. The model can list, read, search and edit files there; edits and writes ask first.
 - **Run code** – Python, JavaScript and PowerShell code blocks have a *Run* button (asks first, 30 s limit, temp folder).
 - **Per-chat settings** – the gear in a chat sets temperature, context length and thinking for that chat only.

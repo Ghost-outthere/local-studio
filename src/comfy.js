@@ -7,7 +7,7 @@ const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const store = require('./store');
 const ollama = require('./ollama');
-const edits = require('./edits');
+const edits = require('./edits'), mask = require('./mask');
 
 const cfg = () => {
   const s = store.getSettings();
@@ -209,7 +209,7 @@ async function available() {
 async function presets() {
   const { all, ed } = await available();
   const pub = (x) => ({ id: x.id, label: x.label });
-  return { image: all.filter((x) => x.kind === 'image').map(pub), video: all.filter((x) => x.kind === 'video').map(pub), ...Object.fromEntries(edits.OPS.map((op) => [op, ed.filter((x) => x.op === op).map(pub)])) };
+  return { image: all.filter((x) => x.kind === 'image').map(pub), video: all.filter((x) => x.kind === 'video').map(pub), ...Object.fromEntries(edits.CHANGES.map((op) => [op, ed.filter((x) => x.op === (op === 'continue' ? 'animate' : op)).map(pub)])) };
 }
 // Video models for the model picker: live when ComfyUI is running, otherwise the last list we saw.
 async function videoModels() {
@@ -271,19 +271,23 @@ function follow(wf, clientId, tell) {
 }
 // a picture from the images folder, put in ComfyUI's temporary folder so a workflow can read it
 async function lend(file) {
-  const p = filePath(file);
+  const p = path.isAbsolute(file) ? file : filePath(file);
   if (!/\.(png|jpe?g|webp)$/i.test(p) || !fs.existsSync(p)) throw new Error('That picture is no longer on the PC.');
+  const { nativeImage } = require('electron'), size = nativeImage.createFromPath(p).getSize();
+  return { image: await hand('aistudio-' + path.basename(p), fs.readFileSync(p)), ...size };
+}
+async function hand(name, buf) {
   const fd = new FormData();
-  fd.append('image', new Blob([fs.readFileSync(p)]), 'aistudio-' + path.basename(p)); fd.append('type', 'temp'); fd.append('overwrite', 'true');
+  fd.append('image', new Blob([buf]), name); fd.append('type', 'temp'); fd.append('overwrite', 'true');
   const r = await api('/upload/image', { method: 'POST', body: fd }, 60000);
   if (!r.ok) throw new Error('ComfyUI would not take the picture (HTTP ' + r.status + ').');
-  const j = await r.json(), { nativeImage } = require('electron'), size = nativeImage.createFromPath(p).getSize();
-  return { image: `${j.subfolder ? j.subfolder + '/' : ''}${j.name} [${j.type || 'temp'}]`, ...size };
+  const j = await r.json();
+  return `${j.subfolder ? j.subfolder + '/' : ''}${j.name} [${j.type || 'temp'}]`;
 }
 
 const jobFor = (ask, chatId) => {
-  const kind = ask.op === 'animate' ? 'video' : ask.kind || 'image', prompt = String(ask.prompt || '').slice(0, 200);
-  const about = ask.op === 'upscale' ? 'Making a picture larger' : (ask.op === 'edit' ? 'Changing a picture' : kind === 'video' ? 'Making a video' : 'Making a picture') + (prompt ? ': ' + prompt : '');
+  const kind = ['animate', 'continue'].includes(ask.op) ? 'video' : ask.kind || 'image', prompt = String(ask.prompt || '').slice(0, 200);
+  const about = ask.op === 'upscale' ? 'Making a picture larger' : (ask.op === 'continue' ? 'Continuing a clip' : ask.op === 'edit' ? 'Changing a picture' : kind === 'video' ? 'Making a video' : 'Making a picture') + (prompt ? ': ' + prompt : '');
   return { kind, op: ask.op || '', prompt, about, pct: 0, eta: 0, stage: 'Getting ready', since: Date.now(), chatId: chatId || '' };
 };
 // said before the graphics card is freed and ComfyUI is started, so the wait shows as work; call the result when it is over
@@ -301,13 +305,22 @@ async function generate(ask, opts = {}) {
   catch (e) { throw refused(e) || /ECONNRESET|UND_ERR_SOCKET/.test(netCode(e)) ? gone(mine.kind) : e; }
   finally { if (job === mine) job = null; }
 }
-async function make({ kind = 'image', op = '', source = '', prompt, negative = '', width, height, steps, seed, preset, frames }, { signal, onStatus, keep, tell } = {}) {
+// only the part that was painted over: cut out, changed, and laid back
+async function repaint(pr, v, { prompt, seed, src, paint }) {
+  if (!src.width || !src.height) throw new Error('This kind of picture cannot be painted on. Save it as a PNG or JPEG and add it again.');
+  const box = mask.area(paint, src.width, src.height), { width, height } = edits.fitCut(box, pr), remove = mask.removes(prompt);
+  const field = await hand(`aistudio-paint-${crypto.randomUUID()}.png`, mask.png(mask.raster(paint, src.width, src.height, box, width, height, box.painted * mask.room(remove)), width, height));
+  return pr.paint({ prompt: remove ? edits.REMOVE : prompt, seed, image: src.image, mask: field, box, width, height, remove, grow: 24 }, v);
+}
+async function make({ kind = 'image', op = '', source = '', prompt, negative = '', width, height, steps, seed, preset, frames, still, paint }, { signal, onStatus, keep, tell } = {}) {
   const c = cfg();
   if (!c.enabled) throw new Error('ComfyUI is turned off in Settings.');
   prompt = String(prompt || '').trim();
+  const asked = op; if (op === 'continue') op = 'animate'; // the last picture of the clip comes along as `still`
   if (op && !edits.OPS.includes(op)) throw new Error('Unknown kind of change.');
   if (!prompt && op === 'animate') prompt = 'Subtle, natural movement. The camera moves slowly.';
-  if (!prompt && op !== 'upscale') throw new Error('Describe what you want.');
+  paint = op === 'edit' ? mask.check(paint) : null;
+  if (!prompt && op !== 'upscale' && !paint) throw new Error('Describe what you want.');
   const isVideo = op ? op === 'animate' : kind === 'video';
   const t0 = Date.now();
   if (!(await status()).running) await start(onStatus, signal);
@@ -324,11 +337,11 @@ async function make({ kind = 'image', op = '', source = '', prompt, negative = '
   const nFrames = isVideo ? (() => { const f = Math.max(9, Math.min(161, Math.round(((frames || pr.frames) - 1) / 4) * 4 + 1)); return f; })() : 1;
   seed = Number.isFinite(+seed) && seed !== undefined && seed !== null && seed !== '' ? Math.floor(+seed) : crypto.randomInt(0, 2 ** 31);
   if (c.free) await freeLlmMemory(onStatus);
-  const src = op ? await lend(source) : null;
+  const src = op ? await lend(asked === 'continue' ? still : source) : null;
   if (op) ({ width: w, height: h } = edits.fit(op, src, pr));
-  const wf = pr.build({ prompt, negative, width: w, height: h, steps, seed, frames: nFrames, image: src?.image }, v);
+  const wf = paint ? await repaint(pr, v, { prompt, seed, src, paint }) : pr.build({ prompt, negative, width: w, height: h, steps, seed, frames: nFrames, image: src?.image }, v);
   const clientId = 'ai-studio-' + crypto.randomUUID();
-  onStatus?.(op === 'upscale' ? `Making it larger (${w}×${h})…` : op === 'edit' ? `Changing the picture with ${pr.label}…` : isVideo
+  onStatus?.(op === 'upscale' ? `Making it larger (${w}×${h})…` : op === 'edit' ? `Changing ${paint ? 'the painted part' : 'the picture'} with ${pr.label}…` : isVideo
     ? `Making a ${(nFrames / pr.fps).toFixed(1)}s video with ${pr.label} (${w}×${h})… this can take 10–30 minutes on a graphics card with limited memory. You can keep using A. I. Studio meanwhile.`
     : `Generating with ${pr.label} (${w}×${h})… the first image also loads the model, which can take a while.`);
   const unfollow = follow(wf, clientId, tell);
@@ -371,7 +384,7 @@ async function make({ kind = 'image', op = '', source = '', prompt, negative = '
   const file = crypto.randomUUID() + (isVideo ? '.mp4' : '.png');
   fs.writeFileSync(path.join(imgDir(), file), Buffer.from(await vr.arrayBuffer()));
   if (c.free && !keep) freeModels().catch(() => {}); // a warm session keeps the model for the next picture
-  return { file, kind: isVideo ? 'video' : 'image', prompt, negative, width: w, height: h, seed, preset: pr.id, label: pr.label, checkpoint: pr.ckpt || pr.label, frames: isVideo ? nFrames : undefined, secs: isVideo ? +(nFrames / pr.fps).toFixed(1) : undefined, ms: Date.now() - t0, ...(op ? { op, source: path.basename(source) } : {}) };
+  return { file, kind: isVideo ? 'video' : 'image', prompt, negative, width: w, height: h, seed, preset: pr.id, label: pr.label, checkpoint: pr.ckpt || pr.label, frames: isVideo ? nFrames : undefined, secs: isVideo ? +(nFrames / pr.fps).toFixed(1) : undefined, ms: Date.now() - t0, ...(op ? { op: asked, source: path.basename(source) } : {}), ...(paint ? { paint, width: src.width, height: src.height } : {}) };
   } finally { unfollow(); }
 }
 

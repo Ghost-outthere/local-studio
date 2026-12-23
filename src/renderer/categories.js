@@ -145,3 +145,4 @@ function modelCategories(m) {
   if (!out.length || !out.includes('code')) out.unshift('chat');
   return out;
 }
+if (typeof module !== 'undefined') module.exports = { modelCategories }; // the automatic choice sorts models the same way

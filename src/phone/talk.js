@@ -80,7 +80,7 @@ const Talk = {
     if (/^(stop listening|stop talking|goodbye|good bye|end (the )?conversation)[.!]?$/i.test(words)) return Talk.stop();
     Object.assign(t, { text: '', queued: 0, over: false, spoke: false, muted: false, sentAt: Date.now() });
     Talk.show('wait', 'Thinking…');
-    try { await call('send', { chatId: t.id, text: words, images: [], fileIds: [], model: P.chat?.model }); if (!P.state.running.includes(t.id) && !t.over) P.state.running.push(t.id); }
+    try { await call('send', { chatId: t.id, text: words, images: [], fileIds: [], model: P.chat?.auto ? 'auto' : P.chat?.model }); if (!P.state.running.includes(t.id) && !t.over) P.state.running.push(t.id); }
     catch (e) { if (Talk.on === t) { Talk.show('rest', e.message + ' Tap the circle to try again.'); } }
   },
   // say whatever is complete so far; at the end, say the rest

@@ -30,7 +30,7 @@ let chatsBusy = false;
 async function refreshChats() {
   if (chatsBusy) return;
   chatsBusy = true;
-  try { S.chats = await api('chats:list'); } finally { chatsBusy = false; }
+  try { S.chats = await api('chats:list'); S.deleted = (await api('chats:deleted')).length; } finally { chatsBusy = false; }
   showTitle();
   renderSidebar();
 }
@@ -60,7 +60,8 @@ function renderSidebar() {
   const q = S.search.trim().toLowerCase();
   const chats = S.chats.filter((c) => !q || c.title.toLowerCase().includes(q) || c.preview.toLowerCase().includes(q));
   const hits = q.length >= 2 ? (S.hits || []).filter((x) => !chats.some((c) => c.id === x.id)) : [];
-  if (!chats.length && !hits.length) { list.append(h('div', { class: 'faint', style: { padding: '14px 10px', fontSize: '13px' } }, q ? 'No chats match.' : 'No chats yet.')); return; }
+  const bin = !q && S.deleted ? h('button', { class: 'binlink', dataset: { deletedOpen: '1' }, onclick: deletedModal }, icon('trash', 13), ` Recently deleted (${S.deleted})`) : null;
+  if (!chats.length && !hits.length) { list.append(h('div', { class: 'faint', style: { padding: '14px 10px', fontSize: '13px' } }, q ? 'No chats match.' : 'No chats yet.')); if (bin) list.append(bin); return; }
   if (hits.length) {
     list.append(h('div', { class: 'group-label' }, 'Found inside messages'));
     for (const x of hits) list.append(h('div', { class: 'chat-item', onclick: () => openFromSearch(x.id, S.search.trim()), title: x.title },
@@ -81,7 +82,7 @@ function renderSidebar() {
     list.append(h('div', { class: 'group-label clickable', dataset: { group: g, shut: shut ? '1' : '' }, role: 'button', tabindex: '0', title: shut ? 'Show these chats' : 'Fold these chats away', onclick: () => { const f = foldedGroups(); f.has(g) ? f.delete(g) : f.add(g); saveFolded(f); renderSidebar(); }, onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click(); } } }, icon(shut ? 'right' : 'down', 11), g, shut ? h('span', { class: 'gcount' }, String(groups.get(g).length)) : null));
     if (shut) continue;
     for (const c of groups.get(g)) {
-      const m = modelByName(c.model);
+      const m = modelByName(modelOf(c));
       const item = h('div', { class: 'chat-item' + (S.view === 'chat' && c.id === S.chatId ? ' active' : ''), onclick: () => openChat(c.id), title: c.title },
         c.scheduleId ? icon('clock', 14) : null,
         h('div', { class: 'body' }, h('div', { class: 't' }, c.title), h('div', { class: 's' }, m ? m.display : c.model || 'no model')),
@@ -92,6 +93,28 @@ function renderSidebar() {
       list.append(item);
     }
   }
+  if (bin) list.append(bin);
+}
+
+// chats that were deleted in the last 30 days
+async function deletedModal() {
+  const list = h('div', { dataset: { deletedList: '1' }, style: { display: 'grid', gap: '6px', maxHeight: '56vh', overflow: 'auto' } });
+  const all = h('button', { class: 'btn danger', dataset: { deletedAll: '1' }, onclick: async () => { if (!(await confirmBox('Remove all of these for good?', 'These chats cannot be brought back afterwards.', 'Remove all', true))) return; await api('chats:erase', { all: true }); await draw(); await refreshChats(); } }, 'Remove all for good');
+  const draw = async () => {
+    const items = await api('chats:deleted');
+    clear(list); all.hidden = !items.length;
+    if (!items.length) list.append(h('div', { class: 'muted' }, 'Nothing here. Chats you delete wait here for 30 days.'));
+    for (const c of items) {
+      const days = Math.max(1, Math.ceil((c.goneAt - Date.now()) / 86400000));
+      const act = (fn) => async (e) => { const b = e.currentTarget; b.disabled = true; try { await fn(); } catch (er) { toast(cleanErr(er), 'err'); } await draw(); await refreshChats(); };
+      list.append(h('div', { class: 'card row', dataset: { deletedChat: c.id }, style: { padding: '10px 12px', gap: '8px' } },
+        h('div', { style: { flex: 1, minWidth: 0 } }, h('b', { class: 'one' }, c.title), h('div', { class: 'faint one', style: { fontSize: '12.5px' } }, `${c.count} message${c.count === 1 ? '' : 's'} · deleted ${ago(c.deletedAt)} · ${days} day${days === 1 ? '' : 's'} left`)),
+        h('button', { class: 'btn', dataset: { putBack: c.id }, onclick: act(async () => { const r = await api('chats:putBack', { id: c.id }); toast(`“${r.title}” is back in your chats.`); }) }, 'Put back'),
+        h('button', { class: 'btn danger', dataset: { eraseChat: c.id }, title: 'Remove for good', onclick: async (e) => { const go = act(() => api('chats:erase', { id: c.id })); const ev = { currentTarget: e.currentTarget }; if (await confirmBox('Remove this chat for good?', `“${c.title}” cannot be brought back afterwards.`, 'Remove', true)) go(ev); } }, icon('trash', 14))));
+    }
+  };
+  await draw();
+  modal({ title: 'Recently deleted', body: h('div', { style: { display: 'grid', gap: '12px' } }, list, h('div', {}, all)), wide: true, buttons: [{ label: 'Close' }] });
 }
 
 // page, icon, name, count, and the group it sits in ('' = always on show)
@@ -102,6 +125,7 @@ const NAV = [
   ['library', 'book', 'Library', () => S.library.length || '', 'chat'],
   ['compare', 'branch', 'Compare', () => '', 'chat'],
   ['gallery', 'image', 'Gallery', () => '', 'create'],
+  ['clips', 'film', 'Clip editor', () => '', 'create'],
   ['queue', 'send', 'Post queue', () => S.queued || '', 'create'],
   ['schedules', 'clock', 'Schedules', () => S.activeSchedules || '', 'auto'],
   ['connectors', 'plug', 'Connectors', () => S.connectors.filter((c) => c.enabled).length || '', 'auto'],
@@ -167,7 +191,7 @@ function renderNav() {
   put(item(all.at(-1)));
 }
 
-const VIEWS = { home: () => viewHome(), gallery: () => viewGallery(), search: () => viewSearch(), audit: () => viewAudit(), queue: () => viewQueue(), usage: () => viewUsage(), compare: () => viewCompare(), notes: () => viewNotes(), schedules: () => viewSchedules(), library: () => viewLibrary(), connectors: () => viewConnectors(), skills: () => viewSkills(), plugins: () => viewPlugins(), models: () => viewModels(), settings: () => viewSettings() };
+const VIEWS = { home: () => viewHome(), gallery: () => viewGallery(), clips: () => viewClips(), search: () => viewSearch(), audit: () => viewAudit(), queue: () => viewQueue(), usage: () => viewUsage(), compare: () => viewCompare(), notes: () => viewNotes(), schedules: () => viewSchedules(), library: () => viewLibrary(), connectors: () => viewConnectors(), skills: () => viewSkills(), plugins: () => viewPlugins(), models: () => viewModels(), settings: () => viewSettings() };
 async function openFromSearch(id, q) {
   await openChat(id);
   setTimeout(() => { try { window.getSelection().removeAllRanges(); window.find(q, false, false, true); } catch {} }, 250);
@@ -205,6 +229,7 @@ async function go(view) {
 
   window.ls.on('chat:event', onChatEvent);
   window.ls.on('compare:event', onCompareEvent);
+  window.ls.on('clips:event', onClipEvent);
   window.ls.on('tool:request', onToolRequest);
   window.ls.on('models:pull', onPullEvent);
   window.ls.on('library:progress', (e) => onLibraryProgress(e));
@@ -381,7 +406,7 @@ async function openPalette() {
     if (S.view !== 'chat') { if (S.chatId) await openChat(S.chatId); else await newChat(); }
     C.ta.value = (C.ta.value ? C.ta.value + '\n' : '') + p.text; autosize(); C.ta.focus();
   });
-  for (const c of S.chats) add('Chat', c.title, (modelByName(c.model)?.display || c.model || ''), () => openChat(c.id));
+  for (const c of S.chats) add('Chat', c.title, (modelByName(modelOf(c))?.display || c.model || ''), () => openChat(c.id));
   const input = h('input', { placeholder: 'Type a command, chat, model or prompt…', spellcheck: false, autocomplete: 'off' });
   const list = h('div', { class: 'pal-list' });
   const back = h('div', { id: 'palette', class: 'backdrop', style: { alignItems: 'flex-start', paddingTop: '14vh' } }, h('div', { class: 'palette' }, input, list));

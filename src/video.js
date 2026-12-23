@@ -147,4 +147,4 @@ async function watch(link, { signal, canSee } = {}) {
   }
 }
 
-module.exports = { watch, parseCaptions, checkUrl };
+module.exports = { watch, parseCaptions, checkUrl, audioModel };

@@ -10,11 +10,14 @@ let C = {}; // refs to the current chat view's elements
 
 // ComfyUI video presets show up in the picker as "models"; picking one turns the chat into a video chat.
 const videoModelObjs = () => (S.videoModels || []).map((v) => ({ name: 'comfy::' + v.id, display: v.label.replace(/\s*\(video\)\s*$/i, ''), chat: true, video: true, family: 'ComfyUI', params: '', quant: '', caps: ['video', 'comfyui'], tools: false, vision: false, thinking: false, size: 0, sizeGB: 0, sizeLabel: 'video', ctx: 0 }));
-const modelByName = (n) => S.models.find((m) => m.name === n) || S.models.find((m) => m.name === n + ':latest') || (String(n).startsWith('comfy::') ? videoModelObjs().find((m) => m.name === n) : undefined);
+// "Auto" stands in the menu like a model; which one answers is decided for each message
+const autoModel = () => ({ name: 'auto', display: 'Auto', auto: true, chat: true, params: '', quant: '', family: '', caps: [], tools: true, thinking: true, vision: S.models.some((m) => m.vision && m.chat), size: 0, sizeGB: 0, ctx: 0, sizeLabel: '' });
+const modelOf = (chat) => (chat.auto ? 'auto' : chat.model);
+const modelByName = (n) => n === 'auto' ? autoModel() : S.models.find((m) => m.name === n) || S.models.find((m) => m.name === n + ':latest') || (String(n).startsWith('comfy::') ? videoModelObjs().find((m) => m.name === n) : undefined);
 const chatModels = () => S.models.filter((m) => m.chat);
 
 function pickDefaultModel() {
-  const ok = (n) => { const m = modelByName(n); return m && m.chat && !m.video ? m.name : null; };
+  const ok = (n) => { const m = modelByName(n); return m && m.chat && !m.video && !m.auto ? m.name : null; };
   const recent = (S.settings.recentModels || []).map(ok).find(Boolean);
   if (S.settings.defaultModel && ok(S.settings.defaultModel)) return S.settings.defaultModel;
   if (recent) return recent;
@@ -43,10 +46,10 @@ function badges(m) {
 }
 const modelSub = (m) => [m.params, m.quant, m.ctx ? Math.round(m.ctx / 1024) + 'K ctx' : ''].filter(Boolean).join(' · ');
 
-function openModelPicker(anchor, { current, onPick, video = false }) {
+function openModelPicker(anchor, { current, onPick, video = false, auto = false }) {
   const input = h('input', { placeholder: `Search ${chatModels().length} models… (try "vision" or "tools")`, autocomplete: 'off', spellcheck: false });
   const list = h('div', { class: 'picker-list' });
-  const TASKS = [['coding', 'Coding'], ['writing', 'Writing'], ['vision', 'Vision'], ['fast', 'Quick']];
+  const TASKS = [['coding', 'Coding'], ['writing', 'Writing'], ['vision', 'Vision'], ['fast', 'Quick'], ['hard', 'Hard questions']];
   const tm = S.settings.taskModels || {};
   const taskRow = TASKS.some(([k]) => tm[k] && modelByName(tm[k])) ? h('div', { class: 'picker-tasks' }, TASKS.filter(([k]) => tm[k] && modelByName(tm[k])).map(([k, lbl]) => h('button', { class: 'chip', title: modelByName(tm[k]).display, onclick: () => pick(modelByName(tm[k])) }, lbl))) : null;
   const catRow = h('div', { class: 'picker-cats' });
@@ -78,6 +81,10 @@ function openModelPicker(anchor, { current, onPick, video = false }) {
     const groups = CATEGORIES.map(([k, label]) => [k, label, all.filter((m) => modelCategories(m).includes(k))]).filter((g) => g[2].length);
     if (cat !== 'all' && !groups.some((g) => g[0] === cat)) cat = 'all';
     clear(catRow).append(...[['all', 'All'], ...groups].map(([k, label]) => h('button', { class: 'chip' + (cat === k ? ' on' : ''), onclick: () => { cat = k; render(); sel = 0; hi(); input.focus(); } }, label)));
+    if (auto && cat === 'all' && terms.every((t) => 'auto automatic choose'.includes(t))) {
+      const m = autoModel(), b = h('button', { class: 'pick' + (current === 'auto' ? ' cur' : ''), dataset: { pickAuto: '1' }, onclick: () => pick(m) }, h('div', { class: 'main' }, h('div', { class: 'nm' }, 'Auto'), h('div', { class: 'sub' }, 'Picks a model for each message: quick, one that can see, or your big one')), h('div', { class: 'tags' }, h('span', { class: 'tag' }, icon('sparkles', 14))));
+      rows.push({ el: b, m }); list.append(b);
+    }
     if (cat === 'all' && pins.length) list.append(h('div', { class: 'picker-group' }, 'Pinned'), ...pins.map(row));
     if (!q && cat === 'all') {
       const rec = (S.settings.recentModels || []).map(modelByName).filter((m) => m && m.chat);
@@ -137,7 +144,7 @@ async function openChat(id) {
 async function newChat() {
   const reuse = S.chats.find((c) => c.count === 0 && !c.scheduleId);
   if (reuse) return openChat(reuse.id);
-  const c = await api('chats:create', { model: pickDefaultModel() });
+  const c = await api('chats:create', { model: S.settings.defaultModel === 'auto' ? 'auto' : pickDefaultModel() });
   await refreshChats();
   return openChat(c.id);
 }
@@ -151,7 +158,7 @@ function renderChat() {
   C.title = h('input', { class: 'title-edit', value: chat.title, title: 'Rename chat', spellcheck: false });
   C.title.addEventListener('change', async () => { const t = C.title.value.trim() || 'New chat'; chat.title = t; await api('chats:update', { id: chat.id, patch: { title: t } }); refreshChats(); });
   C.title.addEventListener('keydown', (e) => { if (e.key === 'Enter') C.title.blur(); });
-  C.modelBtn = modelButton(chat.model, () => openModelPicker(C.modelBtn, { current: chat.model, onPick: setModel, video: true }));
+  C.modelBtn = modelButton(modelOf(chat), () => openModelPicker(C.modelBtn, { current: modelOf(chat), onPick: setModel, video: true, auto: true }));
   C.toolsBtn = h('button', { class: 'tool-chip', onclick: () => toolsPopover(C.toolsBtn) });
   C.docsBtn = h('button', { class: 'tool-chip', onclick: () => docsPopover(C.docsBtn) });
   C.projBtn = h('button', { class: 'tool-chip', title: 'Project folder for this chat', onclick: () => menu(C.projBtn, [
@@ -226,7 +233,7 @@ function showTitle() {
 
 function syncControls() {
   if (!C.send) return;
-  const chat = S.chat, m = modelByName(chat.model);
+  const chat = S.chat, m = modelByName(modelOf(chat));
   const busy = S.running.has(chat.id);
   clear(C.send).append(icon(busy ? 'stop' : 'send', 18));
   C.send.classList.toggle('stop', busy);
@@ -256,19 +263,19 @@ function syncControls() {
   const th = chat.think ?? S.settings.think;
   clear(C.thinkBtn).append(icon('bulb', 14), th ? 'Thinking on' : 'Thinking off');
   C.thinkBtn.classList.toggle('on', !!th);
-    C.info.textContent = m && m.cloud ? '' : m ? `${m.display} · ${m.sizeLabel || fmtSize(m.sizeGB)}` : '';
+    C.info.textContent = m && m.cloud ? '' : m?.auto ? (chat.model ? 'Last answer: ' + (modelByName(chat.model)?.display || chat.model) : 'Picks a model for each message') : m ? `${m.display} · ${m.sizeLabel || fmtSize(m.sizeGB)}` : '';
   const used = ctxUsed(chat), cap = ctxCap(m);
   if (cap && used > 200) {
     const pct = used / cap;
     C.info.append(' · ', h('span', { title: `About ${used.toLocaleString()} of ${cap.toLocaleString()} tokens of context used. When it's full, older messages are summarised.`, style: { color: pct > 0.85 ? 'var(--danger)' : pct > 0.6 ? 'var(--warn, #c98a00)' : '' } }, `${used >= 1000 ? (used / 1000).toFixed(1) + 'k' : used} / ${cap >= 1000 ? Math.round(cap / 1000) + 'k' : cap} ctx`));
   }
-  clear(C.modelBtn).append(...modelButton(chat.model, () => {}).childNodes);
+  clear(C.modelBtn).append(...modelButton(modelOf(chat), () => {}).childNodes);
 }
 
 async function setModel(m) {
-  S.chat.model = m.name;
+  S.chat.auto = !!m.auto; if (!m.auto) S.chat.model = m.name; else if (String(S.chat.model).startsWith('comfy::')) S.chat.model = '';
   await api('chats:update', { id: S.chat.id, patch: { model: m.name } });
-  if (!m.video) { const r = (S.settings.recentModels || []).filter((x) => x !== m.name); S.settings.recentModels = [m.name, ...r].slice(0, 8); }
+  if (!m.video && !m.auto) { const r = (S.settings.recentModels || []).filter((x) => x !== m.name); S.settings.recentModels = [m.name, ...r].slice(0, 8); }
   syncControls();
   refreshChats();
   if (m.fit === 'nofit') toast(`${m.display} is bigger than your memory — it will probably fail to load.`, 'err');
@@ -294,7 +301,7 @@ function editSystem() {
 
 async function toolsPopover(anchor) {
   S.connectors = await api('connectors:list');
-  const m = modelByName(S.chat.model);
+  const m = modelByName(modelOf(S.chat));
   const off = new Set(S.chat.toolsOff || []);
   const body = h('div', { style: { padding: '12px 14px', width: '330px' } });
   if (m && !m.tools) body.append(h('p', { class: 'notice' }, `${m.display} can't use tools. Switch to a model with the wrench badge to use connectors and skills.`));
@@ -426,7 +433,7 @@ function openAddMenu() {
   const item = (ic, label, sub, fn, extra) => h('button', { class: 'pick', onclick: () => { closePopover(); fn(); } },
     h('div', { style: { width: '22px', display: 'flex', justifyContent: 'center', color: 'var(--muted)' } }, icon(ic, 17)),
     h('div', { class: 'main' }, h('div', { class: 'nm' }, label), sub ? h('div', { class: 'sub' }, sub) : null), extra || null);
-  const m = modelByName(S.chat.model);
+  const m = modelByName(modelOf(S.chat));
   const list = h('div', { class: 'picker-list', style: { width: '300px' } },
     item('file', 'Add files', 'Text, code, PDF, Word…', () => pickFiles('files')),
     item('folder', 'Add folder', S.chat.project ? 'Now: ' + S.chat.project.split(/[\\/]/).pop() + ' · click to change' : 'The model can read, search and edit everything in it', () => pickProject()),
@@ -521,7 +528,7 @@ function pickImages() {
 async function addImage(file) {
   if (!file) return;
   if (file.size > 12 * 1024 * 1024) return toast('Image is larger than 12 MB.', 'err');
-  const m = modelByName(S.chat.model);
+  const m = modelByName(modelOf(S.chat));
   if (m && !m.vision) toast(`${m.display} can't see images. Pick a model with the eye badge.`, 'err');
   let blob = file;
   if (!/^image\/(png|jpeg)$/.test(file.type)) {
@@ -594,10 +601,10 @@ async function sendMessage() {
   const chat = S.chat;
   let text = C.ta.value.trim();
   if (!text && !S.attach.length && !S.files.length) return;
-  if (!chat.model) { toast('Choose a model first.', 'err'); return openModelPicker(C.modelBtn, { current: '', onPick: setModel, video: true }); }
-  const isVideoChat = String(chat.model).startsWith('comfy::');
+  if (!modelOf(chat)) { toast('Choose a model first.', 'err'); return openModelPicker(C.modelBtn, { current: '', onPick: setModel, video: true }); }
+  const isVideoChat = String(modelOf(chat)).startsWith('comfy::');
   if (isVideoChat && !/^\//.test(text)) { if (S.settings.comfyEnabled === false) { toast('ComfyUI is turned off in Settings.', 'err'); return; } text = '/video ' + text; C.ta.value = text; }
-  if (!isVideoChat && !modelByName(chat.model) && S.models.length) { toast(chat.model.startsWith('colibri::') ? `Colibri isn't running (or doesn't serve "${chat.model.slice(9)}"). Start it from the Models screen, or choose another model.` : `"${chat.model}" isn't installed. Choose another model.`, 'err'); return openModelPicker(C.modelBtn, { current: '', onPick: setModel }); }
+  if (!isVideoChat && !modelByName(modelOf(chat)) && S.models.length) { toast(chat.model.startsWith('colibri::') ? `Colibri isn't running (or doesn't serve "${chat.model.slice(9)}"). Start it from the Models screen, or choose another model.` : `"${chat.model}" isn't installed. Choose another model.`, 'err'); return openModelPicker(C.modelBtn, { current: '', onPick: setModel }); }
   // a plain-English request to draw something: offer to send it to ComfyUI (works with any model, tools or not)
   if (!/^\//.test(text) && !S.attach.length && !S.files.length && S.settings.comfyEnabled !== false && S.settings.comfyDir
       && (/^\s*(please\s+)?(can you\s+|could you\s+)?(draw|paint|sketch)\b/i.test(text) || /\b(generate|create|make|render|design|draw|paint|animate)\b[^.\n]{0,40}\b(image|picture|photo|illustration|artwork|drawing|painting|wallpaper|video|clip|animation)\b/i.test(text))) {
@@ -636,7 +643,7 @@ async function sendMessage() {
   S.live[chat.id] = { content: '', thinking: '', t0: Date.now(), notices: [] };
   C.stick = true;
   renderThread(); syncControls(); renderSidebar();
-  try { await api('chat:send', { chatId: chat.id, text, images, files, model: chat.model, skills }); }
+  try { await api('chat:send', { chatId: chat.id, text, images, files, model: modelOf(chat), skills }); }
   catch (e) {
     toast(String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 'err');
     S.running.delete(chat.id); delete S.live[chat.id];
@@ -689,7 +696,7 @@ async function pickProject() {
   catch (e) { toast(cleanErr(e), 'err'); }
 }
 function tunePopover(anchor) {
-  const chat = S.chat, m = modelByName(chat.model);
+  const chat = S.chat, m = modelByName(modelOf(chat));
   const g = S.settings;
   const tVal = chat.temperature ?? g.temperature;
   const tOut = h('span', { class: 'faint', style: { minWidth: '34px', textAlign: 'right' } }, String(tVal));
@@ -720,7 +727,7 @@ function genImages(list, regen) {
       h('div', { class: 'cap' }, h('span', { class: 'faint' }, `${g.width}×${g.height}${vid ? ' · ' + g.secs + 's' : ''} · ${lbl} · seed ${g.seed} · ${Math.round(g.ms / 1000)}s`),
         h('span', { class: 'brk' }),
         h('button', { class: 'mini', onclick: async () => { const f = await api('image:save', { file: g.file }); if (f) toast('Saved ' + f); } }, 'Save'),
-        ...(vid ? [] : editButtons(g.file, { chatId: S.chat?.id, cls: 'mini' })),
+        ...(vid ? videoButtons(g, { chatId: S.chat?.id, cls: 'mini' }) : editButtons(g.file, { chatId: S.chat?.id, cls: 'mini' })),
         regen && g.op !== 'upscale' ? h('button', { class: 'mini', disabled: S.running.has(S.chat.id), title: 'Make another with a new random seed', onclick: () => regen(g) }, 'Another') : null));
   }));
 }
@@ -824,7 +831,7 @@ function renderMsg(m, i, results, isLastAsst) {
   if (m.role === 'error') return h('div', {}, h('div', { class: 'errbox' }, m.content), h('div', { class: 'row', style: { margin: '4px 0', gap: '8px' } }, againBtn(m), h('button', { class: 'mini', dataset: { doctor: '1' }, title: 'Find out why this chat fails and repair it', onclick: () => doctorModal(S.chat.id) }, 'Check this chat')), m.ts ? h('div', { class: 'stats' }, msgTime(m.ts)) : null);
   if (m.role !== 'assistant') return null;
   const mm = modelByName(m.model);
-  const el = h('div', { class: 'msg assistant' + (m.starred ? ' starred' : '') }, h('div', { class: 'who' }, icon('cpu', 12), mm ? mm.display : m.model || 'Assistant'));
+  const el = h('div', { class: 'msg assistant' + (m.starred ? ' starred' : '') }, h('div', { class: 'who' }, icon('cpu', 12), mm ? mm.display : m.model || 'Assistant', m.auto ? h('span', { class: 'faint', dataset: { autoWhy: '1' }, style: { fontWeight: 400 }, title: 'Auto chose this model for your message' }, ' · ' + m.auto) : null));
   if (m.thinking) el.append(thinkEl(m.thinking, false, m.stats?.thinkMs ? `Thought for ${m.stats.thinkMs < 1000 ? '<1' : Math.round(m.stats.thinkMs / 1000)}s` : 'Reasoning'));
   if (m.content) el.append(h('div', { class: 'prose', html: md(m.content) }));
   if (m.gen?.length) el.append(genImages(m.gen, regenImage));
@@ -920,7 +927,7 @@ function updateLive() {
   const L = S.live[S.chatId], V = C.live;
   if (!L || !V) return;
   const m = modelByName(S.chat.model);
-  V.who.lastChild.textContent = m ? m.display : S.chat.model;
+  V.who.lastChild.textContent = m ? m.display : S.chat.model || 'Auto';
   if (L.notices.length && V.notes.childElementCount !== L.notices.length) { clear(V.notes); L.notices.forEach((t) => V.notes.append(h('div', { class: 'notice' }, t))); }
   if (L.thinking) {
     if (!V.thinkEl) { V.thinkEl = thinkEl('', !L.content, 'Thinking…'); V.think.append(V.thinkEl); V.tb = $('.tb', V.thinkEl); V.tl0 = L.tTh || Date.now(); }
@@ -968,7 +975,7 @@ async function regenerate(resume) {
 }
 
 async function deleteChat(id) {
-  if (!(await confirmBox('Delete this chat?', 'The conversation will be permanently removed from this PC.'))) return;
+  if (!(await confirmBox('Delete this chat?', 'It moves to Recently deleted, at the bottom of your chats. You can put it back for 30 days. After that it is removed for good.'))) return;
   await api('chats:delete', { id });
   delete S.drafts[id];
   await refreshChats();
@@ -982,6 +989,7 @@ function onChatEvent(e) {
   const L = () => (S.live[id] ||= { content: '', thinking: '', t0: Date.now(), notices: [] });
   switch (e.type) {
     case 'start': S.running.add(id); S.live[id] = { content: '', thinking: '', t0: Date.now(), notices: [] }; renderSidebar(); break;
+    case 'auto': if (viewing) { S.chat.model = e.model; syncControls(); scheduleLive(); } return;
     case 'delta': { const l = L(); if (e.content) l.content += e.content; if (e.thinking) l.thinking += e.thinking; if (viewing) scheduleLive(); return; }
     case 'sources': L().notices.push(`Using ${e.sources.length} passage(s) from your documents: ` + [...new Set(e.sources.map((s) => s.name))].join(', ')); if (viewing) scheduleLive(); return;
     case 'progress': L().progress = { pct: e.pct, eta: e.eta, stage: e.stage }; if (viewing) scheduleLive(); return; // the window may have opened after it began

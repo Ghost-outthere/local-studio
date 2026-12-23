@@ -8,6 +8,33 @@ const clipOut = (images, fps) => ({ class_type: 'VHS_VideoCombine', inputs: { im
 const first = (list, re) => list.find((n) => re.test(n));
 const wan = (v, noise) => first(v.gguf, new RegExp(`wan.?2\\.2.*i2v.*${noise}.*(lightx2v|4.?step)`, 'i'));
 
+// Only the painted part: work on a cut-out of the picture (more detail, less memory), keep what is outside the painting, and lay
+// the new piece back with a soft edge. `latent` holds the cut-out with only the painted part free, `ref` what the model looks at.
+const cutOut = (p, vae) => ({
+  50: load(p), 51: { class_type: 'LoadImage', inputs: { image: p.mask } },
+  52: { class_type: 'ImageCrop', inputs: { image: ['50', 0], width: p.box.w, height: p.box.h, x: p.box.x, y: p.box.y } },
+  53: { class_type: 'ImageScale', inputs: { image: ['52', 0], upscale_method: 'lanczos', width: p.width, height: p.height, crop: 'disabled' } },
+  54: { class_type: 'ImageToMask', inputs: { image: ['51', 0], channel: 'red' } },
+  55: { class_type: 'GrowMask', inputs: { mask: ['54', 0], expand: p.grow, tapered_corners: true } },
+  56: { class_type: 'VAEEncode', inputs: { pixels: ['53', 0], vae } },
+  57: { class_type: 'SetLatentNoiseMask', inputs: { samples: ['56', 0], mask: ['55', 0] } },
+  ...(p.remove ? { // the thing that has to go is covered in the model's view too, else it draws it again
+    58: { class_type: 'EmptyImage', inputs: { width: p.width, height: p.height, batch_size: 1, color: 0x808080 } },
+    59: { class_type: 'ImageCompositeMasked', inputs: { destination: ['53', 0], source: ['58', 0], x: 0, y: 0, resize_source: false, mask: ['55', 0] } },
+    60: { class_type: 'VAEEncode', inputs: { pixels: ['59', 0], vae } },
+  } : {}),
+});
+const seen = (p) => (p.remove ? ['60', 0] : ['56', 0]);
+const layBack = (p, piece) => ({
+  70: { class_type: 'ImageScale', inputs: { image: piece, upscale_method: 'lanczos', width: p.box.w, height: p.box.h, crop: 'disabled' } },
+  71: { class_type: 'MaskToImage', inputs: { mask: ['55', 0] } },
+  72: { class_type: 'ImageBlur', inputs: { image: ['71', 0], blur_radius: 16, sigma: 8 } },
+  73: { class_type: 'ImageScale', inputs: { image: ['72', 0], upscale_method: 'bilinear', width: p.box.w, height: p.box.h, crop: 'disabled' } },
+  74: { class_type: 'ImageToMask', inputs: { image: ['73', 0], channel: 'red' } },
+  75: { class_type: 'ImageCompositeMasked', inputs: { destination: ['50', 0], source: ['70', 0], x: p.box.x, y: p.box.y, resize_source: false, mask: ['74', 0] } },
+  76: preview(['75', 0]),
+});
+
 const EDITS = [
   { id: 'edit-klein', op: 'edit', label: 'Flux 2 Klein (fast)',
     ok: (v) => v.has.Flux2Scheduler && v.has.ReferenceLatent && first(v.unet, /flux-?2-klein-4b/i) && first(v.clip, /qwen_3_4b/i) && v.vae.includes('flux2-vae.safetensors'),
@@ -30,7 +57,12 @@ const EDITS = [
       16: { class_type: 'SamplerCustomAdvanced', inputs: { noise: ['14', 0], guider: ['11', 0], sampler: ['12', 0], sigmas: ['13', 0], latent_image: ['15', 0] } },
       17: { class_type: 'VAEDecode', inputs: { samples: ['16', 0], vae: ['3', 0] } },
       18: preview(['17', 0]),
-    }) },
+    }),
+    paint(p, v) {
+      const { 4: _load, 5: _size, 6: _latent, 15: _empty, 18: _out, ...g } = this.build(p, v);
+      g[9].inputs.latent = g[10].inputs.latent = seen(p); g[16].inputs.latent_image = ['57', 0];
+      return { ...g, ...cutOut(p, ['3', 0]), ...layBack(p, ['17', 0]) };
+    } },
   { id: 'edit-kontext', op: 'edit', label: 'Flux Kontext (slower)',
     ok: (v) => v.has.ReferenceLatent && v.has.FluxGuidance && v.has.DualCLIPLoader && first(v.gguf, /kontext/i) && v.clip.includes('clip_l.safetensors') && first(v.clip, /t5xxl/i) && v.vae.includes('ae.safetensors'),
     build: (p, v) => ({
@@ -47,7 +79,12 @@ const EDITS = [
       11: { class_type: 'KSampler', inputs: { model: ['1', 0], positive: ['9', 0], negative: ['10', 0], latent_image: ['6', 0], seed: p.seed, steps: 20, cfg: 1, sampler_name: 'euler', scheduler: 'simple', denoise: 1 } },
       12: { class_type: 'VAEDecode', inputs: { samples: ['11', 0], vae: ['3', 0] } },
       13: preview(['12', 0]),
-    }) },
+    }),
+    paint(p, v) {
+      const { 4: _load, 5: _size, 6: _latent, 13: _out, ...g } = this.build(p, v);
+      g[8].inputs.latent = seen(p); g[11].inputs.latent_image = ['57', 0];
+      return { ...g, ...cutOut(p, ['3', 0]), ...layBack(p, ['12', 0]) };
+    } },
   { id: 'upscale-model', op: 'upscale', label: 'Upscale 2×',
     ok: (v) => v.has.ImageUpscaleWithModel && v.upscale.length,
     build: (p, v) => ({
@@ -89,6 +126,7 @@ const EDITS = [
 ];
 const NODES = ['Flux2Scheduler', 'ReferenceLatent', 'FluxGuidance', 'DualCLIPLoader', 'ImageUpscaleWithModel', 'WanImageToVideo'];
 const OPS = ['edit', 'upscale', 'animate'];
+const CHANGES = [...OPS, 'continue']; // going on with a clip is done by the models that animate a picture
 const MISSING = {
   edit: 'This ComfyUI has no model A. I. Studio can use to change a picture. It needs Flux 2 Klein 4B or Flux Kontext.',
   upscale: 'This ComfyUI has no upscale model. Put one, such as RealESRGAN_x4plus, in models/upscale_models.',
@@ -102,4 +140,10 @@ function fit(op, src, pr) {
   const r = (n) => Math.max(256, Math.min(1536, Math.round((n * k) / step) * step));
   return { width: r(w), height: r(h) };
 }
-module.exports = { EDITS, NODES, OPS, MISSING, fit };
+// the cut-out may be scaled up a lot when little is painted, but not so much that it turns to mush
+function fitCut(box, pr) {
+  const step = pr.step || 16, k = Math.min(4, Math.sqrt((pr.area || 1024 * 1024) / (box.w * box.h))), r = (n) => Math.max(256, Math.min(1536, Math.round((n * k) / step) * step));
+  return { width: r(box.w), height: r(box.h) };
+}
+const REMOVE = 'Remove the grey area and continue the background there, with nothing in it.';
+module.exports = { EDITS, NODES, OPS, CHANGES, MISSING, REMOVE, fit, fitCut };

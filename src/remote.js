@@ -3,6 +3,7 @@
 // The phone can do only what is listed in `routes` below: it never names files or settings on the PC.
 const fs = require('fs');
 const path = require('path');
+const mask = require('./mask');
 const http = require('http');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
@@ -10,7 +11,7 @@ const push = require('./push');
 
 const CODE_LIFE = 10 * 60000, CODE_TRIES = 5;
 const MAX_JSON = 20 * 1024 * 1024, MAX_VIDEO = 1024 * 1024 * 1024;
-const VIDEO = /\.(mp4|mov|webm|mkv|m4v)$/i;
+const VIDEO = /\.(mp4|mov|webm|mkv|m4v)$/i, SOUND = /\.(mp3|wav|m4a|aac|flac|ogg|opus|wma)$/i;
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // nothing that reads like something else
 
 let deps = null, server = null, lastError = '', pairing = null;
@@ -76,6 +77,7 @@ function message(m) {
     calls: m.tool_calls?.map((t) => t.name),
     pictures: m.images?.length || undefined,
     files: m.files?.map((f) => f.name),
+    auto: m.auto || undefined,
     made: m.gen?.map((g) => g.kind || 'picture'),
     source: m.source ? path.basename(String(m.source)) : undefined, making: m.imageRequest ? true : undefined, again: m.ask ? true : undefined,
     media: m.gen?.filter((g) => g && g.file).slice(0, 8).map((g) => ({ file: path.basename(String(g.file)), kind: g.kind === 'video' ? 'video' : 'image', prompt: clip(g.prompt, 200), w: g.width, h: g.height })),
@@ -120,6 +122,10 @@ function uploaded(id) {
   if (!VIDEO.test(f) || !fs.existsSync(f)) throw new Refused(400, 'That video is not on the PC any more. Choose it again.');
   return f;
 }
+// a piece for the clip editor: a video in the Gallery, or one this phone sent
+const clipPart = (p) => ({ ...(p?.file ? { file: path.basename(String(p.file)) } : { path: uploaded(p?.upload) }), name: clip(p?.name, 120), from: p?.from, to: p?.to, pos: p?.pos, caps: Array.isArray(p?.caps) ? p.caps.slice(0, 400) : [] });
+function sentSound(id) { const f = path.join(uploads(), path.basename(need(id, 'The music'))); if (!SOUND.test(f) || !fs.existsSync(f)) throw new Refused(400, 'That music is not on the PC any more. Choose it again.'); return f; }
+let clipFromPhone = false;
 const pictures = (a) => (Array.isArray(a) ? a : []).filter((b) => typeof b === 'string' && /^(iVBORw0KGgo|\/9j\/)[A-Za-z0-9+/=]*$/.test(b)).slice(0, 4);
 
 const prefsOf = (p) => Object.fromEntries(KINDS.map((k) => [k, wantsKind(p, k)]));
@@ -165,7 +171,7 @@ const routes = {
       work: { replies: deps.runningIds().length, approvals: deps.approvals().length, tasks: sched.filter((s) => s.enabled).length, nextTask: Number.isFinite(soon) ? soon : 0, posts: waiting.length, nextPost: Number.isFinite(next) ? next : 0 },
     };
   },
-  chats: async () => [...(await deps.call('chats:list'))].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0)).slice(0, 100).map((c) => ({ id: c.id, title: c.title, model: c.model, updated: c.updated, preview: c.preview, pinned: !!c.pinned })),
+  chats: async () => [...(await deps.call('chats:list'))].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0)).slice(0, 100).map((c) => ({ id: c.id, title: c.title, model: c.model, auto: !!c.auto, updated: c.updated, preview: c.preview, pinned: !!c.pinned })),
   chat: async ({ id, find }) => {
     const c = chatOf(id), n = c.messages.length, q = String(find || '').trim().toLowerCase();
     let start = Math.max(0, n - 60);
@@ -174,10 +180,14 @@ const routes = {
       if (i >= 0) start = Math.max(0, Math.min(i - 3, n - 60));
     }
     const end = Math.min(n, start + 60);
-    return { id: c.id, title: c.title, model: c.model, pinned: !!c.pinned, taskId: c.scheduleId || '', messages: c.messages.slice(start, end).map(message), earlier: start, later: n - end };
+    return { id: c.id, title: c.title, model: c.model, auto: !!c.auto, pinned: !!c.pinned, taskId: c.scheduleId || '', messages: c.messages.slice(start, end).map(message), earlier: start, later: n - end };
   },
   // rename, pin, delete and the model, from the phone
   chatDelete: async ({ id }) => { chatOf(id); if (deps.runningIds().includes(id)) throw new Refused(409, 'Wait for the reply to finish, or press Stop first.'); await deps.call('chats:delete', { id }); return true; },
+  // chats deleted in the last 30 days
+  chatsDeleted: async () => (await deps.call('chats:deleted')).slice(0, 100).map((c) => ({ id: c.id, title: c.title, preview: clip(c.preview, 160), count: c.count, deletedAt: c.deletedAt, goneAt: c.goneAt })),
+  chatPutBack: async ({ id }) => deps.call('chats:putBack', { id: need(id, 'The chat') }),
+  chatErase: async ({ id }) => ({ removed: await deps.call('chats:erase', { id: need(id, 'The chat') }) }),
   chatRename: async ({ id, title }) => {
     chatOf(id);
     const t = String(title || '').replace(/\s+/g, ' ').trim().slice(0, 120);
@@ -190,7 +200,7 @@ const routes = {
     chatOf(id);
     if (deps.runningIds().includes(id)) throw new Refused(409, 'Wait for the reply to finish first.');
     const name = String(model || ''), l = await deps.call('models:list');
-    if (!l.models.some((m) => m.name === name && !m.embedding && m.chat !== false)) throw new Refused(400, 'That model is not available.');
+    if (name !== 'auto' && !l.models.some((m) => m.name === name && !m.embedding && m.chat !== false)) throw new Refused(400, 'That model is not available.');
     await deps.call('chats:update', { id, patch: { model: name } });
     return { model: name };
   },
@@ -210,7 +220,7 @@ const routes = {
   makeInfo: async () => {
     const s = await deps.call('comfy:status').catch(() => null);
     const pick = (l) => (l || []).map((p) => ({ id: p.id, label: clip(p.label, 40) }));
-    return { enabled: !!s && s.enabled !== false, running: !!s?.running, installed: !!s?.installed, image: pick(s?.presets?.image), video: pick(s?.presets?.video), edit: pick(s?.presets?.edit), upscale: pick(s?.presets?.upscale), animate: pick(s?.presets?.animate) };
+    return { enabled: !!s && s.enabled !== false, running: !!s?.running, installed: !!s?.installed, image: pick(s?.presets?.image), video: pick(s?.presets?.video), edit: pick(s?.presets?.edit), upscale: pick(s?.presets?.upscale), animate: pick(s?.presets?.animate), continue: pick(s?.presets?.continue) };
   },
   make: async ({ chatId, prompt, kind, shape, preset }) => {
     const t = String(prompt || '').trim();
@@ -225,14 +235,28 @@ const routes = {
   },
   // work on a picture that exists: one the models made, or a photo from this phone
   photoAdd: async ({ image }) => { const [b] = pictures([image]); if (!b) throw new Refused(400, 'Send a JPEG or PNG picture.'); return deps.call('image:import', { data: b }); },
-  edit: async ({ chatId, file, op, prompt, preset }) => {
-    if (!['edit', 'upscale', 'animate'].includes(op)) throw new Refused(400, 'Unknown kind of change.');
-    if (op === 'edit' && !String(prompt || '').trim()) throw new Refused(400, 'Say what to change first.');
+  edit: async ({ chatId, file, op, prompt, preset, paint }) => {
+    if (!['edit', 'upscale', 'animate', 'continue'].includes(op)) throw new Refused(400, 'Unknown kind of change.');
+    if (op !== 'edit') paint = null; try { paint = mask.check(paint); } catch (e) { throw new Refused(400, e.message); }
+    if (op === 'edit' && !paint && !String(prompt || '').trim()) throw new Refused(400, 'Say what to change first.');
     if (chatId) { chatOf(chatId); if (deps.runningIds().includes(chatId)) throw new Refused(409, 'This chat is still busy. Let it finish, or press Stop.'); }
-    const r = await deps.call('image:edit', { chatId: chatId || '', file: need(file, 'The picture'), op, prompt: clip(prompt, 2000), ...(preset ? { preset: String(preset).slice(0, 200) } : {}) });
+    const r = await deps.call('image:edit', { chatId: chatId || '', file: need(file, 'The picture'), op, prompt: clip(prompt, 2000), ...(paint ? { paint } : {}), ...(preset ? { preset: String(preset).slice(0, 200) } : {}) });
     phoneRuns.set(r.chatId, Date.now()); deps.external(r.chatId);
     return r;
   },
+  // ---- clip editor ----
+  clipReady: async () => deps.call('clips:ready'),
+  clipInfo: async ({ part }) => { const { url, ...i } = await deps.call('clips:info', { part: clipPart(part) }); return i; },
+  clipStrip: async ({ part }) => deps.call('clips:strip', { part: clipPart(part) }),
+  clipHear: async ({ part }) => deps.call('clips:hear', { part: clipPart(part) }),
+  clipMake: async ({ spec }) => {
+    const parts = (Array.isArray(spec?.parts) ? spec.parts : []).slice(0, 30).map(clipPart), m = spec?.music;
+    const r = await deps.call('clips:make', { spec: { parts, shape: spec?.shape, fit: spec?.fit, caps: spec?.caps && typeof spec.caps === 'object' ? { look: spec.caps.look, place: spec.caps.place, size: spec.caps.size } : {}, sound: spec?.sound, name: clip(spec?.name, 200), music: m?.upload ? { path: sentSound(m.upload), volume: m.volume, from: m.from } : null } });
+    clipFromPhone = true;
+    return r;
+  },
+  clipStop: async () => deps.call('clips:stop'),
+  clipLast: async ({ file }) => ({ data: await deps.call('clips:last', { file: need(file, 'The video') }) }),
   doctorCheck: async ({ chatId }) => { chatOf(chatId); return deps.call('doctor:check', { chatId }); },
   doctorFix: async ({ chatId, ids }) => { chatOf(chatId); const r = await deps.call('doctor:fix', { chatId, ids: Array.isArray(ids) ? ids : [] }); deps.external(chatId); return r; },
   searchChats: async ({ q }) => {
@@ -338,8 +362,10 @@ const routes = {
     items: (await deps.call('queue:list')).map((it) => ({ id: it.id, name: path.basename(it.path), when: it.when, targets: it.targets.map((t) => ({ label: t.label, platform: t.platform, status: t.status, result: t.result, title: t.fields?.title || t.fields?.caption || '', check: t.check ? { state: t.check.state, note: t.check.note || '' } : null, stats: t.platform === 'youtube' && t.status === 'posted' && /Video id/i.test(t.result || '') })) })),
     accounts: (await deps.call('social:status')).accounts.map((a) => ({ id: a.id, platform: a.platform, label: a.label })),
   }),
-  queueAdd: async ({ uploadId, when, targets }) => {
-    const it = await deps.call('queue:add', { post: { path: uploaded(uploadId), when: Number(when), targets: (Array.isArray(targets) ? targets : []).map((t) => ({ accountId: String(t.accountId), fields: t.fields || {} })) } });
+  queueAdd: async ({ uploadId, file: made, when, targets }) => {
+    const kept = made ? deps.mediaPath(path.basename(String(made))) : '';
+    if (made && (!VIDEO.test(kept) || !fs.existsSync(kept))) throw new Refused(400, 'That video is no longer in the Gallery.');
+    const it = await deps.call('queue:add', { post: { path: kept || uploaded(uploadId), when: Number(when), targets: (Array.isArray(targets) ? targets : []).map((t) => ({ accountId: String(t.accountId), fields: t.fields || {} })) } });
     return { id: it.id };
   },
   queueRemove: async ({ id }) => { await deps.call('queue:remove', { id: need(id, 'The post') }); return true; },
@@ -509,6 +535,10 @@ function event(channel, p) {
     if (p.type === 'error') { phoneRuns.delete(p.chatId); alert('replies', 'A reply failed', 'Tap to open the chat.', { chatId: p.chatId, urgent: true }); }
     else if (p.type === 'done' || p.type === 'stopped') { phoneRuns.delete(p.chatId); if (p.type === 'done' && Date.now() - began > 15000) alert('replies', 'Your reply is ready', 'Tap to open the chat.', { chatId: p.chatId }); }
   }
+  if (channel === 'clips:event') {
+    out = { type: 'clip', ...p };
+    if (!p.busy && p.kind === 'make' && clipFromPhone) { clipFromPhone = false; if (!p.result?.stopped) alert('replies', p.result?.ok ? 'Your clip is ready' : 'Your clip could not be made', p.result?.ok ? 'It is in the Gallery.' : 'Open the clip editor to see why.', { kind: 'clips', chatId: '' }); }
+  }
   if (channel === 'tool:request') alert('approvals', p.safe ? 'Safe mode: needs your OK' : 'Needs your OK', `${p.connector}: ${p.tool}`, { chatId: p.chatId }, 'high');
   if (channel === 'chat:event') {
     const id = p.chatId;
@@ -533,7 +563,7 @@ function event(channel, p) {
 // ---------------- http ----------------
 const PAGES = {
   '/': ['phone/index.html', 'text/html'], '/app.js': ['phone/app.js', 'text/javascript'], '/style.css': ['phone/style.css', 'text/css'],
-  '/util.js': ['renderer/util.js', 'text/javascript'], '/native.js': ['phone/native.js', 'text/javascript'], '/talk.js': ['phone/talk.js', 'text/javascript'], '/sw.js': ['phone/sw.js', 'text/javascript'],
+  '/util.js': ['renderer/util.js', 'text/javascript'], '/native.js': ['phone/native.js', 'text/javascript'], '/talk.js': ['phone/talk.js', 'text/javascript'], '/clipedit.js': ['renderer/clipedit.js', 'text/javascript'], '/change.js': ['renderer/change.js', 'text/javascript'], '/paint.js': ['renderer/paint.js', 'text/javascript'], '/create.css': ['renderer/create.css', 'text/css'], '/sw.js': ['phone/sw.js', 'text/javascript'],
 };
 const HEADERS = {
   'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY', 'cache-control': 'no-store',
@@ -559,9 +589,10 @@ function readJson(req) {
     req.on('error', reject);
   });
 }
-async function receiveVideo(req, url) {
+async function receiveVideo(req, url, kinds = VIDEO) {
   const name = String(url.searchParams.get('name') || '');
-  const ext = (VIDEO.exec(name) || [])[0];
+  const ext = (kinds.exec(name) || [])[0];
+  if (!ext && kinds === SOUND) throw new Refused(400, 'Only .mp3, .wav, .m4a, .aac, .flac, .ogg, .opus and .wma files can be sent as music.');
   if (!ext) throw new Refused(400, 'Only .mp4, .mov, .webm, .mkv and .m4v videos can be sent.');
   if (Number(req.headers['content-length']) > MAX_VIDEO) throw new Refused(413, 'Videos from the phone can be at most 1 GB.');
   const room = await deps.call('disk:room').catch(() => Infinity);
@@ -589,10 +620,10 @@ function tidy(queued) {
 
 // a picture or video the model made, shown in the phone's chat; only files in the images folder, by plain name
 const MEDIA = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.mp4': 'video/mp4', '.webm': 'video/webm' };
-function sendMedia(res, { file, thumb }) {
+async function sendMedia(res, { file, thumb }) {
   const name = path.basename(need(file, 'The file')), type = MEDIA[path.extname(name).toLowerCase()];
   if (!type) throw new Refused(400, 'That is not a picture or video.');
-  if (thumb && type.startsWith('image/') && deps.thumb) { const b = deps.thumb(name); if (b) { res.writeHead(200, { ...HEADERS, 'content-type': 'image/jpeg', 'content-length': b.length, 'cache-control': 'private, max-age=3600' }); return res.end(b); } }
+  if (thumb && deps.thumb) { const b = await deps.thumb(name); if (b) { res.writeHead(200, { ...HEADERS, 'content-type': 'image/jpeg', 'content-length': b.length, 'cache-control': 'private, max-age=3600' }); return res.end(b); } if (type.startsWith('video/')) throw new Refused(404, 'There is no small picture of that video.'); }
   const f = deps.mediaPath(name);
   let st; try { st = fs.statSync(f); } catch {}
   if (!st || !st.isFile()) throw new Refused(404, 'That file is no longer on the PC.');
@@ -623,8 +654,9 @@ async function handle(req, res) {
       if (url.pathname === '/api/pair') return json(res, 200, pair(await readJson(req)));
       const dev = who(req);
       if (url.pathname === '/api/upload') return json(res, 200, await receiveVideo(req, url));
+      if (url.pathname === '/api/uploadSound') return json(res, 200, await receiveVideo(req, url, SOUND));
       if (url.pathname === '/api/sendFile') return json(res, 200, await receiveDoc(req, url));
-      if (url.pathname === '/api/media') return sendMedia(res, await readJson(req));
+      if (url.pathname === '/api/media') return await sendMedia(res, await readJson(req));
       const name = url.pathname.replace('/api/', '');
       if (url.pathname.startsWith('/api/') && Object.hasOwn(routes, name)) return json(res, 200, await routes[name](await readJson(req), dev));
     }
