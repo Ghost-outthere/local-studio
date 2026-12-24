@@ -24,7 +24,8 @@ let S = null, job = null, last = null, deps = { tell: () => {} };
 const init = (d) => { deps = { ...deps, ...d }; };
 const load = () => (S = S || { ...FRESH, ...store.readJSON(FILE(), {}) });
 const put = () => store.writeJSON(FILE(), load());
-const text = (v, n) => String(v || '').replace(/\s+/g, ' ').trim().slice(0, n);
+const flat = (v) => (v && typeof v === 'object' ? Object.values(v).map(flat).filter((x) => x || x === 0).join(', ') : v), // clothes as { shirt: …, trousers: … }: some models answer in groups
+  text = (v, n) => String(flat(v) || '').replace(/\s+/g, ' ').trim().slice(0, n);
 const there = (f) => !!f && fs.existsSync(path.join(gallery.dir(), gallery.plain(f)));
 const count = (t) => (String(t).match(/\S+/g) || []).length;
 const drawnFor = (s) => `${s.show}|${load().look}`, saidFor = (s) => `${s.say}|${load().voice}|${load().rate}`;
@@ -87,53 +88,108 @@ const stop = () => { const j = job; j?.ac.abort(); return !!j; };
 // Drawing programs know nothing about the other pictures, so the main person has to be described in every one of them, in the same words.
 // A model that must remember this while it writes forgets it, or writes “a small figure”, and then somebody else is drawn. So it is asked first
 // who the story is about, then once for how they look, and for each scene only for what they do. The app puts that together.
+// Some stories show them first as a child and then as a grown-up, or first in a uniform and then in a suit. Then each of these is described once,
+// and every scene says which one it is.
 const str = { type: 'string' }, form = (o) => ({ type: 'object', required: Object.keys(o), properties: o }), many = (items) => ({ type: 'array', items }), pick = (...l) => ({ type: 'string', enum: l });
 const EMPTY = /^[^\p{L}\p{N}]*(?:nobody|no ?one|none|nothing|n\/?a|null|empty|un(?:known|specified|clear)|normal|not (?:specified|given|known|stated|mentioned|applicable))?[^\p{L}\p{N}]*$/iu;
-const FOLLOWS = form({ follows: pick('one person', 'one animal', 'something else'), who: str });
-const whose = (topic) => `Read this text:\n<text>\n${topic.trim().slice(0, 3000)}\n</text>\n\nA short film is made from it. Is there one person or one animal in the text whom the film can follow? As soon as the text names or mentions one person or one animal that does something, or to whom something happened, the film follows them, also if it was at an event and if others are named. Only if there is no such person or animal, the film is about something else: an event, a place, a thing, a team or people in general.\n\nAnswer with JSON only: {"follows":"one person" or "one animal" or "something else","who":"the name, or a few words, or empty"}`;
+const FOLLOWS = form({ follows: pick('one person', 'one animal', 'something else'), who: str, changes: pick('no', 'age', 'clothes'), shown_as: many(str), language: str });
+const whose = (topic) => `Read this text:\n<text>\n${topic.trim().slice(0, 3000)}\n</text>\n\nA short film is made from it. Is there one person or one animal in the text whom the film can follow? As soon as the text names or mentions one person or one animal that does something, or to whom something happened, the film follows them, also if it was at an event and if others are named. Who tells the story as “I” is such a person too. Only if there is no such person or animal, the film is about something else: an event, a place, a thing, a team or people in general.\n\nIf the film follows a person or an animal, look also at whether they change, only they and not others in the story. “changes” is “no” in nearly every story, and always with “something else”. It is “age” only if the story shows them first young and later clearly older, and “clothes” only if they change their work and need quite different clothes for it. Then go through the story from its first sentence to its last, and write in “shown_as” who they are at each of these times, in this order, two or three in all, in two to six English words, such as ["a girl of seven","a young teacher","an old woman"] or ["a soldier","a cook"]. With “no” it stays empty.\n\n“language” is the language the text is written in, not the one spoken where it takes place. If the text is only a name, it is “English”.\n\nAnswer with JSON only: {"follows":"one person" or "one animal" or "something else","who":"the name, or a few words, or empty","changes":"no" or "age" or "clothes","shown_as":["…","…"],"language":"…"}`;
+const inText = (t, w) => new RegExp('(?<!\\p{L})' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?!\\p{L})', 'u').test(t);
+// two people together are not one main person; “the leader of a band” or “a farmer and inventor” is one
+const head = (v) => String(v ?? '').split(/[,(]| (?:of|in|with|from|at|on|for|who|that|whose) /)[0].trim(); // “a father with a daughter” is a father
+const pair = (who) => { const w = head(who); return /\b(?:brothers|sisters|twins|siblings|couple|friends|family|team|crew|band)$/i.test(w) || /^(?:(?:the|both|these) )?(?:two|three|four|\d+) \p{L}+s$/iu.test(w) || / (?:&|and) (?:\p{Lu}|(?:an?|the) )/u.test(w); };
+const ENGLISH = /(?<!\p{L})(?:the|and|with|from|that|how|why|what|who|his|about|were|which|when|where)(?!\p{L})/iu; // then it is not Spanish, whatever the model says
 function hero(f, topic = '') {
-  const who = EMPTY.test(String(f?.who ?? '')) ? '' : text(f.who, 80), low = who.toLowerCase(); // “Honey Bee” is not a name when the text says honey bee
-  return { kind: /one person/i.test(f?.follows) ? 'person' : /one animal/i.test(f?.follows) ? 'animal' : '', who: topic.includes(low) ? low : who };
+  let who = text(f?.who, 80); const two = / (?:&|and) (?:his|her|their|its) (.+)$/i.exec(who); if (two) who = /animal/i.test(f.follows) ? 'the ' + two[1] : who.slice(0, two.index); // “a boy and his dog” is about the boy, or about the dog
+  if (EMPTY.test(who)) who = ''; const low = who.toLowerCase();
+  if (/^[“"']?(?:i|me|(?:the )?(?:narrator|storyteller|speaker|author|writer)(?: \W?i\W?)?)[”"']?$/i.test(who)) who = 'the one who tells this as “I”';
+  else if (!topic.includes(who) && inText(topic, low)) who = low; // “Honey Bee” is not a name when the text says honey bee
+  const kind = pair(who) ? '' : /one person/i.test(f?.follows) ? 'person' : /one animal/i.test(f?.follows) ? 'animal' : '';
+  let as = [...new Set((kind && !/^no/i.test(f.changes) && Array.isArray(f.shown_as) ? f.shown_as : []).map((v) => text(v, 80).replace(/[.\s]+$/, '')).filter((v) => !EMPTY.test(v) && !/^(?:his|her|their|its|my) /i.test(v)))].slice(0, 3); // “his daughter” is somebody else
+  if (as.length === 1 && /^age/i.test(f.changes)) as.push(`${as[0]}, but many years older`);
+  // “the language of the topic” is not enough for a small model: it told every second Spanish story in English. A name says nothing about it: “Hachiko”, “Día de los Muertos”. Those end with a capital letter
+  const lang = text(f?.language, 30).replace(/^\p{Ll}/u, (c) => c.toUpperCase()), known = /^\p{L}{3,}(?:[ -]\p{L}+)?$/u.test(lang) && !EMPTY.test(lang) && (count(topic) > 4 || /\s\S+\s+\p{Ll}\S*$/u.test(topic.trim()) || /[^\p{Script=Latin}\P{L}]/u.test(topic)) && (/^English/.test(lang) || !ENGLISH.test(topic));
+  return { kind, who, as: as.length > 1 ? as : [], ...(known ? { lang } : {}) };
 }
 // what is asked for each picture, and in which form
 const SEEN = 'Only things that can be seen.', OTHERS = 'by age, clothing and what they do, not by name, and in the same words each time they come back. If it is set in the past, name the time in every description and what clothes, vehicles and places looked like then, such as “around 1900, a steam fire engine pulled by horses”. No text, signs, letters or numbers in the picture.', ALONE = 'The pictures are drawn one by one, by a program that knows nothing about the script or the other pictures.';
 const SAMPLE = 'paints a green door with a long brush'; // no story is about this: where it comes back, a small model has only copied it
-const PICTURE = (h) => (h.kind ? `- character_does: what the main character does in the picture for that scene, in 6 to 15 words that could follow “he” or “she”: first what they do, then with what and where, such as “${SAMPLE}”. Not how they look, and no name. The main character is in every picture: when the sentence is about something else, they are close to it and do something with it.
-- rest_of_picture: what is seen around the main character, in one or two sentences: the place, other people and things, and from how near it is seen. Do not mention the main character here. ${SEEN} Describe other people ${OTHERS}
-
-${ALONE}
-
-The main character is ${h.who || 'the one this is about'}${h.kind === 'animal' ? ', an animal' : ''}. Before the scenes, give main_character: how they are drawn in every picture. The text will not tell all of it. This is only for the drawings, so here you do make up what is missing, in a way that fits: never “unknown”.
-- is: ${h.kind === 'animal' ? 'which kind of animal it is, with its size and color' : '“a man”, “a woman”, “a young man”, “a young woman”, “a boy” or “a girl”'}.
-- age: ${h.kind === 'animal' ? '“young”, “grown” or “old”' : 'how old they are in this story, such as “about 30”'}.
-- build_and_hair: ${h.kind === 'animal' ? 'its build and its fur, feathers or skin' : 'their build, hair and face'}.
-- clothes: ${h.kind === 'animal' ? 'empty. Only if it wears something from the beginning of the story to the end, such as a collar, name that' : 'what they wore for what they do in this story, in their time, with the color of each piece and nothing written on them'}.
-- height: “normal” for nearly everyone. Only if the text itself tells of an unusual height: “very small adult” or “very tall”.` : `- show: the picture for that scene, in one or two sentences: who or what is seen, where, and from how near. ${SEEN} Describe people ${OTHERS}
-
-${ALONE}`);
-const LOOK = form({ is: str, age: str, build_and_hair: str, clothes: str, height: pick('normal', 'very small adult', 'very tall') });
-const shape = (h, name, more = {}) => form({ title: str, ...(h.kind ? { main_character: LOOK } : {}), [name]: many(form({ ...more, ...(h.kind ? { character_does: str, rest_of_picture: str } : { show: str }) })) });
-const sample = (h, name, more = '') => `Answer with JSON only: {"title":"…",${h.kind ? '"main_character":{"is":"…","age":"…","build_and_hair":"…","clothes":"…","height":"…"},' : ''}"${name}":[{${more}${h.kind ? '"character_does":"…","rest_of_picture":"…"' : '"show":"…"'}}]}`;
+const HE = /\b(?:man|male|boy|schoolboy|father|dad|son|brother|husband|grandfather|grandpa|uncle|king|prince|gentleman)\b/i, SHE = /\b(?:woman|female|girl|schoolgirl|mother|mom|mum|daughter|sister|wife|grandmother|grandma|aunt|queen|princess|lady)\b/i;
+// A small model decides anew for every age, and a boy was a woman later. So it is asked once, and the age says the rest. Not when the story itself names both
+const once = (h) => h.kind === 'person' && !(h.as.some((v) => HE.test(head(v))) && h.as.some((v) => SHE.test(head(v))));
+const times = (h) => (h.as?.length > 1 ? h.as : []), numbered = (h) => times(h).map((v, i) => `${i + 1} for “${v}”`).join(', ');
+// what is asked for every picture, and once for the main character
+const PICTURE = (h) => {
+  if (!h.kind) return `- show: the picture for that scene, in one or two sentences: who or what is seen, where, and from how near. ${SEEN} Describe people ${OTHERS}\n\n${ALONE}`;
+  const n = times(h).length, beast = h.kind === 'animal', whole = n && once(h), to = n ? '  ' : '';
+  return [
+    n ? `- look: which of these the main character is in that scene: ${numbered(h)}.` : null,
+    `- character_does: what the main character does in the picture for that scene, in 6 to 15 words that could follow “he” or “she”: first what they do, then with what and where, such as “${SAMPLE}”. Not how they look, and no name. The main character is in every picture: when the sentence is about something else, they are close to it and do something with it.`,
+    `- rest_of_picture: what is seen around the main character, in one or two sentences: the place, other people and things, and from how near it is seen. Do not mention the main character here. ${SEEN} Describe other people ${OTHERS}`,
+    `\n${ALONE}\n`,
+    `The main character is ${h.who || 'the one this is about'}${beast ? ', an animal' : ''}. Before the scenes, give main_character: how they are drawn in every picture. The text will not tell all of it. This is only for the drawings, so here you do make up what is missing, in a way that fits: never “unknown”.`,
+    whole ? '- is: “a man” or “a woman”, for their whole life. If the text does not say it, decide.' : null,
+    n ? `- looks: a list with ${n} entries, ${numbered(h)}. It is the same ${beast ? 'animal' : 'person'} in all of them. In each entry, how they look at that time:` : null,
+    whole ? null : `${to}- is: ${beast ? 'which kind of animal it is, with its size and color' : '“a man”, “a woman”, “a young man”, “a young woman”, “a boy” or “a girl”'}.`,
+    `${to}- age: ${beast ? '“young”, “grown” or “old”' : n ? 'how old they are then, such as “about 9” or “about 30”' : 'how old they are in this story, such as “about 30”'}.`,
+    `${to}- build_and_hair: ${beast ? 'its build and its fur, feathers or skin' : 'their build, hair and face'}${n ? '. The same in every entry, except for what has changed with their age' : ''}.`,
+    `${to}- clothes: ${beast ? 'empty. Only if it wears something from the beginning of the story to the end, such as a collar, name that' : `what they wore for what they do ${n ? 'then' : 'in this story'}, in their time, with the color of each piece and nothing written on them. One set of clothes`}.`,
+    '- height: “normal” for nearly everyone. Only if the text itself tells of an unusual height: “very small adult” or “very tall”.',
+  ].filter((x) => x !== null).join('\n');
+};
+const THEN = { age: str, build_and_hair: str, clothes: str }, LOOK = { is: str, ...THEN }, HEIGHT = { height: pick('normal', 'very small adult', 'very tall') };
+function shape(h, name, more = {}) {
+  const n = times(h).length, whole = n && once(h), all = { ...many(form(whole ? THEN : LOOK)), minItems: n, maxItems: n };
+  return form({
+    title: str, ...(h.kind ? { main_character: form({ ...(whole ? { is: str } : {}), ...(n ? { looks: all } : LOOK), ...HEIGHT }) } : {}),
+    [name]: many(form({ ...more, ...(n ? { look: { type: 'integer', enum: h.as.map((x, i) => i + 1) } } : {}), ...(h.kind ? { character_does: str, rest_of_picture: str } : { show: str }) })),
+  });
+}
+function sample(h, name, more = '') {
+  const n = times(h).length, whole = n && once(h), is = '"is":"…",', one = `${whole ? '' : is}"age":"…","build_and_hair":"…","clothes":"…"`, who = `${whole ? is : ''}${n ? `"looks":[${h.as.map(() => `{${one}}`).join(',')}]` : one},"height":"…"`;
+  return `Answer with JSON only: {"title":"…",${h.kind ? `"main_character":{${who}},` : ''}"${name}":[{${more}${n ? '"look":1,' : ''}${h.kind ? '"character_does":"…","rest_of_picture":"…"' : '"show":"…"'}}]}`;
+}
 function question(s, h) {
   const [n, words] = LENGTHS[s.secs];
-  return `Write the script for a short upright video of ${s.secs} seconds about:\n${s.topic.trim()}\n\nA narrator speaks while pictures are shown. Write exactly ${n} scenes and about ${words} spoken words in all, so ${Math.round(words / n) - 2} to ${Math.round(words / n) + 3} words for each scene.\n\nFor each scene give:\n- say: what the narrator says, as people talk, in one or two short sentences.\n${PICTURE(h)}\n\nThe first sentence must make people curious at once: no greeting, no question to the viewer, no title. In the first or second scene, say by name who or what this is about, as the topic names it, and where or when it was if you know. Tell one story in order. Every sentence says something that happened or was so: no empty lines about legends, legacies, spirits or shadows. End with the most surprising fact, not with a summary.\n\nFacts written in the topic come first. Add only what you know to be true, and make nothing up: no event, number, score, quote or feeling. When you are not sure of a name, a date or a number, leave it out. Write “say” in the language of the topic, and everything about the pictures in English. No emoji, hashtags or stage directions.\n\nAlso give a title of at most 60 characters.\n\n${sample(h, 'scenes', '"say":"…",')}`;
+  return `Write the script for a short upright video of ${s.secs} seconds about:\n${s.topic.trim()}\n\nA narrator speaks while pictures are shown. Write exactly ${n} scenes and about ${words} spoken words in all, so ${Math.round(words / n) - 2} to ${Math.round(words / n) + 3} words for each scene.\n\nFor each scene give:\n- say: what the narrator says${h.lang ? `, in ${h.lang}` : ''}, as people talk, in one or two short sentences.\n${PICTURE(h)}\n\nThe first sentence must make people curious at once: no greeting, no question to the viewer, no title. In the first or second scene, say by name who or what this is about, as the topic names it, and where or when it was if you know. Tell one story in order. Every sentence says something that happened or was so: no empty lines about legends, legacies, spirits or shadows. End with the most surprising fact, not with a summary.\n\nFacts written in the topic come first. Add only what you know to be true, and make nothing up: no event, number, score, quote or feeling. When you are not sure of a name, a date or a number, leave it out. Write “say” and the title in ${h.lang || 'the language of the topic'}, and everything about the pictures in English. No emoji, hashtags or stage directions.\n\nAlso give a title of at most 60 characters.\n\n${sample(h, 'scenes', '"say":"…",')}`;
 }
 // how the main character looks, in one phrase that is the same in every picture
-const CHILD = /\b(?:boy|girl|child|kid|baby|teenager)\b/i, HUMAN = /\b(?:man|woman|lady|gentleman|boy|girl|child|kid|baby|teenager)\b/i;
-const an = (v) => (/^[aeiou]/i.test(v) ? 'an ' : 'a ') + v, species = (who) => { const k = text(who, 60).split(/[,(]/)[0].replace(/^(?:an?|the) /i, ''); return /^\p{Ll}+(?: \p{Ll}+)?$/u.test(k) ? an(k) : ''; }; // “honey bee”, but not “Old Yeller”
+const CHILD = /\b(?:(?:school)?(?:boy|girl)|child|kid|baby|toddler|teenager)\b/i, HUMAN = /\b(?:man|woman|lady|gentleman|boy|girl|child|kid|baby|teenager)\b/i;
+const an = (v) => (/^[aeiou]/i.test(v) ? 'an ' : 'a ') + v, species = (who) => { const k = text(who, 60).split(/[,(]/)[0].replace(/^(?:an?|the) /i, ''); return /^\p{Ll}+(?: \p{Ll}+)?$/u.test(k) ? an(one(k)) : ''; }; // “honey bee”, but not “Old Yeller”
+const one = (w) => { for (const [a, b] of [[/rhinoceros$/, '$&'], [/\bmice$/, 'mouse'], [/\bgeese$/, 'goose'], [/([lr])ves$/, '$1f'], [/([^aeiou])ies$/, '$1y'], [/(ch|sh|x|ss|zz|us)es$/, '$1'], [/([^sui])s$/, '$1']]) if (a.test(w)) return w.replace(a, b); return w; }; // “why cats purr” shows one cat
+const cut = (v, n) => { const t = text(v, 4000); return t.length <= n ? t : t.slice(0, n).replace(/[\s,;:.(–-]+[^\s,;:.(–-]*$/, ''); }; // never in the middle of a word
+// “Scene 1: a uniform. Scene 2: a suit.” is an answer to another question: the first one counts
+const first = (v) => { const t = text(v, 4000); return /\bscenes?\s*\d/i.test(t) ? t.replace(/^.*?\bscenes?\s*\d+[^:]{0,20}:\s*/i, '').split(/[\s,;.(]*\bscenes?\s*\d/i)[0] : t.replace(/\s+(?:in|for|during|throughout) (?:most|all|every|each|the)(?: of)?(?: the)? (?:scenes?|pictures?)\b.*$/i, ''); };
+// “wearing A grey coat”: a small letter, but not for “Norwegian sweater”
+const small1 = (v) => v.replace(/^(?:An?|The)(?= )/, (w) => w.toLowerCase()).replace(/(?<=^(?:(?:an?|the) )?)\p{Lu}\p{Ll}*(?=$|[\s,-])/u, (w) => (/^(?:French|Dutch|Greek|Swiss|Swedish|Roman|German|Korean|European|Slavic|Nordic|Arab|\p{L}+(?:ian|[^d]ish|[nl]ese|ican))$/u.test(w) ? w : w.toLowerCase()));
+// “about 9”, “about nine”, “in his forties”
+const TENS = ['twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'], ONES = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
+function yearsOf(v) {
+  const t = text(v, 80).toLowerCase().replace(/ties\b/g, 'ty'), d = (t.match(/\d+/g) || []).map(Number).find((n) => n > 0 && n < 121); if (d) return d; // “born in 1902, about 40”
+  if (/hundred/.test(t)) return 100;
+  const w = t.match(/\p{L}+/gu) || [], i = w.findIndex((x) => TENS.includes(x)); if (i >= 0) { const o = ONES.indexOf(w[i + 1]) + 1; return (TENS.indexOf(w[i]) + 2) * 10 + (o < 10 ? o : 0); }
+  return ONES.indexOf(w.find((x) => ONES.includes(x))) + 1;
+}
 function looks(c, h = {}) {
   if (!c || typeof c !== 'object') c = { is: c };
-  const bit = (v) => { const t = text(v, 200).replace(/[.,;:\s]+$/, ''); return EMPTY.test(t) ? '' : t; }, kind = species(h.who); let is = bit(c.is).replace(/^(?:an? )?(?:animal|person|human)\s*[,:]\s*(?=\S)/i, '');
+  const bit = (v) => { const t = cut(first(v), 200).replace(/[.,;:\s]+$/, ''); return EMPTY.test(t) ? '' : small1(t); }, kind = species(h.who); let is = bit(c.is).replace(/^(?:an? )?(?:animal|person|human)\s*[,:]\s*(?=\S)/i, '');
   if (!is) return kind;
-  const human = h.kind === 'person' || HUMAN.test(is), years = Number(/\d+/.exec(c.age)?.[0]);
-  if (kind && !human && !kind.split(' ').slice(1).some((w) => is.toLowerCase().includes(w))) is = /^(?:an? )?(?:animal|insect|bird|creature)$/i.test(is) ? kind : `${is}, ${kind}`; // “a small insect” for a bee
+  const human = h.kind === 'person' || HUMAN.test(is), years = yearsOf(c.age);
+  if (kind && !human && /\b(?:animal|insect|bird|creature|mammal|pet|bug|beast|fish|reptile)$/i.test(is.split(',')[0]) && !kind.split(' ').slice(1).some((w) => is.toLowerCase().includes(w))) is = /^(?:an? )?(?:animal|insect|bird|creature)$/i.test(is) ? kind : `${is}, ${kind}`; // “a small insect” for a bee
   if (years >= 18 && years < 120) is = is.replace(/^a (boy|girl)$/i, (m, x) => (years < 30 ? 'a young ' : 'a ') + (/boy/i.test(x) ? 'man' : 'woman'));
+  if (human && (years ? years < 13 : CHILD.test(head(c.at)))) is = is.replace(/^(?:an? )?(?:(?:young|small|little|grown|adult|old|elderly) )*(man|woman)$/i, (m, x) => (/^w/i.test(x) ? 'a girl' : 'a boy')); // the same person, at nine
+  if (human && years > 12 && years < 18) is = is.replace(/^a (man|woman)$/i, (m, x) => (/^w/i.test(x) ? 'a teenage girl' : 'a teenage boy'));
+  if (human && years > 0) is = is.replace(years < 45 ? /^an? (?:old|elderly|aged) (?=(?:man|woman|lady|gentleman)$)/i : /^an? young (?=(?:man|woman|lady|gentleman)$)/i, 'a ');
+  if (human && (years > 64 || ((!years || years > 49) && /(?<!years?[ -])\b(?:old|elderly)\b/.test(c.at ?? h.who)))) is = is.replace(/^an? (?=(?:man|woman|lady|gentleman)$)/i, 'an old '); // “a woman, about 70” is drawn as fifty
+  // the story says “a puppy”, and the model describes “a medium-sized dog, young”
+  const little = !human && /\b(?:puppy|pup|kitten|foal|colt|filly|calf|lamb|cub|chick|piglet|duckling|gosling|cygnet|fawn|hatchling|fledgling)$/i.exec(head(c.at))?.[0].toLowerCase(), young = little && !inText(is.toLowerCase(), little) ? 'still a ' + little : '';
+  if (young) is = an(is.replace(/^(?:an?|the) /i, '').replace(/\b(?:medium(?:[- ]sized)?|large|big|full-grown|fully grown|grown|adult)[, ]+/i, ''));
   if (!/^(?:an?|the|one|two|three|some|\d+)\s/i.test(is)) is = an(is); // “small dog”
   const adult = human && !CHILD.test(is), him = /\b(?:woman|lady)\b/i.test(is) ? 'her' : 'him', small = adult && /small|short/i.test(c.height), tall = adult && /tall/i.test(c.height);
   // “about 30” only says something about people; writing on clothes comes out as scribble
-  const age = human || !/\d/.test(c.age) ? bit(c.age) : '', wears = bit(bit(c.clothes).replace(/^(?:wearing|wears|dressed in|in)\s+/i, '').replace(/,?\s*\b(?:with|and|bearing|showing|marked)\s+(?:(?:the|an?|his|her)\s+)?(?:(?:number|name|words?|letters?|logo|text|title)\b|['"‘“])[^,;]*/gi, '')), body = bit(small ? String(c.build_and_hair ?? '').replace(/(?:^|,)[^,]*\b(?:youthful|young|child\w*|boyish|girlish|baby|small|tiny)\b[^,]*/gi, '').replace(/^\s*,\s*/, '') : c.build_and_hair), build = wears ? bit(body.replace(/,?\s*(?:and\s+)?\b(?:wearing|dressed in)\b.*$/i, '')) : body;
+  const had = human || !/\d/.test(c.age) ? bit(c.age) : '', age = young || (had && inText(is.toLowerCase(), had.toLowerCase()) ? '' : had), bare = /^\d+$/.test(age) || (age && age.toLowerCase().split('-').every((w) => TENS.includes(w) || ONES.includes(w))), wears = bit(bit(c.clothes).replace(/^(?:wearing|wears|dressed in|in)\s+/i, '').replace(/,?\s*\b(?:with|and|bearing|showing|marked)\s+(?:(?:the|an?|his|her)\s+)?(?:(?:number|name|words?|letters?|logo|text|title)\b|['"‘“])[^,;]*/gi, '')), body = bit(small ? String(c.build_and_hair ?? '').replace(/(?:^|,)[^,]*\b(?:youthful|young|child\w*|boyish|girlish|baby|small|tiny)\b[^,]*/gi, '').replace(/^\s*,\s*/, '') : c.build_and_hair), build = wears ? bit(body.replace(/,?\s*(?:and\s+)?\b(?:wearing|dressed in)\b.*$/i, '')) : body;
   // a drawing program leaves “very short” out, or draws a child; these words work
-  return text([small ? an(is.replace(/^(?:an?|the) /i, '').replace(/\b(?:very |extremely )?(?:short|small|tiny|little)\s+/i, '')) + (/dwarf/i.test(is) ? '' : ' with dwarfism') : tall && !/tall/i.test(is) ? is.replace(/^(?:an? )?/i, 'a very tall ') : is, /^\d+$/.test(age) ? age + ' years old' : age,
+  return cut([small ? an(is.replace(/^(?:an?|the) /i, '').replace(/\b(?:very |extremely )?(?:short|small|tiny|little)\s+/i, '')) + (/dwarf/i.test(is) ? '' : ' with dwarfism') : tall && !/tall/i.test(is) ? is.replace(/^(?:an? )?/i, 'a very tall ') : is, bare ? age + ' years old' : age,
     small ? `with a serious adult face, who reaches only to the waist of the people beside ${him}` : tall ? `a full head above everyone around ${him}` : '', build, wears && 'wearing ' + wears].filter(Boolean).join(', '), 500);
 }
 // one description for a picture: who it is about, what they do, and the rest. The name says nothing to a drawing program, or it writes it into the picture
@@ -148,8 +204,14 @@ function picture(main, does, rest, who) {
 }
 // the descriptions for a whole script
 function described(j, list, h) {
-  const main = h.kind ? looks(j.main_character, h) : '';
-  return list.map((x) => (h.kind ? picture(main, x?.character_does, x?.rest_of_picture ?? x?.show, h.who) : text(x?.show ?? x?.rest_of_picture, 800)));
+  const c = j.main_character, l = Array.isArray(c?.looks) ? c.looks.filter((x) => x && typeof x === 'object') : [], years = (x) => yearsOf(x.age), whole = times(h).length > 0 && once(h);
+  // hair and face stay the same where they are not much older: small models give a new head with every new suit
+  const same = (x, i) => l.slice(0, i).find((y) => y.build_and_hair && years(x) && years(y) && Math.abs(years(x) - years(y)) < 12), her = (v) => (SHE.test(v) ? 'a woman' : HE.test(v) ? 'a man' : '');
+  const said = whole ? her(h.as.map(head).join(', ')) : '', sex = said || her(c?.is) || l.map((x) => her(x.is)).find(Boolean); // “a parent” alone would be drawn as a man here and a woman there
+  const all = !h.kind ? [] : l.length ? l.map((x, i) => looks({ ...c, ...x, at: times(h)[i], is: h.kind === 'person' && sex && (whole || !her(x.is)) ? sex : x.is || c.is, build_and_hair: same(x, i)?.build_and_hair || x.build_and_hair }, h)) : [looks(c, h)];
+  // the number of the look, also counted from 0, or written out as “an old woman”
+  const low = (v) => text(v, 80).toLowerCase(), from = list.some((x) => /^0$/.test(x?.look)) ? 0 : 1, look = (x) => { const k = times(h).findIndex((v) => low(v) === low(x?.look)); return all[k >= 0 ? k : Math.min(Math.round(x?.look) - from, all.length - 1)] || all.find(Boolean) || ''; };
+  return list.map((x) => (h.kind ? picture(look(x), x?.character_does, x?.rest_of_picture ?? x?.show, h.who) : text(x?.show ?? x?.rest_of_picture, 800)));
 }
 // which sentences say more than you wrote: a model fills gaps with things that never happened, and in a story from history that matters
 const ADDED = { type: 'object', required: ['lines'], properties: { lines: { type: 'array', items: { type: 'object', required: ['line', 'added'], properties: { line: { type: 'integer' }, added: { type: 'string' } } } } } };
@@ -160,7 +222,7 @@ function divide(t) {
   const out = []; for (const x of say.sentences(say.clean(t))) { const p = out.at(-1); if (p && count(p) + count(x) <= 16) out[out.length - 1] = p + ' ' + x; else out.push(x); }
   return out;
 }
-const pictures = (parts, h) => `Below is the text of a short video, in numbered scenes. A narrator reads it while pictures are shown. For every scene give:\n${PICTURE(h)}\n\nThe text:\n${parts.map((x, i) => `${i + 1}. ${x}`).join('\n')}\n\nAlso give the video a title of at most 60 characters, in the language of the text. Write everything else in English, one entry in “pictures” for each of the ${parts.length} scenes, in order: in “scene” its number, and in “begins” the first four words of its text, copied. Leave none out, and never put two scenes into one picture.\n\n${sample(h, 'pictures', '"scene":1,"begins":"…",')}`;
+const pictures = (parts, h) => `Below is the text of a short video, in numbered scenes. A narrator reads it while pictures are shown. For every scene give:\n${PICTURE(h)}\n\nThe text:\n${parts.map((x, i) => `${i + 1}. ${x}`).join('\n')}\n\nAlso give the video a title of at most 60 characters, in ${h.lang || 'the language of the text'}. Write everything else in English, one entry in “pictures” for each of the ${parts.length} scenes, in order: in “scene” its number, and in “begins” the first four words of its text, copied. Leave none out, and never put two scenes into one picture.\n\n${sample(h, 'pictures', '"scene":1,"begins":"…",')}`;
 // Which picture belongs to which sentence: in a long text a small model leaves one out or puts two together, and all that follow would be off by one.
 // So it copies the first words of each scene before it describes the picture. That keeps it at the right line, and shows where the picture belongs
 function placed(list, parts) {
@@ -179,7 +241,7 @@ function write() {
       let title, scenes; const h = hero(await ask(whose(s.topic), FOLLOWS).catch((e) => { if (e.code !== 'FORM') throw e; }), s.topic);
       if (parts) { const j = await ask(pictures(parts, h), shape(h, 'pictures', { scene: { type: 'integer' }, begins: str })), shows = described(j, placed(j.pictures, parts), h); title = j.title; scenes = parts.map((x, i) => ({ say: x, show: shows[i] || text(x, 300) })); }
       else {
-        const [, words] = LENGTHS[s.secs], SCRIPT = shape(h, 'scenes', { say: str }), read = (j) => { const l = Array.isArray(j.scenes) ? j.scenes : [], shows = described(j, l, h); return l.map((x, i) => ({ say: text(say.clean(x?.say), 600), show: shows[i] })).filter((x) => x.say && x.show).slice(0, MOST); }, size = (l) => l.reduce((k, x) => k + count(x.say), 0), off = (l) => Math.abs(size(l) - words) / words;
+        const [, words] = LENGTHS[s.secs], SCRIPT = shape(h, 'scenes', { say: str }), read = (j) => { const l = Array.isArray(j.scenes) ? j.scenes : [], shows = described(j, l, h); return l.map((x, i) => ({ say: text(say.clean(flat(x?.say)), 600), show: shows[i] })).filter((x) => x.say && x.show).slice(0, MOST); }, size = (l) => l.reduce((k, x) => k + count(x.say), 0), off = (l) => Math.abs(size(l) - words) / words;
         const j = await ask(question(s, h), SCRIPT); scenes = read(j); title = j.title;
         // small models often write far too little or too much: they get one more try, and the better one stays
         if (off(scenes) > 0.35) { step(n, 'Trying again, for a better length'); const k = await ask(question(s, h) + `\n\nYour first try had ${size(scenes)} spoken words. It must have about ${words}.`, SCRIPT).catch((e) => { if (signal.aborted) throw e; return {}; }), again = read(k); if (again.length && off(again) < off(scenes)) { scenes = again; title = k.title; } }
