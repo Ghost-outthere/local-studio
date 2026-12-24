@@ -31,7 +31,8 @@ const there = (f) => !!f && fs.existsSync(path.join(gallery.dir(), gallery.plain
 const count = (t) => (String(t).match(/\S+/g) || []).length;
 // your own characters who play in it, the main one first. A picture that names one of them is drawn with theirs
 const players = () => { const all = characters.list(); return (load().cast || []).map((id) => all.find((c) => c.id === id)).filter(Boolean); };
-const drawnFor = (s) => [s.show, load().look, ...(load().cast?.length ? characters.inside(s.show, load().cast).map((c) => c.id) : [])].join('|'), saidFor = (s) => `${s.say}|${load().voice}|${load().rate}`;
+const meant = (show) => characters.linked(show, players()); // in a short with Pepper “her dog” is Pepper
+const drawnFor = (s) => [s.show, load().look, ...(load().cast?.length ? characters.inside(meant(s.show), load().cast).map((c) => c.id) : [])].join('|'), saidFor = (s) => `${s.say}|${load().voice}|${load().rate}`;
 const hasPic = (s) => there(s.pic) && (s.own || s.picFor === drawnFor(s)), hasClip = (s) => there(s.clip) && s.clipFor === s.pic + '|' + s.show;
 const hasVoice = (s) => { if (!s.voice || s.voice.for !== saidFor(s)) return false; try { say.get(s.voice.id); return true; } catch { return false; } };
 
@@ -118,13 +119,17 @@ function hero(f, topic = '') {
 }
 // what is asked for each picture, and in which form
 const SEEN = 'Only things that can be seen.', OTHERS = 'by age, clothing and what they do, not by name, and in the same words each time they come back. If it is set in the past, name the time in every description and what clothes, vehicles and places looked like then, such as “around 1900, a steam fire engine pulled by horses”. No text, signs, letters or numbers in the picture.', ALONE = 'The pictures are drawn one by one, by a program that knows nothing about the script or the other pictures.';
+// Each picture is drawn without knowing the others: a story of “one rainy evening” began in bright daylight. One word for each scene, and the app says it where the description does not
+const WHEN_IS = '- time_of_day: when that scene happens: “dawn”, “day”, “evening” or “night”. If the story names a time of day, it stays so in every scene until the story says that time has passed.';
+const WHEN = { dawn: 'It is early morning, at sunrise.', evening: 'It is evening, and getting dark outside.', night: 'It is night, and dark outside.' }, TOLD = /\b(?:dawn|sunrise|daybreak|(?:early|first) light|mornings?|noon|midday|afternoon|daylight|sunny|evenings?|dusk|twilight|sunset|(?:mid)?nights?|nightfall|moonl\w*|moonrise|starlit|dark(?:ness)? outside)\b/i;
+const timed = (t, x) => (t && WHEN[x?.time_of_day] && !TOLD.test(t) ? text(`${t.replace(/[.\s]*$/, '.')} ${WHEN[x.time_of_day]}`, 800) : t);
 const SAMPLE = 'paints a green door with a long brush'; // no story is about this: where it comes back, a small model has only copied it
 const HE = /\b(?:man|male|boy|schoolboy|father|dad|son|brother|husband|grandfather|grandpa|uncle|king|prince|gentleman)\b/i, SHE = /\b(?:woman|female|girl|schoolgirl|mother|mom|mum|daughter|sister|wife|grandmother|grandma|aunt|queen|princess|lady)\b/i;
 // A small model decides anew for every age, and a boy was a woman later. So it is asked once, and the age says the rest. Not when the story itself names both
 const once = (h) => h.kind === 'person' && !(h.as.some((v) => HE.test(head(v))) && h.as.some((v) => SHE.test(head(v))));
 const times = (h) => (h.as?.length > 1 ? h.as : []), numbered = (h) => times(h).map((v, i) => `${i + 1} for “${v}”`).join(', ');
 // what is asked for every picture, and once for the main character
-const PICTURE = (h) => {
+const PICTURE = (h) => `${WHEN_IS}\n${pictureOf(h)}`, pictureOf = (h) => {
   if (h.cast) {
     const [a, ...more] = h.cast, is = (c) => `“${c.name}” (${characters.who(c)}${c.look ? ': ' + c.look : ''})`;
     return [
@@ -157,12 +162,12 @@ function shape(h, name, more = {}) {
   const n = times(h).length, whole = n && once(h), all = { ...many(form(whole ? THEN : LOOK)), minItems: n, maxItems: n };
   return form({
     title: str, ...(h.kind && !h.cast ? { main_character: form({ ...(whole ? { is: str } : {}), ...(n ? { looks: all } : LOOK), ...HEIGHT }) } : {}),
-    [name]: many(form({ ...more, ...(n ? { look: { type: 'integer', enum: h.as.map((x, i) => i + 1) } } : {}), ...(h.kind ? { character_does: str, rest_of_picture: str } : { show: str }) })),
+    [name]: many(form({ ...more, time_of_day: pick('dawn', 'day', 'evening', 'night'), ...(n ? { look: { type: 'integer', enum: h.as.map((x, i) => i + 1) } } : {}), ...(h.kind ? { character_does: str, rest_of_picture: str } : { show: str }) })),
   });
 }
 function sample(h, name, more = '') {
   const n = times(h).length, whole = n && once(h), is = '"is":"…",', one = `${whole ? '' : is}"age":"…","build_and_hair":"…","clothes":"…"`, who = `${whole ? is : ''}${n ? `"looks":[${h.as.map(() => `{${one}}`).join(',')}]` : one},"height":"…"`;
-  return `Answer with JSON only: {"title":"…",${h.kind && !h.cast ? `"main_character":{${who}},` : ''}"${name}":[{${more}${n ? '"look":1,' : ''}${h.kind ? '"character_does":"…","rest_of_picture":"…"' : '"show":"…"'}}]}`;
+  return `Answer with JSON only: {"title":"…",${h.kind && !h.cast ? `"main_character":{${who}},` : ''}"${name}":[{${more}"time_of_day":"…",${n ? '"look":1,' : ''}${h.kind ? '"character_does":"…","rest_of_picture":"…"' : '"show":"…"'}}]}`;
 }
 function question(s, h) {
   const [n, words] = LENGTHS[s.secs];
@@ -209,17 +214,30 @@ function looks(c, h = {}) {
 }
 // one description for a picture: who it is about, what they do, and the rest. The name says nothing to a drawing program, or it writes it into the picture
 const big = (v) => v && v[0].toUpperCase() + v.slice(1), stop1 = (v) => v && v.replace(/[.,;:\s]*$/, '.');
+const peopled = (rest) => text(rest.replace(/(^|[.!?]\s+)(?:there (?:is|are) )?no (?:people|persons?|one|humans?|human figures|figures)\b[^.!?]*[.!?]?/gi, '$1'), 500); // “No people are visible”, while somebody stands in front
 function picture(main, does, rest, who) {
   const names = (String(who || '').split(/[,(]| (?:who|of|from|for|in|with|at|and) /)[0].match(/\p{Lu}[\p{L}'’-]+/gu) || []).filter((n) => !/^(?:the|an?|old|young|saint|captain|doctor|king|queen|sir|mrs?|ms|dr|st)$/i.test(n)), kind = main.split(',')[0].replace(/^an? /i, '').replace(/ with dwarfism$/, '');
   const plain = (v) => (main && names.length ? v.replace(new RegExp(`(?<!\\p{L})(?:\\p{Lu}\\.\\s?)*(?:(?:${names.join('|')})(?!\\p{L})\\s*)+`, 'gu'), (m) => 'the ' + kind + (/\s$/.test(m) ? ' ' : '')) : v);
   does = text(does, 300); if (does.toLowerCase().includes(SAMPLE.slice(0, 20))) does = '';
-  does = plain(does).replace(new RegExp(`^(?:[[(<]?(?:the |our )?main (?:character|person)[\\])>]?|the (?:${kind.replace(/[^\p{L} ]/gu, '.')}|man|woman|boy|girl|animal)|he|she|it|they)\\s+(?=\\p{L})`, 'iu'), ''); rest = plain(text(rest, 500)); if (main) rest = text(rest.replace(/(^|[.!?]\s+)(?:there (?:is|are) )?no (?:people|persons?|one|humans?|human figures|figures)\b[^.!?]*[.!?]?/gi, '$1'), 500); // “No people are visible”, while somebody stands in front
+  does = plain(does).replace(new RegExp(`^(?:[[(<]?(?:the |our )?main (?:character|person)[\\])>]?|the (?:${kind.replace(/[^\p{L} ]/gu, '.')}|man|woman|boy|girl|animal)|he|she|it|they)\\s+(?=\\p{L})`, 'iu'), ''); rest = plain(text(rest, 500)); if (main) rest = peopled(rest);
   if (!main) return text(stop1(big(rest || does)), 800);
   return text([stop1(big(main) + (main.includes(',') ? ', ' : ' ') + (does ? does[0].toLowerCase() + does.slice(1) : 'is in the front of the picture')), stop1(big(rest))].filter(Boolean).join(' '), 800);
 }
+// With your own characters. One sentence in six of a small model tells what somebody else does: “Biscuit sniffs at the shelf”, “The owner opens the door”.
+// Then it stays theirs, and the main character is beside it. (It became “Nora biscuit sniffs at the shelf”, and Nora was drawn sniffing at it)
+const SOMEBODY = /^(?:the|an?|her|his|their|another|two|three|some|one|someone|somebody|people)(?!\p{L})/iu, starts = (v, w) => v.toLowerCase().startsWith(w.toLowerCase()) && !/^\p{L}/u.test(v.slice(w.length));
+function played(x, cast) {
+  const [a, ...more] = cast, n = a.name, is = characters.who(a), rest = text(x?.rest_of_picture ?? x?.show, 500), own = (v) => (starts(v, n) && /^\s/.test(v.slice(n.length)) ? v.slice(n.length + 1) : v), pets = more.filter((c) => c.kind !== 'person');
+  let does = own(characters.linked(text(x?.character_does, 300), cast, true)); if (/^(?:her|his|their)(?!\p{L})/iu.test(does)) does = characters.linked(`${n} and ${does}`, cast).slice(n.length + 5); // “Her dog sniffs …”
+  if (more.length) does = does.replace(/^(?:they(?: both)?|both(?: of them)?(?! (?:hands|arms|eyes|feet|legs)(?!\p{L})))(?= \p{L})/iu, `${[n, ...more.map((c) => c.name)].join(', ').replace(/, ([^,]+)$/, ' and $1')}`); // “They walk home”
+  if (a.kind === 'person' && pets.length === 1 && /^it(?= \p{L})/iu.test(does)) does = pets[0].name + does.slice(2);
+  const sex = /^the (?:woman|girl|lady)(?!\p{L})/iu.test(does) ? !HE.test(is) : /^the (?:man|boy|gentleman)(?!\p{L})/iu.test(does) ? !SHE.test(is) : false, self = sex || starts(does, 'the ' + is) || /^the main (?:character|person)(?!\p{L})/iu.test(does);
+  if (does && characters.named(does, [a]).list.length) return text([stop1(big(does)), stop1(big(peopled(rest)))].filter(Boolean).join(' '), 800); // “Biscuit looks up at Nora”
+  return !self && (more.some((c) => starts(does, c.name)) || SOMEBODY.test(does)) ? picture(n, 'stands close by and watches', `${stop1(big(does))} ${rest}`, '') : picture(n, self ? does.replace(new RegExp(`^the (?:main (?:character|person)|${is.replace(/[^\p{L} ]/gu, '.')}|woman|girl|lady|man|boy|gentleman)\\s+`, 'iu'), '') : does, rest, '');
+}
 // the descriptions for a whole script
 function described(j, list, h) {
-  if (h.cast) { const n = h.cast[0].name, own = (v) => { const t = text(v, 300); return t.toLowerCase().startsWith(n.toLowerCase() + ' ') ? t.slice(n.length + 1) : t; }; return list.map((x) => picture(n, own(x?.character_does), x?.rest_of_picture ?? x?.show, '')); }
+  if (h.cast) return list.map((x) => timed(characters.brief(played(x, h.cast), h.cast), x));
   const c = j.main_character, l = Array.isArray(c?.looks) ? c.looks.filter((x) => x && typeof x === 'object') : [], years = (x) => yearsOf(x.age), whole = times(h).length > 0 && once(h);
   // hair and face stay the same where they are not much older: small models give a new head with every new suit
   const same = (x, i) => l.slice(0, i).find((y) => y.build_and_hair && years(x) && years(y) && Math.abs(years(x) - years(y)) < 12), her = (v) => (SHE.test(v) ? 'a woman' : HE.test(v) ? 'a man' : '');
@@ -227,12 +245,19 @@ function described(j, list, h) {
   const all = !h.kind ? [] : l.length ? l.map((x, i) => looks({ ...c, ...x, at: times(h)[i], is: h.kind === 'person' && sex && (whole || !her(x.is)) ? sex : x.is || c.is, build_and_hair: same(x, i)?.build_and_hair || x.build_and_hair }, h)) : [looks(c, h)];
   // the number of the look, also counted from 0, or written out as “an old woman”
   const low = (v) => text(v, 80).toLowerCase(), from = list.some((x) => /^0$/.test(x?.look)) ? 0 : 1, look = (x) => { const k = times(h).findIndex((v) => low(v) === low(x?.look)); return all[k >= 0 ? k : Math.min(Math.round(x?.look) - from, all.length - 1)] || all.find(Boolean) || ''; };
-  return list.map((x) => (h.kind ? picture(look(x), x?.character_does, x?.rest_of_picture ?? x?.show, h.who) : text(x?.show ?? x?.rest_of_picture, 800)));
+  return list.map((x) => timed(h.kind ? picture(look(x), x?.character_does, x?.rest_of_picture ?? x?.show, h.who) : text(x?.show ?? x?.rest_of_picture, 800), x));
 }
 // which sentences say more than you wrote: a model fills gaps with things that never happened, and in a story from history that matters
 const ADDED = { type: 'object', required: ['lines'], properties: { lines: { type: 'array', items: { type: 'object', required: ['line', 'added'], properties: { line: { type: 'integer' }, added: { type: 'string' } } } } } };
 const compare = (topic, list) => `Someone wrote these facts:\n<facts>\n${topic.trim()}\n</facts>\n\nA script was made from them:\n${list.map((x, i) => `${i + 1}. ${x.say}`).join('\n')}\n\nCompare every line with the facts, one after the other. For each line write what it says that the facts do not say: an added event, date, name, number, reason, place, action or opinion, in two to six words, such as “the date August 19” or “that the pitcher was angry”. If the line only says the facts in other words, write an empty text.\n\nAnswer with JSON only, one entry for each of the ${list.length} lines, in order: {"lines":[{"line":1,"added":"…"}]}`;
 const NOTHING = /^[^\p{L}\p{N}]*(?:none|nothing|no|empty|n\/?a|null)?[^\p{L}\p{N}]*$/iu;
+// The mark reads “Not in your text: …”, and models also name things that are in it (“on a rainy evening”). Each part whose words all stand there is left out
+const SMALL = /^(?:an?|the|and|or|but|that|this|these|those|there|then|when|while|who|which|of|on|in|at|to|by|for|from|with|into|as|it|its|he|she|they|we|you|his|her|him|their|them|our|your|is|are|was|were|be|been|being|has|have|had|do|does|did|will|would|can|could|also|very|just|so|than|date|year|name|number|place)$/;
+const words = (t) => String(t ?? '').toLowerCase().normalize('NFC').match(/[\p{L}\p{N}]+/gu) || [];
+function unsaid(what, topic) {
+  const has = words(topic), near = (a, b) => a === b || (Math.min(a.length, b.length) > 3 && !/\d/.test(a + b) && a.slice(0, Math.max(4, a.length - 3)) === b.slice(0, Math.max(4, a.length - 3)) && Math.abs(a.length - b.length) < 4); // “waiting” is in it when you wrote “waited”
+  return what.split(/\s*;\s*/).filter((part) => { const w = words(part).filter((x) => !SMALL.test(x)); return w.length ? !w.every((x) => has.some((y) => near(x, y))) : !!words(part).length && !words(part).every((x) => has.includes(x)); }).join('; ');
+}
 // your own text: the words stay exactly as they are, only the pictures are thought up
 function divide(t) {
   const out = []; for (const x of say.sentences(say.clean(t))) { const p = out.at(-1); if (p && count(p) + count(x) <= 16) out[out.length - 1] = p + ' ' + x; else out.push(x); }
@@ -268,7 +293,7 @@ function write() {
       if (!parts && count(s.topic) >= 12) {
         const list = s.scenes.slice(), topic = s.topic; step(n, 'Comparing it with what you wrote');
         const j = await ask(compare(topic, list), ADDED).catch((e) => { if (signal.aborted) throw e; return {}; });
-        for (const l of Array.isArray(j.lines) ? j.lines : []) { const x = list[Number(l?.line) - 1], w = text(l?.added, 90).replace(/[.\s]+$/, ''); if (x && !NOTHING.test(w)) x.added = { for: x.say, what: /^no(?:t|thing)?\b/i.test(w) ? '?' : w }; } // “no year mentioned” is not something to show
+        for (const l of Array.isArray(j.lines) ? j.lines : []) { const x = list[Number(l?.line) - 1], w = unsaid(text(l?.added, 90).replace(/[.\s]+$/, ''), topic); if (x && !NOTHING.test(w)) x.added = { for: x.say, what: /^no(?:t|thing)?\b/i.test(w) ? '?' : w }; } // “no year mentioned” is not something to show
         put();
       }
       return { scenes: scenes.length };
@@ -278,14 +303,14 @@ function write() {
 
 // ---- pictures ----
 const MOVE = 'Clear, natural movement: people walk, turn, gesture and look around, clothes and leaves move in the wind, and the camera slowly moves closer.';
-const prompt = (s) => `${s.show.replace(/[.\s]*$/, '.')} ${LOOKS[load().look][1]}`;
+const prompt = (s) => `${meant(s.show).replace(/[.\s]*$/, '.')} ${LOOKS[load().look][1]}`;
 // list of scenes that get a picture (or start to move); from and to are its share of the progress bar
 async function shoot(list, moving, step, signal, from, to) {
   if (!list.length) return;
-  if (!moving && load().cast?.length) { const with1 = new Set(list.filter((x) => characters.inside(x.show, load().cast).length)); list = [...with1, ...list.filter((x) => !with1.has(x))]; } // another model draws the rest: it is loaded only once
+  if (!moving && load().cast?.length) { const with1 = new Set(list.filter((x) => characters.inside(meant(x.show), load().cast).length)); list = [...with1, ...list.filter((x) => !with1.has(x))]; } // another model draws the rest: it is loaded only once
   let i = 0, asked; const at = (p) => from + ((i + p / 100) / list.length) * (to - from), word = moving ? 'Scene' : 'Picture';
   await deps.draw({ about: `${moving ? 'Moving scenes' : 'Pictures'} for a short: ${load().title}`, kind: moving ? 'video' : 'image', signal, notice: (m) => step(at(0), m),
-    asks: list.map((x) => () => ((asked = { show: x.show, pic: x.pic, key: drawnFor(x) }), moving ? { op: 'animate', cast: load().cast || [], source: x.pic, prompt: `${x.own ? x.show.replace(/[.\s]*$/, '.') : prompt(x)} ${MOVE}`, secs: Math.max(2, Math.min(5, ((x.voice?.secs || 4) + 0.4) / 1.6)) } : { kind: 'image', prompt: prompt(x), cast: load().cast || [], negative: 'text, letters, watermark, logo, frame', ...SIZE })),
+    asks: list.map((x) => () => ((asked = { show: x.show, pic: x.pic, key: drawnFor(x) }), moving ? { op: 'animate', cast: load().cast || [], source: x.pic, prompt: `${x.own ? meant(x.show).replace(/[.\s]*$/, '.') : prompt(x)} ${MOVE}`, secs: Math.max(2, Math.min(5, ((x.voice?.secs || 4) + 0.4) / 1.6)) } : { kind: 'image', prompt: prompt(x), cast: load().cast || [], negative: 'text, letters, watermark, logo, frame', ...SIZE })),
     onProgress: (k, p) => { i = k; step(at(p.pct || 0), `${word} ${k + 1} of ${list.length}: ${String(p.stage || 'Drawing').replace(/^\d+ of \d+: /, '').replace(/^Loading the model.*/, (m) => (k ? 'Getting ready' : m))}`, list[k].id); },
     onEach: (k, img, ask) => {
       gallery.note(img.file, { prompt: ask.prompt, w: img.width, h: img.height, secs: img.secs, label: img.label, preset: img.preset, op: ask.op, source: ask.source, cast: ask.cast });
@@ -340,4 +365,4 @@ function make() {
   });
 }
 const used = () => load().scenes.map((x) => x.voice?.id).filter(Boolean);
-module.exports = { hero, looks, picture, described, placed, compare, init, state, save, setPic, fresh, write, draw, listen, make, stop, used, question, pictures, divide, LOOKS, LENGTHS };
+module.exports = { hero, looks, picture, described, placed, compare, unsaid, init, state, save, setPic, fresh, write, draw, listen, make, stop, used, question, pictures, divide, LOOKS, LENGTHS };

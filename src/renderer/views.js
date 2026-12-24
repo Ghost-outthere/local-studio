@@ -4,7 +4,7 @@
 function page(title, lead, actions, ...kids) {
   const main = clear($('#main'));
   const el = h('div', { class: 'page' }, h('div', { class: 'page-in' },
-    h('div', { class: 'row' }, h('div', { style: { flex: 1 } }, h('h1', {}, title), lead ? h('p', { class: 'lead' }, lead) : null), actions || null), ...kids));
+    h('div', { class: 'row pagetop' }, h('div', {}, h('h1', {}, title), lead ? h('p', { class: 'lead' }, lead) : null), actions || null), ...kids));
   main.append(el);
   return el;
 }

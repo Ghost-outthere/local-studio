@@ -142,7 +142,7 @@ async function gpuPanel(anchor, refresh) {
   if (st.vram) body.append(h('div', { class: 'bar', style: { height: '8px', marginBottom: '4px' } }, h('i', { style: { width: pct + '%', background: pct > 90 ? 'var(--danger)' : '' } })), h('div', { class: 'faint', style: { fontSize: '12px', marginBottom: '8px' } }, `${mb(st.vram.usedMB)} used of ${mb(st.vram.totalMB)} (${pct}%)`));
   else body.append(h('div', { class: 'faint', style: { fontSize: '12px', marginBottom: '8px' } }, 'Memory use is not available (needs an NVIDIA card).'));
   const line = (name, on, extra) => h('div', { class: 'row', style: { padding: '3px 0' } }, h('span', { style: { width: '8px', height: '8px', borderRadius: '50%', flex: 'none', background: on ? 'var(--ok, #3fb950)' : 'var(--border)' } }), h('span', { style: { flex: 1 } }, name), h('span', { class: 'faint', style: { fontSize: '12px' } }, extra));
-  body.append(line('Colibri (chat model)', st.colibri.running, st.colibri.running ? (st.colibri.active ? 'answering' : 'idle') : 'not loaded'), line('ComfyUI (pictures and video)', st.comfy.running, st.comfy.running ? 'running' : 'not running'));
+  body.append(line('Colibri (chat model)', st.colibri.running, st.colibri.running ? (st.colibri.left ? 'reading a stopped question' : st.colibri.active ? 'answering' : 'idle') : 'not loaded'), line('ComfyUI (pictures and video)', st.comfy.running, st.comfy.running ? 'running' : 'not running'));
   if (st.busy) body.append(h('div', { class: 'notice', style: { margin: '8px 0' } }, `${st.holder} is using the card. Colibri chats wait until it finishes.`));
   body.append(h('div', { class: 'row', style: { gap: '8px', margin: '10px 0' } },
     h('button', { class: 'btn sm', dataset: { gpuFree: '1' }, title: 'Unload Colibri, ComfyUI’s models and any loaded Ollama models', onclick: async (e) => {
@@ -281,7 +281,7 @@ function safeScheduleRow(ss) {
   const sw = toggle(!!sch.on, (v) => save(v));
   sw.dataset.safeSched = '1';
   from.onchange = to.onchange = () => save(sw.querySelector?.('input')?.checked ?? sch.on);
-  return h('div', { class: 'row', dataset: { safeSchedule: '1' }, style: { padding: '3px 0', gap: '6px', flexWrap: 'wrap' } }, h('span', { style: { flex: 1 } }, 'Switch safe mode on by itself from'), from, h('span', {}, 'to'), to, sw);
+  return h('div', { class: 'row', dataset: { safeSchedule: '1' }, style: { padding: '3px 0', gap: '6px', flexWrap: 'wrap' } }, h('span', { style: { flex: '1 0 100%' } }, 'Switch safe mode on by itself from'), from, h('span', {}, 'to'), to, h('span', { style: { marginLeft: 'auto' } }, sw));
 }
 
 // ---------- the whole output of a job ----------
@@ -324,7 +324,7 @@ async function morningRow() {
   const m = await api('report:state');
   const time = h('input', { type: 'time', value: m.time, dataset: { morningTime: '1' }, onchange: () => api('report:set', { time: time.value }) });
   const sw = toggle(!!m.on, (v) => api('report:set', { on: v, time: time.value })); sw.dataset.morningOn = '1';
-  return h('div', { class: 'row', dataset: { morningRow: '1' }, style: { padding: '3px 0', gap: '6px', flexWrap: 'wrap' } }, h('span', { style: { flex: 1 } }, 'Send a morning report at'), time, sw,
+  return h('div', { class: 'row', dataset: { morningRow: '1' }, style: { padding: '3px 0', gap: '6px', flexWrap: 'wrap' } }, h('span', { style: { flex: '1 1 auto' } }, 'Send a morning report at'), time, sw,
     h('button', { class: 'btn sm ghost', dataset: { morningShow: '1' }, onclick: async () => { const r = m.last && !Date.now() ? m.last : await api('report:build'); modal({ title: 'Overnight', body: h('div', { dataset: { morningText: '1' }, style: { display: 'grid', gap: '4px' } }, h('b', {}, r.headline), ...r.lines.map((l) => h('div', { style: { fontSize: '13px' } }, l))) }); } }, 'Show now'));
 }
 
@@ -499,7 +499,7 @@ async function quietRow() {
   const cur = () => sw.querySelector?.('input')?.checked ?? q.on;
   from.onchange = to.onchange = urg.onchange = () => save(cur());
   return h('div', { dataset: { quietRow: '1' }, style: { padding: '3px 0' } },
-    h('div', { class: 'row', style: { gap: '6px', flexWrap: 'wrap' } }, h('span', { style: { flex: 1 } }, 'Quiet hours for alerts, from'), from, h('span', {}, 'to'), to, sw),
+    h('div', { class: 'row', style: { gap: '6px', flexWrap: 'wrap' } }, h('span', { style: { flex: '1 0 100%' } }, 'Quiet hours for alerts, from'), from, h('span', {}, 'to'), to, h('span', { style: { marginLeft: 'auto' } }, sw)),
     h('label', { class: 'row', style: { gap: '8px', fontSize: '12.5px' } }, urg, h('span', {}, 'Still tell me about approvals and failures')),
     h('div', { class: 'faint', dataset: { quietNote: '1' }, style: { fontSize: '12px' } }, `Other alerts wait for the morning report${q.held ? ` (${q.held} held so far)` : ''}. Applies to the phone and to desktop pop-ups.`));
 }
@@ -670,7 +670,7 @@ async function guardRow() {
   max.onchange = apps.onchange = save;
   return h('div', { dataset: { guardRow: '1' }, style: { padding: '3px 0' } },
     h('div', { class: 'row', style: { gap: '6px', flexWrap: 'wrap' } }, h('span', { style: { flex: 1 } }, 'GPU guard: pause a job above'), max, h('span', {}, '°C'), sw),
-    h('div', { class: 'row', style: { gap: '6px' } }, h('span', { class: 'faint', style: { fontSize: '12px', whiteSpace: 'nowrap' } }, 'or while running'), apps),
+    h('div', { class: 'row', style: { gap: '6px' } }, h('span', { class: 'faint', style: { fontSize: '12px', whiteSpace: 'nowrap', flex: 'none' } }, 'or while running'), apps),
     h('div', { class: 'faint', dataset: { guardNote: '1' }, style: { fontSize: '12px' } }, `The running job is frozen, not stopped, and carries on when the card has cooled${g.temp ? ` (now ${g.temp} °C)` : ''} and those programs are closed. After ${g.maxPauseMin} minutes it carries on anyway.${(g.paused || []).length ? ' Paused now: ' + g.paused.map((p) => p.title).join(', ') + '.' : ''}`));
 }
 

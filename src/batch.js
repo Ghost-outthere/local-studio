@@ -21,7 +21,7 @@ async function start(ask, how) {
   const spec = { shape: 'tall', fit: ask.fit === 'blur' ? 'blur' : 'fill', caps: ask.caps && typeof ask.caps === 'object' ? { look: ask.caps.look, place: ask.caps.place, size: ask.caps.size } : {}, sound: 100 };
   const from = String(part.name || path.basename(file)).replace(/\.\w{2,4}$/, '').slice(0, 80);
   return clips.background('batch', 'Looking for the best moments', async (step, signal) => {
-    let found = moments.known(part); const share = found ? 0 : 45, made = [], failed = []; let note = '';
+    let found = moments.known(part); const begun = Date.now(), share = found ? 0 : 45, made = [], failed = []; let note = '';
     try {
       if (!found) { found = await moments.look(file, i, how, (pct, st) => step((pct / 100) * share, st), signal); moments.keep(file, found); }
       else if (ask.caps) await how.ready?.(signal);
@@ -35,7 +35,7 @@ async function start(ask, how) {
           const aim = await clips.aim([p], spec, (pct) => say(35 + pct * 0.25, 'looking for the speaker'), signal); if (aim.note && !note) note = aim.note;
           const pl = clips.plan([p], spec), out = await clips.render(pl, { signal, onTime: (s) => say(60 + (s / pl.total) * 40, 'making the clip') }), secs = Math.round(pl.total * 10) / 10, name = x.title || 'Clip';
           gallery.note(out, { prompt: name, w: pl.W, h: pl.H, secs, op: 'clip', label: 'Clip editor' });
-          const d = postqueue.addDraft({ file: out, name, about: [x.why, x.text].filter(Boolean).join('\n'), secs, w: pl.W, h: pl.H, from });
+          const d = postqueue.addDraft({ file: out, name, about: [x.why, x.text].filter(Boolean).join('\n'), secs, w: pl.W, h: pl.H, from, at: begun + list.length - k }); // the newest is on top of the list, and of one set the best
           made.push({ file: out, name, secs, w: pl.W, h: pl.H, draft: d.id, faces: !!p.moves?.length && !aim.note });
         } catch (e) { if (signal.aborted) throw e; failed.push({ name: x.title, error: e.message }); }
       }

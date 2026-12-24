@@ -7,6 +7,7 @@ const os = require('os');
 const path = require('path');
 const { spawn, execFile } = require('child_process');
 const store = require('./store');
+const share = require('./share');
 
 const PREFIX = 'colibri::';
 const owns = (name) => typeof name === 'string' && name.startsWith(PREFIX);
@@ -82,16 +83,97 @@ async function settled({ signal, notice } = {}) {
   await orStopped(loading.promise.catch(() => {}), signal);
 }
 const isLoading = () => !!loading;
+// ---------------- questions that were stopped ----------------
+// The engine lets go of a stopped question within half a second, or within about six when it got little of the graphics card.
+// But it has also been seen to read on for more than half an hour. Until it lets go it is busy with something nobody waits
+// for, so the app counts the questions it has open, and those it gave up
+let open = 0, left = 0, leftAt = 0;
+const works = (s) => (s?.active || 0) + (s?.queued || 0);
+const abandoned = (s) => left > 0 && !open && works(s) > 0 && works(s) <= left; // s: { active, queued } from /health
+// It gets as long to let go as loading it again would take (seconds; a very large model can need minutes for that)
+let loadSecs = 30; const patience = () => Math.min(300, Math.max(10, loadSecs));
+async function past(notice, signal) {
+  for (let said = false; ; said = true) {
+    const h = await getJson('/health', 3000).catch(() => null), l = h?.live?.[0], since = (Date.now() - leftAt) / 1000;
+    if (l && l.elapsed_s < since - 3) left = 0; // begun after the stop, so it is somebody else's
+    if (!abandoned(h?.scheduler)) return ensureRunning(notice, signal); // it has let go by now
+    if (since > patience() && (!got || got.id === chosenId())) break;
+    if (!said) notice?.('Colibri is still reading the question you stopped. As soon as it lets go of it, yours comes next…');
+    await orStopped(new Promise((r) => setTimeout(r, 1000)), signal);
+  }
+  await again(notice, signal, 'Colibri doesn’t let go of the question you stopped. So it loads again first, which takes a minute or two…', false);
+}
 async function ensureRunning(notice, signal) {
   if (!cfg().enabled) throw new Error('Colibri models are switched off. Switch on “Use Colibri models” in Settings, or choose another model for this chat.');
-  if (!loading && (await status({ quick: true })).running) return;
+  const st = loading ? {} : await status({ quick: true });
+  if (st.running) {
+    if (abandoned(st.health)) return past(notice, signal);
+    if (!got) weighRunning(); // it was loaded before this app was opened: looked up meanwhile
+    else if (tight() && !st.health?.active && !st.health?.queued && await roomy()) await again(notice, signal, 'Colibri was loaded while another program had the graphics card, so it was slow. Now there is room: it loads again first, which takes a minute or two…');
+    return;
+  }
   if (!installInfo().installed) throw new Error('Colibri isn’t installed.');
-  notice?.('Colibri is stopped — starting it now. Loading the model takes a minute or two…');
+  notice?.('Colibri is stopped — starting it now. Loading the model takes a minute or two…'); vain = 0;
   await orStopped(start({ quiet: true }), signal); // after Stop it keeps loading, so the next message is quicker
+  if (tight()) notice?.(share.why(got));
 }
 const info = (name) => cache.find((m) => m.name === name) || null;
 const markNoTools = (name) => { const m = info(name); if (m) m.tools = false; };
 const markNoThinking = (name) => { const m = info(name); if (m) m.thinking = false; };
+
+// ---------------- its share of the graphics card (share.js) ----------------
+let got = null, stuck = '', weighing = null, turn = 0, vain = 0; // got: { id, mb, other, ram, name, hope, held, moved } of the engine that is running now; stuck: a model that could not be stopped
+let room = async () => null; // { usedMB, totalMB } of the card, or null while a job of this app has it
+const setRoom = (fn) => { room = fn; };
+const best = (id) => Number(store.getSettings().colibriBest?.[id]) || 0;
+const sizeMB = (id) => { try { return folderSize(path.join(path.dirname(setup().model_dir || ''), id)) / 2 ** 20; } catch { return 0; } };
+const setBest = (id, mb) => store.setSettings({ colibriBest: { ...store.getSettings().colibriBest, [id]: mb } });
+const chosenId = () => { const def = setup().model_dir || '', id = store.getSettings().colibriModel; return id && def && fs.existsSync(path.join(path.dirname(def), id, 'config.json')) ? id : folderId(def); }; // what launch() loads
+const plan = (id) => new Promise((resolve) => { // it only calculates and loads nothing; null if it cannot tell
+  execFile('cmd.exe', ['/c', 'call', installInfo().cmd, 'plan', '--model', path.join(path.dirname(setup().model_dir || ''), id), '--gpu', 'auto', '--json'], { windowsHide: true, timeout: 20000, maxBuffer: 4e6 }, (e, out) => { try { resolve(JSON.parse(String(out).slice(String(out).indexOf('{')))); } catch { resolve(null); } });
+});
+async function weigh(id, fresh) {
+  const mine = ++turn; got = null; if (fresh) stuck = ''; // started from here, so it can be stopped from here
+  if (!id || setup().backend !== 'cuda') return;
+  const r = await share.look(path.dirname(installInfo().cmd || '')).catch(() => null); if (!r) return;
+  const hope = best(id) ? 0 : share.hope(await plan(id)), held = share.pushed(r, best(id) || hope), moved = share.moved(r, sizeMB(id)); if (mine !== turn) return; // stopped or started again meanwhile
+  if (fresh && r.mb > best(id) && !held && !share.little(r.mb, hope / 2)) setBest(id, r.mb); // compared is always the moment after loading: at work it may take more
+  got = { id, ...r, hope, held, moved };
+}
+function weighRunning() { weighing ||= runningDir().then((d) => (loading ? null : weigh(folderId(d)))).catch(() => {}).finally(() => { weighing = null; }); return weighing; }
+// what it got is compared with the most it ever got. Not known yet: with what it planned to take, if another program has the rest
+// of that, and otherwise with half of it, because some engines take a part only when they work
+const goal = () => best(got.id) || (got.held ? got.hope : got.hope / 2);
+const tight = () => !!got && got.id !== stuck && !got.moved && share.little(got.mb, goal()) && got.id === chosenId();
+async function roomy() { const c = await room().catch(() => null); return !!c && !!got && share.enough(c.totalMB - c.usedMB, got.mb, best(got.id) || got.hope); }
+async function again(notice, signal, text, more = true) { // more: because it can get more of the card now
+  const id = got?.id || chosenId(), mb = got?.mb || 0; notice?.(text);
+  const r = await orStopped(track(id, async () => { await halt(); return launch({ quiet: true }); }), signal);
+  if (r?.already) { if (more) stuck = id; return; } // started from an administrator window, for example: it cannot be stopped from here
+  if (!more || got?.id !== id || got.mb >= mb * 1.3) vain = 0;
+  else if (!got.held) return setBest(id, got.mb); // it takes no more than before, and nobody else has the card: so this is what it gets
+  else if (++vain > 1) { stuck = id; return; } // another program was quicker twice: left as it is until the next start
+  if (tight()) notice?.(share.why(got));
+}
+// A question that is still being read when there is room on the card again: starting over takes minutes instead of an hour
+async function* chat(body, signal) {
+  const own = new AbortController(); let begun = false, over = false, seen = 0, looking = false;
+  const alone = async () => { const s = await getJson('/health', 3000).catch(() => null), l = s?.live?.[0]; return s?.scheduler?.active === 1 && !s.scheduler.queued && l?.state === 'reading' && !l.tokens; };
+  const t = setInterval(async () => {
+    if (looking || begun || over || loading || !tight()) return;
+    looking = true; try { seen = (await roomy()) && (await alone()) ? seen + 1 : 0; } finally { looking = false; }
+    if (seen > 1 && !begun && !over) { over = true; own.abort(); } // twice in a row: not just a gap between two jobs of the other program
+  }, LOOK);
+  t.unref?.();
+  try {
+    for await (const part of ask(body, AbortSignal.any([signal, own.signal].filter(Boolean)))) { if (over) break; if (part.message) begun = true; yield part; }
+    if (!over) return;
+  } catch (e) { if (!over || signal?.aborted) throw e; } finally { clearInterval(t); }
+  yield { notice: 'There is room on the graphics card again. Colibri loads again, so it answers at full speed. Your message is sent again by itself…' };
+  await again(null, signal);
+  yield* ask(body, signal);
+}
+let LOOK = 5000; const setLook = (ms) => { LOOK = ms; };
 
 // ---------------- idle tracking (so Colibri can be unloaded after a quiet spell) ----------------
 let lastUsed = Date.now();
@@ -186,7 +268,11 @@ const ASK_AGAIN = [1500, 3000, 6000];
 let halted = 0; // when this app last stopped Colibri: a request that ended with it is not asked again
 const serverThere = () => fetch(cfg().url + '/health', { headers: headers(), signal: AbortSignal.timeout(3000) }).then(() => true, () => false);
 
-async function* chat(body, signal) {
+async function* ask(body, signal) {
+  let over = false; open++;
+  try { yield* talk(body, signal); over = true; } finally { open--; if (!over && signal?.aborted) { left++; leftAt = Date.now(); } }
+}
+async function* talk(body, signal) {
   touch();
   const c = cfg();
   if (!info(body.model)) await listModels();
@@ -223,12 +309,12 @@ async function* chat(body, signal) {
     if (/image support needs/i.test(msg) && !noPictures.has(body.model)) {
       noPictures.add(body.model);
       const m = info(body.model); if (m) m.vision = false;
-      yield* chat(body, signal);
+      yield* talk(body, signal);
       return;
     }
     if (req.tools && /tool/i.test(msg) && r.status === 400) throw new Error('This model does not support tools: ' + msg);
     if (r.status === 401 || r.status === 403) throw new Error('Colibri rejected the API key — check it in Settings → Colibri. ' + msg);
-    if (r.status === 429 || r.status === 503) throw new Error('Colibri is busy with another request. Try again in a moment. ' + msg);
+    if (r.status === 429 || r.status === 503) throw new Error('Colibri is busy with another request. Try again in a moment. If that takes too long, stop Colibri in Models: your next message starts it again. ' + msg);
     throw new Error(msg);
   }
 
@@ -297,7 +383,7 @@ function describe(h) {
     const speed = live.tok_s_now || live.tok_s;
     return `Colibri is writing · ${count(live.tokens)} tokens${speed ? ` at ${speed.toFixed(1)} a second` : ''}${waiting}`;
   }
-  return `Colibri is reading your chat · ${count(live.prompt_tokens)} tokens · ${took(live.elapsed_s || 0)} so far${waiting}`;
+  return `Colibri is reading your chat · ${count(live.prompt_tokens)} tokens · ${took(live.elapsed_s || 0)} so far${tight() ? ' · slower than usual, because another program had the graphics card' : ''}${waiting}`;
 }
 
 // Calls report(line) until the returned function is called. '' means there is nothing to add.
@@ -306,7 +392,7 @@ function watch(report, { every = 2000, quiet = 30000, timeout = 5000 } = {}) {
   const tick = async () => {
     let line = null;
     try { line = describe(await getJson('/health', timeout)); last = Date.now(); }
-    catch { if (Date.now() - last >= quiet) line = `Colibri hasn’t answered for ${took((Date.now() - last) / 1000)}. It may have stopped. Press stop to give up.`; }
+    catch { if (loading) { line = 'Colibri is loading its model…'; last = Date.now(); } else if (Date.now() - last >= quiet) line = `Colibri hasn’t answered for ${took((Date.now() - last) / 1000)}. It may have stopped. Press stop to give up.`; }
     if (done) return;
     if (line !== null) report(line);
     timer = setTimeout(tick, every);
@@ -371,7 +457,7 @@ const setOnState = (fn) => { onState = fn; };
 function track(id, work) {
   const began = Date.now();
   const told = (e) => { try { onLoad && onLoad(id, e, Math.round((Date.now() - began) / 1000)); } catch {} };
-  const promise = work().then((r) => { told(null); return r; }, (e) => { told(e || new Error('failed')); throw e; }).finally(() => { loading = null; onState(); });
+  const promise = work().then(async (r) => { if (r?.started) loadSecs = (Date.now() - began) / 1000; if (r?.started) await Promise.race([weigh(id, true), new Promise((go) => setTimeout(go, 4000))]); /* Windows can take long to tell when so much was just loaded: nobody waits for that */ told(null); return r; }, (e) => { told(e || new Error('failed')); throw e; }).finally(() => { loading = null; onState(); });
   loading = { id, promise };
   return promise;
 }
@@ -382,6 +468,7 @@ async function status({ quick = false } = {}) {
   try {
     const h = await getJson('/health', 3000);
     out.running = true; out.health = { arch: h.arch, ctx: h.context_tokens, active: h.scheduler?.active, queued: h.scheduler?.queued, gpu: h.system?.gpus?.[0], line: describe(h) };
+    if (Date.now() - leftAt > 3000) left = Math.min(left, works(out.health)); // right after a stop it may not even have arrived there
     out.models = (await listModels()).map((m) => m.display);
   } catch (e) { out.error = String(e.message || e); }
   if (quick) return out;
@@ -396,7 +483,7 @@ async function status({ quick = false } = {}) {
   return out;
 }
 const run = (cmd, args) => new Promise((resolve) => {
-  const p = spawn('cmd.exe', ['/c', cmd, ...args], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const p = spawn('cmd.exe', ['/c', 'call', cmd, ...args], /* call: without it, two folders with a space in their names are one too many for cmd */ { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = ''; p.stdout.on('data', (d) => (out += d)); p.stderr.on('data', (d) => (out += d));
   p.on('close', (code) => resolve({ code, out: out.trim() })); p.on('error', (e) => resolve({ code: -1, out: String(e) }));
 });
@@ -430,7 +517,7 @@ async function launch({ quiet = false } = {}) {
   const logFile = path.join(os.tmpdir(), 'ls-colibri-start.log');
   const log = fs.openSync(logFile, 'w');
   // detached: it keeps running after A. I. Studio closes, like starting it by hand
-  const p = spawn('cmd.exe', ['/c', inst.cmd, ...args], { windowsHide: true, detached: true, stdio: ['ignore', log, log], env: { ...(setup().env || {}), ...process.env, PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8' } });
+  const p = spawn('cmd.exe', ['/c', 'call', inst.cmd, ...args], { windowsHide: true, detached: true, stdio: ['ignore', log, log], env: { ...(setup().env || {}), ...process.env, PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8' } });
   fs.closeSync(log);
   let ended = null;
   p.on('exit', (code) => { ended = code; });
@@ -475,7 +562,7 @@ function stop() {
 async function halt() {
   const inst = installInfo();
   if (!inst.installed) throw new Error('Colibri isn’t installed.');
-  halted = Date.now();
+  halted = Date.now(); got = null; turn++; left = 0;
   const r = await run(inst.cmd, ['stop']);
   // `coli stop` can return before the server has gone: wait until it stops answering
   for (let i = 0; i < 30; i++) { if (!(await status({ quick: true })).running) break; await new Promise((x) => setTimeout(x, 1000)); }
@@ -484,4 +571,4 @@ async function halt() {
   return { code: r.code, output: r.out.slice(-300) };
 }
 
-module.exports = { setBeforeStart, touch, idleFor, ensureRunning, isLoading, settled, PREFIX, owns, bare, listModels, info, markNoTools, markNoThinking, chat, status, start, stop, use, setOnLoad, setOnState, _track: track, modelsOnDisk, installInfo, toOpenAI, watch, describe };
+module.exports = { setBeforeStart, setRoom, abandoned, waitedFor: () => open > 0, _setLook: setLook, _share: () => got, _plan: plan, touch, idleFor, ensureRunning, isLoading, settled, PREFIX, owns, bare, listModels, info, markNoTools, markNoThinking, chat, status, start, stop, use, setOnLoad, setOnState, _track: track, modelsOnDisk, installInfo, toOpenAI, watch, describe };

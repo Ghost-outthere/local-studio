@@ -19,7 +19,7 @@ function lost(why) {
 function found() { P.away = ''; clearTimeout(awayT); drawAway(); }
 async function showAway() {
   drawAway(); drawTabs(); if (Talk.on?.phase === 'wait') Talk.on.state.textContent = 'Your PC can’t be reached. Waiting for it…';
-  if (P.chatId) await openChat(P.chatId, true); else if (P.tab === 'chats') await viewChats(); else if (P.tab === 'phone') viewPhone();
+  if (P.chatId) await openChat(P.chatId, true); else if (P.tab === 'chats') await freshList(); else if (P.tab === 'phone') viewPhone();
 }
 function drawAway() {
   const box = clear($('#away')); box.hidden = !P.token || !(P.away || P.newer); if (box.hidden) return;
@@ -43,8 +43,9 @@ function checkEdition() {
 
 // ---------------- copies to read ----------------
 const NEWEST = 30, MOST = 60, PICS = 4; // how many chats are fetched ahead, how many are kept at all, and the pictures of each
-const marksOf = () => (P.marks ||= Kept.get('marks').then((m) => m || {})); // chat id -> { u: as of when, pics: its small pictures }
+const marksOf = () => (P.marks ||= Kept.get('marks').then((m) => m || {})); // chat id -> { u: as of when, pics: its small pictures, t: its title, p: how its last reply begins }
 async function forgetCopy(id) { const m = await marksOf(); await Kept.drop('chat/' + id, ...(m[id]?.pics || []).map((f) => 'pic/' + f)); delete m[id]; }
+const lineOf = (c) => String(c.messages.findLast((m) => m.role === 'assistant' && m.content)?.content || '').replace(/```[\s\S]*?(```|$)/g, ' ').replace(/^\s*(#{1,6}|>|[-*])\s+/gm, '').replace(/\*\*|__|`/g, '').replace(/\s+/g, ' ').trim().slice(0, 110); // as store.js does it
 async function keepChat(c) {
   if (!keeping() || c.fresh || c.later) return;
   const m = await marksOf(), was = m[c.id]?.pics || [], want = [...new Set(c.messages.flatMap((x) => (x.media || []).map((g) => g.file)))].slice(-PICS), pics = was.filter((f) => want.includes(f));
@@ -55,14 +56,14 @@ async function keepChat(c) {
     if (r?.ok && /^image\//.test(r.headers.get('content-type')) && (await Kept.put('pic/' + f, await r.blob()))) pics.push(f);
   }
   if (!keeping()) return forgetCopy(c.id);
-  m[c.id] = { u: c.updated, pics }; await Kept.put('marks', m);
+  m[c.id] = { u: c.updated, pics, t: c.title, p: lineOf(c) }; await Kept.put('marks', m);
 }
 // The list came: fetch the newest chats that changed, one after the other, and drop what is gone on the PC
 async function keepChats(list) {
   P.toKeep = list; if (!keeping() || P.keepingNow) return; P.keepingNow = true;
   try {
     while (P.toKeep) {
-      const l = P.toKeep; P.toKeep = null; await Kept.put('chats', { at: Date.now(), list: l });
+      const l = P.toKeep; P.toKeep = null; if (!keeping()) break; await Kept.put('chats', { at: Date.now(), list: l });
       const m = await marksOf(), there = new Map(l.map((c) => [c.id, c.updated]));
       for (const id of [...(await Kept.names('chat/')).map((k) => k.slice(5)), ...Object.keys(m)]) if (!there.has(id)) await forgetCopy(id);
       for (const id of Object.keys(m).sort((a, b) => there.get(b) - there.get(a)).slice(MOST)) await forgetCopy(id);
@@ -83,7 +84,10 @@ async function chatList() {
   if (!P.away) try { const l = await call('chats', {}, 9000); keepSoon(l); return l; } catch (e) { if (!P.away) throw e; }
   const kept = keeping() ? await Kept.get('chats') : null, l = kept?.list || [], here = new Set((await Kept.names('chat/')).map((k) => k.slice(5))), begun = new Map();
   for (const m of P.out) if (m.fresh && !l.some((c) => c.id === m.chatId) && !begun.has(m.chatId)) begun.set(m.chatId, { id: m.chatId, title: 'New chat', preview: m.text, updated: m.at, begun: true });
-  P.asOf = kept?.at; return [...begun.values(), ...l.map((c) => ({ ...c, far: !here.has(c.id) }))];
+  // a chat can have gone on after the list came: its own copy knows better
+  const m = keeping() ? await marksOf() : {}, fresher = (c) => { const k = m[c.id]; return k?.t && k.u > c.updated ? { ...c, title: k.t, preview: k.p, updated: k.u } : c; };
+  const newer = Object.keys(m).filter((id) => m[id].t && here.has(id) && !l.some((c) => c.id === id)).map((id) => ({ id, title: m[id].t, preview: m[id].p, updated: m[id].u }));
+  P.asOf = kept?.at; return [...begun.values(), ...[...l.map(fresher), ...newer].sort((a, b) => !!b.pinned - !!a.pinned || b.updated - a.updated).map((c) => ({ ...c, far: !here.has(c.id) }))];
 }
 const local = (id) => ({ id, title: 'New chat', model: '', auto: false, messages: [], earlier: 0, later: 0, taskId: '', fresh: true });
 async function chatFor(id, find) {

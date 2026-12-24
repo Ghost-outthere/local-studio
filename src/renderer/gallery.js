@@ -12,7 +12,7 @@ async function galleryViewer(g, cardEl, onGone) {
     h('div', { class: 'faint', style: { fontSize: '12px' } }, [g.w && g.h ? `${g.w}×${g.h}` : '', g.label, g.size ? fmtBytes(g.size) : '', new Date(g.when).toLocaleString()].filter(Boolean).join(' · ')),
     h('div', { class: 'row', style: { gap: '8px', flexWrap: 'wrap' } }, star, ...(vid ? videoButtons(g) : editButtons(g.file)),
       h('button', { class: 'btn', onclick: async () => { try { const f = await api('image:save', { file: g.file }); if (f) toast('Saved ' + f); } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Save as…'),
-      vid ? null : h('button', { class: 'btn', dataset: { castSave: '1' }, title: 'Give them a name and use them in new pictures and shorts', onclick: () => { document.querySelector('.backdrop')?.remove(); castSave(castIO, g.file); } }, 'Save as character'),
+      vid ? null : castButton(g.file),
       h('button', { class: 'btn', onclick: () => api('gallery:open', { file: g.file }).catch((e) => toast(cleanErr(e), 'err')) }, 'Show in folder'),
       g.again && g.op !== 'upscale' ? h('button', { class: 'btn', dataset: { galAgain: '1' }, onclick: async () => { try { const r = await api('gallery:again', { file: g.file }); document.querySelector('.backdrop')?.remove(); await refreshChats(); openChat(r.chatId); toast('Making another in a new chat.'); } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Make another') : null,
       g.again && !vid && !g.op ? h('button', { class: 'btn', dataset: { galFour: '1' }, onclick: async () => { try { const r = await api('gallery:again', { file: g.file, count: 4 }); document.querySelector('.backdrop')?.remove(); await refreshChats(); openChat(r.chatId); toast('Making four versions in a new chat.'); } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Four versions') : null,
@@ -37,7 +37,7 @@ async function viewGallery() {
   const card = (g) => {
     const vid = g.kind === 'video';
     const star = h('button', { class: 'galstar' + (g.fav ? ' on' : ''), title: g.fav ? 'Remove from favorites' : 'Add to favorites', onclick: async (e) => { e.stopPropagation(); try { g.fav = await api('gallery:fav', { file: g.file, on: !g.fav }); star.classList.toggle('on', g.fav); } catch (er) { toast(cleanErr(er), 'err'); } } }, icon('star', 14));
-    const pic = h('div', { class: 'galpic' }, vid ? h('div', { class: 'galvid' }, icon('image', 24), h('span', {}, `Video${g.secs ? ' · ' + g.secs + 's' : ''}`)) : null);
+    const pic = h('div', { class: 'galpic' }, vid ? h('div', { class: 'galvid' }, icon('play', 24), h('span', {}, `Video${g.secs ? ' · ' + g.secs + 's' : ''}`)) : null);
     pic._load = async () => { try { const u = await api('gallery:thumb', { file: g.file }); if (u) pic.append(h('img', { src: u, alt: g.prompt })); } catch {} };
     const el = h('div', { class: 'galcard', dataset: { galFile: g.file }, onclick: () => galleryViewer(g, el, () => load(true)), title: g.prompt }, pic, star, h('div', { class: 'galcap' }, g.prompt || g.file));
     thumbs.observe(pic);

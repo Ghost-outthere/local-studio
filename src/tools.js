@@ -297,7 +297,7 @@ const BUILTIN = {
           if (!pick) throw new Error(`No model matches "${model}". Available: ${all.slice(0, 40).join(', ')}`);
           const st = store.getSettings();
           const body = { model: pick, stream: false, messages: [...(role ? [{ role: 'system', content: String(role) }] : []), { role: 'user', content: String(task) }], options: { temperature: st.temperature }, keep_alive: st.keepAlive || '10m' };
-          if (!backends.owns(pick)) body.think = false;
+          if (!backends.owns(pick) || backends.info(pick)?.thinking) body.think = false;
           let text = '';
           for await (const part of ollama.chat(body, signal)) if (part.message?.content) text += part.message.content;
           return `Answer from ${pick}:\n\n${text.trim() || '(the helper returned nothing)'}`;

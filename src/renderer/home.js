@@ -28,7 +28,7 @@ async function viewHome() {
     const card = (name, key, rows, none) => h('div', { class: 'card homecard', dataset: { home: key } }, h('h3', {}, name), rows.length ? rows : h('div', { class: 'faint' }, none));
     // needs you
     const failed = queue.filter((q) => q.targets.some((t) => ['failed', 'missed', 'unknown'].includes(t.status))).length;
-    const needs = [...S.approvals.map((a) => line(`OK to use ${prettyTool(a.name)}?`, title(a.chatId).slice(0, 28), () => openChat(a.chatId), 'approval')),
+    const needs = [...S.approvals.map((a) => line(Asking.question(a), title(a.chatId).slice(0, 28), () => openChat(a.chatId), 'approval')),
       failed ? line(`${failed} post${failed === 1 ? '' : 's'} did not go out`, 'Post queue', () => go('queue'), 'failed') : null,
       drafts.length ? line(`${drafts.length} clip${drafts.length === 1 ? ' waits' : 's wait'} for your OK`, 'Post queue', () => go('queue'), 'drafts') : null,
       S.auditFlagged ? line(`${S.auditFlagged} action${S.auditFlagged === 1 ? '' : 's'} worth a look`, 'Audit', () => go('audit'), 'audit') : null,
@@ -52,7 +52,7 @@ async function viewHome() {
       recent._key = key;
       clear(recent);
       if (gal.items.length) recent.append(h('div', { class: 'row', style: { margin: '20px 0 8px' } }, h('h3', { style: { flex: 1, margin: 0 } }, 'Latest creations'), h('button', { class: 'btn sm', onclick: () => go('gallery') }, 'Open the Gallery')),
-        pics = h('div', { class: 'homepics', dataset: { homePics: '1' } }, gal.items.map((g) => { const b = h('button', { title: g.prompt, 'aria-label': g.prompt || 'Creation', dataset: { homePic: g.file }, onclick: () => galleryViewer(g, null, draw) }, g.kind === 'video' ? h('span', { class: 'faint' }, icon('play', 18)) : null); if (g.kind !== 'video') api('gallery:thumb', { file: g.file }).then((u) => { if (u) b.append(h('img', { src: u, alt: '' })); }).catch(() => {}); return b; })));
+        pics = h('div', { class: 'homepics', dataset: { homePics: '1' } }, gal.items.map((g) => { const b = h('button', { title: g.prompt, 'aria-label': g.prompt || 'Creation', dataset: { homePic: g.file }, onclick: () => galleryViewer(g, null, draw) }, g.kind === 'video' ? h('span', { 'aria-hidden': 'true' }, '▶') : null); api('gallery:thumb', { file: g.file }).then((u) => { if (u) b.prepend(h('img', { src: u, alt: '' })); }).catch(() => {}); return b; })));
       if (gal.items.length) new ResizeObserver(() => setTimeout(() => wholeRows(pics), 0)).observe(pics);
     }
   };

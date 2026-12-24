@@ -1,0 +1,17 @@
+/* What a request for your OK says, in plain words: in the PC window, on the phone page, in the phone's alerts (phone/sw.js), and what the PC sends for them. */
+'use strict';
+const Asking = (() => {
+  // the app's own tools; any other keeps its name, without the underscores
+  const DOES = { list_dir: 'look into a folder', read_file: 'read a file', write_file: 'write a file', edit_file: 'change a file', search_text: 'search your files', web_fetch: 'open a web page', web_search: 'search the web', generate_image: 'make a picture', generate_video: 'make a video', watch_video: 'watch a video', delegate_task: 'give a task to another model', create_schedule: 'set up a task', create_skill: 'write a skill', run_command: 'run a command', run_gpu_job: 'run a program on the graphics card', start_gpu_job: 'start a program on the graphics card', youtube_upload: 'post a video on YouTube', tiktok_post_video: 'post a video on TikTok', facebook_post_text: 'post a text on Facebook', facebook_post_video: 'post a video on Facebook', instagram_post_reel: 'post a Reel on Instagram' };
+  const plain = (t) => String(t || '').replace(/__/g, ': ').replace(/_/g, ' ').trim(), does = (tool) => (Object.hasOwn(DOES, tool) ? DOES[tool] : plain(tool));
+  const title = (a) => (a.connector && a.tool ? `${a.connector}: ${does(a.tool)}` : plain(a.name));
+  const question = (a) => (Object.hasOwn(DOES, a.tool || '') ? `OK to ${DOES[a.tool]}?` : `OK to use ${title(a)}?`);
+  // Signs that show nothing or turn the text around, such as in “four\u202Etxt.exe”, which would look like “fourexe.txt”: they are named
+  const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, seen = (t) => t.replace(/\r\n/g, '\n').replace(HIDDEN, (c) => `⟨U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}⟩`);
+  // its details, whole and word for word: what it is about first, then the rest
+  const FIRST = /^(?:path|file|folder|url|link|to|title|name|subject|query)$/i;
+  const parts = (args) => Object.entries(args && typeof args === 'object' ? args : {}).map(([k, v]) => [seen(plain(k)), typeof v === 'string' ? v : JSON.stringify(v).length > 60 ? JSON.stringify(v, null, 2) : JSON.stringify(v)]).sort((a, b) => FIRST.test(b[0]) - FIRST.test(a[0]));
+  const box = (args) => h('div', { class: 'asks' }, parts(args).map(([k, v]) => [h('div', { class: 'muted' }, k), h('pre', {}, seen(v))]));
+  return { does, title, question, parts, box, HIDDEN };
+})();
+if (typeof module !== 'undefined') module.exports = Asking;

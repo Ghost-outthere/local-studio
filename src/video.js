@@ -91,7 +91,7 @@ async function listen(file, dir, seconds, signal) {
   for (const p of parts) {
     if (signal?.aborted) throw Object.assign(new Error('Stopped'), { name: 'AbortError' });
     const wav = fs.readFileSync(path.join(dir, p)).toString('base64');
-    try { words.push(await voice.transcribe({ wav, engine: model || 'windows' })); } catch {}
+    try { words.push(await voice.transcribe({ wav, engine: model || 'windows', signal, ctx: 8192 })); } catch (e) { if (signal?.aborted) throw e; }
   }
   const cut = seconds > MAX_LISTEN ? `, first ${MAX_LISTEN / 60} minutes only` : '';
   return { text: words.filter(Boolean).join(' '), how: `machine transcription by ${model || 'Windows speech recognition'}${cut}; it may contain mistakes, especially over music` };

@@ -24,7 +24,7 @@ const DEFAULTS = {
   embedModel: '', ragTopK: 5,
   voiceEngine: 'windows', micDevice: '', ttsVoice: '', ttsRate: 1, autoRead: false, autoSend: false,
   updateUrl: '', autoUpdate: true,
-  colibriEnabled: true, colibriUrl: 'http://127.0.0.1:8000', colibriKey: '', colibriLast: [], colibriModel: '',
+  colibriEnabled: true, colibriUrl: 'http://127.0.0.1:8000', colibriKey: '', colibriLast: [], colibriModel: '', colibriBest: {},
   memoryEnabled: true,
   remoteEnabled: false, remotePort: 8765, remoteShell: false, remoteAwake: true,
   quickEnabled: true, quickHotkey: 'Control+Shift+Space', screenAsk: true, screenHotkey: 'Super+Shift+Q', digest: [],

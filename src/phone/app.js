@@ -96,7 +96,7 @@ function onEvent(e) {
   else if (e.type === 'music') { songLive?.(e); if (e.done && !e.done.stopped && !$('[data-song-maker]')) toast(e.done.ok ? 'Your music is ready.' : e.done.error, e.done.ok ? '' : 'err'); }
   else if (e.type === 'approvals') refresh();
   else if (e.type === 'chats' && e.deleted && e.deleted === P.chatId && P.deleting !== e.deleted) { P.chatId = null; P.chat = null; toast('This chat was deleted on the PC. It is in Recently deleted, below your chats.'); if (P.tab === 'chats') go('chats'); }
-  else if (e.type === 'chats' && P.tab === 'chats' && !P.chatId) viewChats();
+  else if (e.type === 'chats' && P.tab === 'chats' && !P.chatId) freshList();
   else if (e.type === 'queue' && P.tab === 'queue' && !P.editing) viewQueue();
   else if (e.type === 'tasks' && P.tab === 'tasks') viewTasks();
 }
@@ -105,7 +105,7 @@ async function refresh() {
   checkEdition(); drawTabs(); Talk.approvals(); if (P.shareWaits) { P.shareWaits = false; attempt(() => openShared()); }
   await flush().catch(() => {});
   if (P.chatId) await openChat(P.chatId, true);
-  else if (P.tab === 'chats') await viewChats();
+  else if (P.tab === 'chats') await freshList();
   else if (P.needsPc) go(P.tab);
 }
 
@@ -114,7 +114,7 @@ function frame(title, { back, action } = {}) {
   put(clear($('#bar')), back ? h('button', { class: 'icon-btn', title: 'Back', onclick: back }, '‹ Back') : null, h('h1', {}, title), action);
   clear($('#foot')); drawSub(!!back);
   if (back) guard();
-  return clear($('#main'));
+  const page = h('div'); clear($('#main')).append(page); return page; // one of its own each time: what an older page still gets from the PC ends up in one that nobody sees, not under the new one
 }
 // four tabs; a tab with more than one screen shows them as a row under the title
 const TABS = [['chats', 'Chats', 'chat', [['chats', 'Chats']]], ['create', 'Create', 'image', [['gallery', 'Gallery'], ['shorts', 'Shorts'], ['music', 'Music'], ['clips', 'Clips'], ['queue', 'Posts']]], ['auto', 'Automate', 'bolt', [['tasks', 'Tasks'], ['tools', 'Tools']]], ['more', 'More', 'dots', [['models', 'Models'], ['phone', 'This phone']]]];
@@ -314,10 +314,10 @@ async function showUpdate() {
 async function alertNudge() {
   if (!canPush || localStorage.getItem('ls-nudge') || Notification.permission === 'denied') return null;
   const st = await alertState(400).catch(() => null);
-  if (st?.late && !P.nudgeLater) { P.nudgeLater = true; navigator.serviceWorker.ready.then(() => { if (P.token && P.tab === 'chats' && !P.chatId && !P.q) viewChats(); }); } // the list does not wait for it
+  if (st?.late && !P.nudgeLater) { P.nudgeLater = true; navigator.serviceWorker.ready.then(() => { if (P.token && P.tab === 'chats' && !P.chatId && !P.q) freshList(); }); } // the list does not wait for it
   if (!st?.ok || st.on) return null;
   const card = h('div', { class: 'card' }, h('b', {}, 'Get alerts on this phone?'), h('div', { class: 'muted' }, 'Know when the model needs your OK or a long reply is ready, without keeping this page open.'),
-    h('div', { class: 'row' }, h('button', { class: 'btn sm primary', onclick: () => attempt(async () => { await turnAlertsOn(st.reg); card.remove(); toast('Alerts are on.'); }) }, 'Switch on'),
+    h('div', { class: 'row', style: { marginTop: '8px' } }, h('button', { class: 'btn sm primary', onclick: () => attempt(async () => { await turnAlertsOn(st.reg); card.remove(); toast('Alerts are on.'); }) }, 'Switch on'),
       h('button', { class: 'btn sm', onclick: () => { localStorage.setItem('ls-nudge', '1'); card.remove(); } }, 'Not now')));
   return card;
 }
@@ -337,11 +337,12 @@ function goTo(g) {
 // ---------------- approvals ----------------
 function askCard(a, showChat) {
   const reply = (decision) => attempt(async () => { await call('answer', { id: a.id, decision }); await refresh(); });
+  let args = null; try { args = JSON.parse(a.args); } catch {} // cut off, because it is very long
   return h('div', { class: 'card ask' },
-    h('b', {}, `${a.connector}: ${a.tool}`),
+    h('b', {}, Asking.title(a)),
     h('div', { class: 'muted' }, `Wants to ${a.risk === 'read' ? 'read data' : 'take an action'} on your PC.`),
     a.why ? h('div', { class: 'pill warn', dataset: { askWhy: '1' } }, a.why) : null,
-    h('pre', {}, a.args),
+    args ? Asking.box(args) : h('pre', {}, a.args),
     a.blocked ? h('div', { class: 'muted' }, 'Shell commands can only be approved on the PC.') : null,
     h('div', { class: 'row' },
       a.blocked ? null : h('button', { class: 'btn primary', onclick: () => reply('once') }, 'Allow once'),
@@ -355,16 +356,16 @@ const clockOf = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', min
 const dtLocal = (t) => new Date(t - new Date(t).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 const COLIBRI = { idle: ['Idle', 'ok'], busy: ['Busy', 'warn'], loading: ['Starting', 'warn'], stopped: ['Not running', ''] };
 function drawStatus(card, s) {
-  clear(card);
+  clear(card); if (s === undefined) return put(card, h('b', {}, 'Your PC'), h('div', { class: 'muted' }, 'Asking your PC…'));
   if (!s) return put(card, h('div', { class: 'muted' }, 'Can’t reach your PC right now.'));
   const c = s.colibri, g = s.gpu, w = s.work, hold = s.paused?.queue || s.paused?.tasks;
   const bits = [c ? `Colibri ${COLIBRI[c.state][0].toLowerCase()}` : null, g ? `GPU ${g.temp ?? '?'}°C` : null, w.replies ? `${w.replies} replying` : null].filter(Boolean);
   put(card, h('div', { class: 'row' }, h('b', { class: 'grow' }, 'Your PC'), hold ? h('span', { class: 'pill warn' }, 'Paused') : null, c ? h('span', { class: 'pill ' + COLIBRI[c.state][1] }, COLIBRI[c.state][0]) : null, h('span', { class: 'muted' }, P.statusOpen ? '▴' : '▾')),
     h('div', { class: 'muted' }, bits.join(' · ') || 'A. I. Studio is running.'));
   if (c?.line) put(card, h('div', {}, c.line));
-  if (w.drafts) put(card, h('button', { class: 'btn sm primary', dataset: { drafts: String(w.drafts) }, onclick: (e) => { e.stopPropagation(); go('queue'); } }, `${w.drafts} finished clip${w.drafts === 1 ? ' waits' : 's wait'} for your OK`));
+  if (w.drafts) put(card, h('button', { class: 'btn sm primary', style: { marginTop: '8px' }, dataset: { drafts: String(w.drafts) }, onclick: (e) => { e.stopPropagation(); go('queue'); } }, `${w.drafts} finished clip${w.drafts === 1 ? ' waits' : 's wait'} for your OK`));
   if (hold) put(card, h('div', {}, [s.paused.queue ? 'Posting is held.' : '', s.paused.tasks ? 'Scheduled tasks are held.' : '', s.paused.until ? `Resumes by itself at ${clockOf(s.paused.until)}.` : ''].filter(Boolean).join(' ')),
-    h('button', { class: 'btn sm primary', dataset: { resume: '1' }, onclick: (e) => { e.stopPropagation(); attempt(async () => { await call('resumeAll'); toast('Posting and tasks are running again.'); card._s = await call('status'); drawStatus(card, card._s); }); } }, 'Resume everything'));
+    h('button', { class: 'btn sm primary', style: { marginTop: '8px' }, dataset: { resume: '1' }, onclick: (e) => { e.stopPropagation(); attempt(async () => { await call('resumeAll'); toast('Posting and tasks are running again.'); card._s = await call('status'); drawStatus(card, card._s); }); } }, 'Resume everything'));
   if (!P.statusOpen) return;
   const line = (k, v) => v ? h('div', { class: 'row' }, h('span', { class: 'muted grow' }, k), h('span', {}, v)) : null;
   put(card,
@@ -400,12 +401,11 @@ function drawStatus(card, s) {
       card._s = await call('status'); drawStatus(card, card._s); await refresh();
     }); } }, 'Stop everything'));
 }
-async function statusCard() {
+function statusCard() { // drawn at once with what was last known; the answer of the PC follows
   const card = h('div', { class: 'card tap', onclick: () => { P.statusOpen = !P.statusOpen; drawStatus(card, card._s); } });
-  const load = async () => { try { card._s = await call('status'); } catch { card._s = null; } if (card.isConnected || !card._drawn) { card._drawn = true; drawStatus(card, card._s); } };
-  await load();
-  clearInterval(P.statusT);
-  P.statusT = setInterval(() => { if (!card.isConnected) return clearInterval(P.statusT); if (!document.hidden) load(); }, 5000);
+  const load = async () => { try { card._s = P.status = await call('status'); } catch { card._s = null; } drawStatus(card, card._s); };
+  drawStatus(card, card._s = P.status); load();
+  const t = setInterval(() => { if (!card.isConnected) return clearInterval(t); if (!document.hidden) load(); }, 5000);
   return card;
 }
 
@@ -414,10 +414,17 @@ async function loadModels() {
   if (P.away) { if (!P.models.length) P.models = (await Kept.get('models')) || []; return; }
   P.models = (await attempt(() => call('models'))) || P.models; if (P.models.length && keeping()) Kept.put('models', P.models);
 }
+let listAsked = 0, listDrawn = 0;
+// something changed: the whole page is drawn again, but under the fingers of somebody who types in its search field only the rows are, unless a model asks for an OK
+async function freshList() {
+  const page = P.listPage; if (!page?.isConnected || document.activeElement?.id !== 'chatq' || P.state.approvals.length) return viewChats();
+  const no = ++listAsked, l = await attempt(chatList); if (l && page.isConnected && no > listDrawn) { listDrawn = no; page._fresh(l); }
+}
 async function viewChats() {
-  const list = await attempt(chatList);
-  if (!list || P.tab !== 'chats' || P.chatId) return;
-  const main = frame('Chats', { action: h('button', { class: 'btn primary sm', onclick: () => attempt(async () => {
+  const no = ++listAsked; let [list, nudge] = await Promise.all([attempt(chatList), P.away ? null : alertNudge().catch(() => null)]); // from here on nothing waits, so two of them cannot mix
+  if (!list || P.tab !== 'chats' || P.chatId || no < listDrawn) return;
+  const top = P.listPage?.isConnected ? $('#main').scrollTop : 0; listDrawn = no;
+  const main = P.listPage = frame('Chats', { action: h('button', { class: 'btn primary sm', onclick: () => attempt(async () => {
     if (!P.models.length) await loadModels();
     if (P.away) { P.fresh = newId(); return openChat(P.fresh); }
     const last = list[0]?.model;
@@ -426,8 +433,7 @@ async function viewChats() {
   }) }, 'New chat') });
   main.append(...P.state.approvals.map((a) => askCard(a, true)));
   main.append(...P.out.filter((m) => m.problem && !list.some((c) => c.id === m.chatId && !c.begun)).map((m) => waitRow(m, true)));
-  if (!P.away) put(main, await statusCard(), await alertNudge());
-  if (P.tab !== 'chats' || P.chatId) return;
+  if (!P.away) put(main, statusCard(), nudge);
   const found = h('div', { class: 'stack' });
   const rows = h('div', { class: 'stack' });
   const q = h('input', { type: 'search', id: 'chatq', placeholder: 'Search all chats', value: P.q || '', autocomplete: 'off', enterkeyhint: 'search' });
@@ -460,8 +466,9 @@ async function viewChats() {
       h('div', { class: 'muted' }, x.count ? `${x.count} message${x.count === 1 ? '' : 's'} match` : 'Matches the title'))));
   };
   q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(runSearch, 250); });
+  main._fresh = (l) => { list = l; if ((P.q || '').trim().length < 2) showList(); };
   main.append(q, found, rows);
-  showList();
+  showList(); if (top) $('#main').scrollTop = top;
   if ((P.q || '').trim().length >= 2) runSearch();
 }
 
@@ -855,7 +862,7 @@ function composer(running) {
     mic.classList.add('listening'); mic.textContent = '⏹';
     try { rec.start(); } catch { rec = null; mic.classList.remove('listening'); mic.textContent = '🎤'; }
   } }, '🎤');
-  clear($('#foot')).append(panel, ...(chips ? [chips] : []), photoMenu, docsRow, thumbs, note, h('div', { class: 'row' }, h('button', { class: 'btn', title: 'Add a photo', onclick: () => { if (photoMenu.children.length) return clear(photoMenu); put(photoMenu, h('button', { class: 'btn sm', onclick: () => { clear(photoMenu); camera.click(); } }, '📷 Take a photo'), h('button', { class: 'btn sm', onclick: () => { clear(photoMenu); pick.click(); } }, '🖼 Choose photos'), P.away ? null : h('button', { class: 'btn sm', dataset: { sendfile: '1' }, onclick: () => { clear(photoMenu); docPick.click(); } }, '📄 Send a file')); } }, '+'), ...(off ? [] : [create, tools]), ...(mic ? [mic] : []), ...(running || off ? [] : [talkButton(id)]), off ? h('span', { class: 'grow' }) : '', main), h('div', { style: { marginTop: '8px' } }, say), pick, camera, docPick);
+  clear($('#foot')).append(panel, ...(chips ? [chips] : []), photoMenu, docsRow, thumbs, note, h('div', { class: 'row' }, h('button', { class: 'btn', title: 'Add a photo', onclick: () => { if (photoMenu.children.length) return clear(photoMenu); put(photoMenu, h('button', { class: 'btn sm', onclick: () => { clear(photoMenu); camera.click(); } }, '📷 Take a photo'), h('button', { class: 'btn sm', onclick: () => { clear(photoMenu); pick.click(); } }, '🖼 Choose photos'), P.away ? null : h('button', { class: 'btn sm', dataset: { sendfile: '1' }, onclick: () => { clear(photoMenu); docPick.click(); } }, '📄 Send a file')); } }, '+'), ...(off ? [] : [create, tools]), ...(mic ? [mic] : []), ...(running || off ? [] : [talkButton(id)]), main), h('div', { style: { marginTop: '8px' } }, say), pick, camera, docPick);
   showThumbs(); showDocs();
 }
 
@@ -1216,7 +1223,7 @@ async function viewModels() {
   const loaded = models.filter((m) => m.loaded);
   main.append(h('h3', {}, 'In memory now'), ...(loaded.length ? loaded.map((m) => h('div', { class: 'card row' }, h('span', { class: 'grow one' }, m.display),
     h('button', { class: 'btn sm', onclick: () => attempt(async () => { if (!(await confirmBox('Unload this model?', m.provider === 'colibri' ? 'This stops Colibri.' : 'It loads again the next time you use it.', 'Unload', false))) return; await call('unload', { name: m.name }); await viewModels(); }) }, 'Unload'))) : [h('div', { class: 'muted' }, 'Nothing is loaded.')]));
-  main.append(h('div', { class: 'muted', style: { marginTop: '16px' } }, `${models.length} models on your PC. Pick one inside a chat.`));
+  main.append(h('div', { class: 'muted', style: { marginTop: '16px' } }, `${models.length} model${models.length === 1 ? '' : 's'} on your PC. Pick one inside a chat.`));
 }
 function viewPhone() {
   const main = frame('This phone'); P.needsPc = !!P.away;

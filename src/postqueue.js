@@ -41,8 +41,8 @@ function readDrafts() { try { const l = JSON.parse(fs.readFileSync(draftFile(), 
 function saveDrafts(l) { fs.writeFileSync(draftFile() + '.tmp', JSON.stringify(l.slice(-60), null, 2)); fs.renameSync(draftFile() + '.tmp', draftFile()); onChange(); }
 const there = (d) => fs.existsSync(path.join(gallery().dir(), gallery().plain(d.file)));
 const drafts = () => readDrafts().filter(there).sort((a, b) => b.at - a.at); // one that was deleted in the Gallery is not offered any more
-function addDraft({ file: f, name, about, secs, w, h, from }) {
-  const d = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), file: gallery().plain(f), name: text(name, 200), about: text(about, 1500), secs: Number(secs) || 0, w: Number(w) || 0, h: Number(h) || 0, from: text(from, 120), at: Date.now() };
+function addDraft({ file: f, name, about, secs, w, h, from, at }) {
+  const d = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), file: gallery().plain(f), name: text(name, 200), about: text(about, 1500), secs: Number(secs) || 0, w: Number(w) || 0, h: Number(h) || 0, from: text(from, 120), at: Number(at) || Date.now() };
   saveDrafts([...readDrafts().filter(there), d]); return d;
 }
 // a clip that is put in the queue does not wait any more, whichever way it got there

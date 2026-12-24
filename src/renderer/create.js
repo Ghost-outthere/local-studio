@@ -99,6 +99,7 @@ function editButtons(file, { chatId = '', cls = 'btn' } = {}) {
     h('button', { class: cls, dataset: { op: 'animate' }, title: 'Turn this picture into a short clip', onclick: () => { if (!busy()) editModal(file, 'animate', { chatId }); } }, 'Animate…'),
   ];
 }
+const castButton = (file, cls = 'btn') => h('button', { class: cls, dataset: { castSave: '1' }, title: 'Give them a name and use them in new pictures and shorts', onclick: () => { document.querySelector('.backdrop')?.remove(); castSave(castIO, file); } }, 'Save as character');
 // bring in a photo of your own, then choose what to do with it
 // with only: the answer is its name in the Gallery, and nothing opens
 function pickPhoto(only) {
@@ -119,5 +120,5 @@ function pickPhoto(only) {
 function photoModal(file) {
   const pic = h('img', { class: 'galbig', alt: 'Your photo' });
   api('image:get', { file }).then((u) => { pic.src = u; }).catch(() => {});
-  modal({ title: 'Your photo', body: h('div', { style: { display: 'grid', gap: '10px' }, dataset: { photo: file } }, pic, h('div', { class: 'faint' }, 'A copy is in your Gallery. What do you want to do with it?'), h('div', { class: 'row', style: { gap: '8px' } }, editButtons(file))), buttons: [{ label: 'Close' }] });
+  modal({ title: 'Your photo', body: h('div', { style: { display: 'grid', gap: '10px' }, dataset: { photo: file } }, pic, h('div', { class: 'faint' }, 'A copy is in your Gallery. What do you want to do with it?'), h('div', { class: 'row', style: { gap: '8px', flexWrap: 'wrap' } }, editButtons(file), castButton(file))), buttons: [{ label: 'Close' }] });
 }

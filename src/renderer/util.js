@@ -227,7 +227,8 @@ function popover(anchor, content, { align = 'left', width, up = false, cls = '' 
   let left = align === 'right' ? r.right - pw : r.left;
   left = Math.max(8, Math.min(left, innerWidth - pw - 8));
   let top = up ? r.top - ph - 6 : r.bottom + 6;
-  if (top + ph > innerHeight - 8) top = Math.max(8, up ? 8 : r.top - ph - 6);
+  if (up && top < 8) { top = 8; if (r.top > 260) pop.style.maxHeight = r.top - 14 + 'px'; } // less room above it than it wants: as tall as fits, the rest scrolls
+  if (top + pop.offsetHeight > innerHeight - 8) top = Math.max(8, up ? 8 : r.top - ph - 6);
   pop.style.left = left + 'px';
   pop.style.top = top + 'px';
   const onDown = (e) => { if (!pop.contains(e.target) && !anchor.contains(e.target)) closePopover(); };

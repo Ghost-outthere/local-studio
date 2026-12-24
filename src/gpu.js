@@ -67,18 +67,21 @@ async function clearOllama() {
   if (loaded.length) { vramAt = 0; await sleep(500); }
   return loaded.length;
 }
+// Colibri is at work for somebody. A question that was stopped does not count, although the engine may still be reading it
+const atWork = (st) => !!(st.health?.active || st.health?.queued) && !backends.abandoned(st.health);
 // The other way round, for a comparison: a Colibri nobody is using gives the card to an Ollama model. It reloads by itself when it is needed.
 async function clearColibri({ signal, notice, usedByChat = () => false } = {}) {
   if (!enabled()) return false;
   await backends.settled({ signal, notice });
   const st = await backends.status({ quick: true }).catch(() => ({ running: false }));
-  if (!st.running || st.health?.active || st.health?.queued || usedByChat()) return false;
+  if (!st.running || atWork(st) || usedByChat()) return false;
   notice?.('Unloading Colibri, so this model has the graphics card to itself…');
   try { await backends.stop(); } catch { return false; }
   vramAt = 0; await sleep(1500);
   return true;
 }
 backends.setBeforeStart(async () => { if (!busy()) await endSession(); await Promise.race([clearOllama().catch(() => {}), sleep(8000)]); });
+backends.setRoom(async () => (busy() || !enabled() ? null : vram()));
 require('./ollama').setBeforeChat(yieldToChat);
 // closing the app: do not leave the ComfyUI we opened behind
 const quit = () => { const s = takeSession(); if (s?.mine) comfy.stop().catch(() => {}); };
@@ -97,7 +100,7 @@ async function makeRoom({ chat, notice, signal } = {}) {
   if (!st.running) return did;
   // a Colibri this chat is not using, and that is busy with someone else's request, is left alone
   const mine = backends.owns(chat?.model);
-  if (!mine && (st.health?.active || st.health?.queued)) { did.note = 'Colibri is busy with another request, so it was left running'; return did; }
+  if (!mine && atWork(st)) { did.note = 'Colibri is busy with another request, so it was left running'; return did; }
   notice?.('Unloading Colibri so ComfyUI can use the graphics card…');
   try { await backends.stop(); } catch (e) { did.note = `Colibri could not be unloaded (${String(e.message || e).slice(0, 120)}), so the card may be too full`; return did; }
   // it can return before the server has gone, or Colibri may have been started from a window this app cannot stop
@@ -193,7 +196,7 @@ async function status() {
   return {
     making: comfy.current(), waiting: comfy.waiting(), session: session ? { until: session.until, warm: session.warm } : null,
     vram: mem, handoff: enabled(), holder: holderLabel(), busy: busy(),
-    colibri: { running: !!col.running, active: col.health?.active || 0, queued: col.health?.queued || 0, model: (col.models || [])[0] || '' },
+    colibri: { running: !!col.running, active: col.health?.active || 0, left: !!col.running && backends.abandoned(col.health), queued: col.health?.queued || 0, model: (col.models || [])[0] || '' },
     comfy: { running: !!cmf.running },
     idleMin: Math.max(0, +store.getSettings().colibriIdleMin || 0),
   };
@@ -205,7 +208,7 @@ async function idleCheck(usedByChat = () => false) {
   if (!min || busy()) return false;
   const st = await backends.status({ quick: true }).catch(() => ({ running: false }));
   if (!st.running) return false;
-  if (st.health?.active || st.health?.queued || usedByChat()) { backends.touch(); return false; }
+  if (atWork(st) || usedByChat()) { backends.touch(); return false; }
   if (backends.idleFor() < min * 60000) return false;
   await backends.stop();
   return true;
@@ -217,7 +220,7 @@ async function freeNow({ force = false } = {}) {
   if (busy() && !force) return { ok: false, error: `${holderLabel()} is using the graphics card. Stop it first, or wait until it finishes.`, did };
   const col = await backends.status({ quick: true }).catch(() => ({ running: false }));
   if (col.running) {
-    if ((col.health?.active || col.health?.queued) && !force) return { ok: false, error: 'Colibri is answering a request right now. Wait until it finishes, or stop that reply first.', did };
+    if (atWork(col) && !force) return { ok: false, error: backends.waitedFor() ? 'Colibri is answering a request right now. Wait until it finishes, or stop that reply first.' : 'Colibri is answering a request right now, but not one of this app’s. Wait until it finishes, or stop Colibri in Models.', did };
     await backends.stop(); did.push('Colibri unloaded');
   }
   const cmf = await comfy.status().catch(() => ({ running: false }));
@@ -235,7 +238,7 @@ async function selfTest({ chatRunning = () => false, notice } = {}) {
   if (chatRunning()) return { ok: false, error: 'A chat is answering right now. Try again when it finishes.', steps: [] };
   await endSession();
   const before = await backends.status({ quick: true }).catch(() => ({ running: false }));
-  if (before.health?.active || before.health?.queued) return { ok: false, error: 'Colibri is answering a request right now. Try again when it finishes.', steps: [] };
+  if (atWork(before)) return { ok: false, error: 'Colibri is answering a request right now. Try again when it finishes.', steps: [] };
   testing = true;
   const steps = [];
   const step = async (name, fn) => {

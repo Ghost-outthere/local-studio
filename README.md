@@ -35,6 +35,7 @@ Run: double-click `A. I. Studio.vbs`, or `npm start`. Test: see `test/e2e.js`
 - **Models screen** shows Colibri's status with Start / Stop buttons (it uses the `coli` launcher that Colibri's setup installed).
 - **Settings → Colibri** sets the address, an optional API key (`COLI_API_KEY`) and an on/off switch.
 - Colibri serves one request at a time, so a second chat waits or gets a "busy" message.
+- Colibri keeps the share of the graphics card that was free when it was loaded. If another program had the card then, the chat says so, and the app loads Colibri again as soon as there is room.
 
 ## Installer and auto-update
 

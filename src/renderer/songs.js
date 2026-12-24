@@ -18,7 +18,7 @@ function songMaker(box, io, use) {
 
   function drawAsk() {
     const j = St.job, l = St.last, old = $('[data-song-about]', ask), had = old && document.activeElement === old, at = had ? [old.selectionStart, old.selectionEnd] : null;
-    const ta = h('textarea', { rows: 2, maxLength: 400, value: W.about, 'aria-label': 'What the music should be like', dataset: { songAbout: '1' }, placeholder: fits ? `Leave this empty and the music fits your ${use.what}. Or say what you want, for example: calm piano` : 'For example: calm piano with soft strings, slow and warm', oninput: () => { W.about = ta.value; } });
+    const ta = h('textarea', { rows: 2, maxLength: 400, value: W.about, 'aria-label': 'What the music should be like', dataset: { songAbout: '1' }, placeholder: fits ? `Leave empty to fit your ${use.what}, or say what you want` : 'For example: calm piano with soft strings, slow and warm', oninput: () => { W.about = ta.value; } });
     clear(ask).append(h('div', { class: 'clipsect' }, h('b', {}, use ? 'Make new music' : 'What should it be like?'), ta,
       h('div', { class: 'cliprow' }, SONG_IDEAS.map((x) => h('button', { class: 'btn sm', dataset: { songIdea: x }, onclick: () => { W.about = ta.value = x; } }, x))),
       h('div', { class: 'cliprow' }, h('span', { class: 'muted' }, 'Length'), [...(use ? [[0, `Like the ${use.what}`]] : []), ...St.lengths.map((n) => [n, n < 60 ? n + ' s' : n / 60 + ' min'])].map(([n, t]) => h('button', { class: 'btn sm' + (W.secs === n ? ' primary' : ''), 'aria-pressed': String(W.secs === n), dataset: { songSecs: String(n) }, onclick: () => { W.secs = n; drawAsk(); } }, t))),

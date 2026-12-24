@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const store = require('./store');
-const { named } = require('./renderer/castname');
+const { named, linked, alone, who } = require('./renderer/castname');
 
 const MOST = 3, SIDE = 1536, ROOM = 60; // so many together in one picture; the longest side that is kept; so many in all
 const dir = () => store.p('characters');
@@ -78,14 +78,18 @@ async function remove(id, trash) { const { file, id: i } = get(id); await trash(
 
 // ---- who or what is in the picture: asked of a model that can see ----
 const SCHEMA = { type: 'object', required: ['is', 'what', 'look'], properties: { is: { type: 'string', enum: ['person', 'animal', 'figure'] }, what: { type: 'string' }, look: { type: 'string' } } };
-const QUESTION = 'Look at this picture. Who or what is its main figure? Answer with JSON only: {"is":"person" or "animal" or "figure","what":"…","look":"…"}.\n\n- what: one to three English words without an article that name the kind, such as “young woman”, “old man”, “grey dog” or “toy robot”.\n- look: one English phrase of 10 to 30 words that begins with “a” or “an” and says how they look, so that somebody could draw them again: build, hair or fur, face, special marks, and clothes with their colors.\n\nSay nothing about the background, the light, the mood or what they are doing, and do not guess who it is.';
+const QUESTION = 'Look at this picture. Who or what is its main figure? Answer with JSON only: {"is":"person" or "animal" or "figure","what":"…","look":"…"}.\n\n- what: one to three English words without an article that name the kind, such as “young woman”, “old man”, “grey dog” or “toy robot”.\n- look: one English phrase of 10 to 30 words that begins with who or what it is, such as “a young woman with …” or “a grey dog with …”, and says how they look, so that somebody could draw them again: build, hair or fur, face, special marks, and clothes with their colors.\n\nSay nothing about the background, the light, the mood or what they are doing, and do not guess who it is.';
+const PART = /^(?:hair(?:style|cut|do)?|curls?|bob|braids?|locks|beard|mustache|moustache|stubble|face|smile|eyes?|freckles|complexion|skin|build|body|figure|frame|physique|height|appearance|look|glasses|fur|coat|mane|tail|ears?|collar|sweater|shirt|dress|jacket|hat|cap|scarf|suit|clothing|clothes|outfit)$/i;
+function whole(look, what) { // “dark curls and round glasses” becomes “a woman with dark curls and round glasses”
+  const head = look.split(/,|\s(?:and|with|in|wearing|on|of)\s/i)[0].trim().split(' ').pop(); if (!what || !PART.test(head) || PART.test(what.split(' ').pop())) return look;
+  return text(`${/^[aeiou]/i.test(what) ? 'an' : 'a'} ${what} with ${look.replace(/^\p{Lu}(?=\p{Ll}|\s)/u, (c) => c.toLowerCase())}`, 300);
+}
 async function describe({ file, box }, { signal } = {}) {
   const j = await deps.ask(QUESTION, { images: [cutOut(file, box).resize({ width: 768 }).toJPEG(88)], schema: SCHEMA, signal, temperature: 0.2 }), what = noun(j.what), look = text(j.look, 300).replace(/[\s.]+$/, '');
-  return { what, look, kind: kindOf(what, j.is) };
+  return { what, look: whole(look, what), kind: kindOf(what, j.is) };
 }
 
 // ---- in a description ----
-const who = (c) => c.what || { person: 'person', animal: 'animal' }[c.kind] || 'figure';
 // Which of them a request is about: the ones it names. With ids, only these count: a short has its own cast, and a name can be switched off
 const everyone = (prompt, ids) => named(prompt, Array.isArray(ids) ? list().filter((c) => ids.includes(c.id)) : list()).list;
 const inside = (prompt, ids) => everyone(prompt, ids).slice(0, MOST); // so many fit into one picture
@@ -93,6 +97,28 @@ const inside = (prompt, ids) => everyone(prompt, ids).slice(0, MOST); // so many
 const BARE = /(?<!\p{L})(?:nudes?|nudity|naked|topless|bottomless|undress(?:ed|es|ing)?|unclothed|lingerie|underwear|nsfw|porn\p{L}*|sex(?:y|ual|ually)?|erotic\p{L}*|seductive(?:ly)?|orgasm|fetish|genitals?|penis|vagina|nipples?|breasts?|strip(?:ping|tease|per)|(?:without|no|takes? off (?:her|his|their|all)) (?:any )?clothes|nackt\p{L}*|desnud[oa]s?|dessous)(?!\p{L})/iu;
 const fine = (prompt, cast) => { if (cast.some((c) => c.kind !== 'animal') && BARE.test(prompt)) throw new Error('Your saved characters cannot be used for nude or sexual pictures.'); };
 const names = (l) => l.map((c) => c.name).join(', ').replace(/, ([^,]*)$/, ' and $1');
+// What a model gets that goes by their pictures. from: the number of the first one.
+// It draws an animal or a toy for nearly everything that it is said to do: “She pets the white dog. … The dog from picture 2 leans into her hand” gave two
+// dogs in every picture. With people that did not happen. So only the first mention names its picture, and it is said that there is one.
+// “She reads aloud to Pepper. … Pepper lies at her feet”: the later sentence brings the dog in, so the first one goes without
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), HOLDS = /(?<!\p{L})(?:basket|box|bag|backpack|cart|sled|sledge|stroller|boat|car|bed|crate|carrier|bucket|tub)$/iu; // “a basket with Pepper” is no basket alone
+function single(t, c) {
+  const n = esc(c.name); if (!new RegExp(`[.!?]\\s+${n}(?!\\p{L}|['’]s| (?:and|or)(?!\\p{L}))`, 'u').test(t)) return t;
+  return t.replace(new RegExp(`^((?:(?!(?<!\\p{L})${n}(?!\\p{L})).)*?\\p{L})(?: together| along)? (?:with|to|at|for|towards?) ${n}(?=[.;!?]|,(?! (?:who|which|that)(?!\\p{L}))| (?:along|through|across|down|up|past|into) )`, 'su'), (m, before) => (HOLDS.test(before) ? m : before));
+}
+function drawn(prompt, chosen, from = 1) {
+  let t = linked(prompt, chosen); const one = chosen.filter((c) => alone(t, c, chosen)), it = (c) => 'the ' + who(c).split(' ').pop(); for (const c of one) t = single(t, c);
+  const text = told(t, chosen, (c, i, first) => (first || !one.includes(c) ? `the ${who(c)} from picture ${i + from}` : it(c)));
+  return one.length ? `${text.trimEnd().replace(/([^.!?…])$/, '$1.')}${one.map((c) => ` ${it(c).replace('t', 'T')} is seen only once.`).join('')}` : text;
+}
+// for a script: each animal gets one thing to do in a picture. A later sentence only about it goes, where the first one needs it
+function brief(show, cast) {
+  let t = linked(show, cast, true); for (const c of cast.filter((x) => alone(t, x, cast))) t = single(t, c);
+  const had = new Set(); return t.split(/(?<=[.!?])\s+/).filter((s) => {
+    const { list: l, hits } = named(s, cast), c = hits[0]?.a === 0 ? hits[0].c : null, again = c && c.kind !== 'person' && had.has(c) && l.every((x) => had.has(x)) && !/^\s*(?:and|or)(?!\p{L})/iu.test(s.slice(hits[0].b)) && alone(t, c, cast);
+    l.forEach((x) => had.add(x)); return !again;
+  }).join(' ');
+}
 // the drawing model knows no names: “Mara feeds Pepper” becomes “The woman from picture 1 feeds the dog from picture 2”
 function told(prompt, chosen, say = (c, i) => `the ${who(c)} from picture ${i + 1}`) {
   const { hits } = named(prompt, chosen); let out = '', at = 0;
@@ -101,7 +127,7 @@ function told(prompt, chosen, say = (c, i) => `the ${who(c)} from picture ${i + 
   return missing.length ? `${missing.join(' and ').replace(/^./, (x) => x.toUpperCase())}. ${out.replace(/^\p{Ll}/u, (x) => x.toUpperCase())}` : out;
 }
 // for a ComfyUI without a model that can work from a picture: how they look, in words
-const plain = (prompt, chosen) => told(prompt, chosen, (c, i, first) => (first ? c.look || (/^[aeiou]/i.test(who(c)) ? 'an ' : 'a ') + who(c) : 'the ' + who(c)));
+const plain = (prompt, chosen) => told(linked(prompt, chosen), chosen, (c, i, first) => (first ? c.look || (/^[aeiou]/i.test(who(c)) ? 'an ' : 'a ') + who(c) : 'the ' + who(c)));
 
 // what a chat model that can draw has to know
 const hint = () => { const l = list().slice(0, 12); return l.length ? `The user has saved characters: ${l.map((c) => `${c.name} (${who(c)})`).join(', ')}. When a picture or video should show one of them, write the name in the prompt, exactly as here, and nothing about how they look: the app adds their picture by itself.` : ''; };
@@ -119,4 +145,4 @@ function unpack(all) {
   return n;
 }
 
-module.exports = { init, list, get, add, edit, remove, describe, everyone, inside, told, plain, who, names, named, hint, fine, pack, unpack, MOST };
+module.exports = { init, list, get, add, edit, remove, describe, whole, everyone, inside, linked, drawn, brief, told, plain, who, names, named, hint, fine, pack, unpack, MOST };

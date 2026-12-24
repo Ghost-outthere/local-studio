@@ -8,6 +8,7 @@ const http = require('http');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
 const push = require('./push');
+const asking = require('./renderer/asking.js');
 
 const CODE_LIFE = 10 * 60000, CODE_TRIES = 5;
 const MAX_JSON = 20 * 1024 * 1024, MAX_VIDEO = 1024 * 1024 * 1024;
@@ -601,7 +602,7 @@ function event(channel, p) {
     out = { type: 'music', ...p };
     if (p.done && musicFromPhone) { musicFromPhone = false; if (!p.done.stopped) alert('replies', p.done.ok ? 'Your music is ready' : 'Your music could not be made', p.done.ok ? 'Tap to listen.' : 'Tap to see why.', { kind: 'music', chatId: '' }); }
   }
-  if (channel === 'tool:request') alert('approvals', p.safe ? 'Safe mode: needs your OK' : 'Needs your OK', `${p.connector}: ${p.tool}`, { chatId: p.chatId, ask: p.id }, 'high'); // the phone asks this PC what exactly it is about (phone/sw.js)
+  if (channel === 'tool:request') alert('approvals', p.safe ? 'Safe mode: needs your OK' : 'Needs your OK', asking.title(p), { chatId: p.chatId, ask: p.id }, 'high'); // the phone asks this PC what exactly it is about (phone/sw.js)
   if (channel === 'chat:event') {
     const id = p.chatId;
     if (p.type === 'start') live.set(id, { content: '', thinking: '', status: '', notices: [] });
@@ -625,7 +626,7 @@ function event(channel, p) {
 // ---------------- http ----------------
 const PAGES = {
   '/': ['phone/index.html', 'text/html'], '/app.js': ['phone/app.js', 'text/javascript'], '/style.css': ['phone/style.css', 'text/css'],
-  '/util.js': ['renderer/util.js', 'text/javascript'], '/kept.js': ['phone/kept.js', 'text/javascript'], '/away.js': ['phone/away.js', 'text/javascript'], '/native.js': ['phone/native.js', 'text/javascript'], '/talk.js': ['phone/talk.js', 'text/javascript'], '/share.js': ['phone/share.js', 'text/javascript'], '/clipedit.js': ['renderer/clipedit.js', 'text/javascript'], '/shortmaker.js': ['renderer/shortmaker.js', 'text/javascript'], '/songs.js': ['renderer/songs.js', 'text/javascript'], '/castname.js': ['renderer/castname.js', 'text/javascript'], '/cast.js': ['renderer/cast.js', 'text/javascript'], '/change.js': ['renderer/change.js', 'text/javascript'], '/paint.js': ['renderer/paint.js', 'text/javascript'], '/create.css': ['renderer/create.css', 'text/css'], '/sw.js': ['phone/sw.js', 'text/javascript'],
+  '/util.js': ['renderer/util.js', 'text/javascript'], '/kept.js': ['phone/kept.js', 'text/javascript'], '/asking.js': ['renderer/asking.js', 'text/javascript'], '/away.js': ['phone/away.js', 'text/javascript'], '/native.js': ['phone/native.js', 'text/javascript'], '/talk.js': ['phone/talk.js', 'text/javascript'], '/share.js': ['phone/share.js', 'text/javascript'], '/clipedit.js': ['renderer/clipedit.js', 'text/javascript'], '/shortmaker.js': ['renderer/shortmaker.js', 'text/javascript'], '/songs.js': ['renderer/songs.js', 'text/javascript'], '/castname.js': ['renderer/castname.js', 'text/javascript'], '/cast.js': ['renderer/cast.js', 'text/javascript'], '/change.js': ['renderer/change.js', 'text/javascript'], '/paint.js': ['renderer/paint.js', 'text/javascript'], '/create.css': ['renderer/create.css', 'text/css'], '/sw.js': ['phone/sw.js', 'text/javascript'],
 };
 // All files of the page carry one edition number, and its worker (phone/sw.js) keeps that set on the phone: so the page also opens
 // while this PC is off, and never with files of two versions mixed.

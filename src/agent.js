@@ -226,7 +226,7 @@ async function summarize(chat, removed, signal) {
     messages: [{ role: 'user', content: `${prev ? 'Existing summary of the earlier conversation:\n' + prev.text + '\n\nNew messages to fold in:\n' : 'Conversation to summarise:\n'}${transcript}\n\nWrite one compact summary (at most 200 words) as a plain list of facts. FIRST list every personal detail the user stated about themselves (name, preferences, situation) exactly as given, then their goals, decisions, names and file contents that matter, then open questions. Do not mention the assistant, do not describe what the assistant did, and do not invent anything. Output only the summary.` }],
     options: { temperature: 0.2 }, keep_alive: store.getSettings().keepAlive || '10m',
   };
-  if (!backends.owns(chat.model)) body.think = false;
+  if (!backends.owns(chat.model) || backends.info(chat.model)?.thinking) body.think = false;
   let text = '';
   for await (const part of ollama.chat(body, signal)) { if (part.message?.content) text += part.message.content; }
   text = text.trim();

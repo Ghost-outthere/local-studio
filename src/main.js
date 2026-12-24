@@ -1515,7 +1515,7 @@ handle('clips:info', async ({ part }) => { const f = clips.source(part), i = awa
 handle('clips:strip', ({ part, count }) => clips.strip(part, count));
 handle('clips:hear', async ({ part }) => {
   const model = await require('./video').audioModel(), voice = require('./voice');
-  return clips.hear(part, (wav) => voice.transcribe({ wav, engine: model || 'windows' }));
+  return clips.hear(part, (wav, signal) => voice.transcribe({ wav, engine: model || 'windows', signal, ctx: 8192 }));
 });
 // ---- the narrator ----
 const say = require('./say');
@@ -1553,7 +1553,7 @@ const momentHelp = async () => {
   const model = await require('./video').audioModel(), voice = require('./voice');
   return {
     ready: async (signal) => { await gpu.clearColibri({ signal, usedByChat: colibriInUse }).catch((e) => { if (signal.aborted) throw e; }); },
-    listen: (wav) => voice.transcribe({ wav, engine: model || 'windows' }),
+    listen: (wav, signal) => voice.transcribe({ wav, engine: model || 'windows', signal, ctx: 8192 }), // the same room as askModel below takes
     choose: (q, schema, signal) => askModel(q, { model: model || 'auto', schema, signal, temperature: 0.3 }),
   };
 };

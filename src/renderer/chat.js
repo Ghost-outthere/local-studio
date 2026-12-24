@@ -726,11 +726,12 @@ function tunePopover(anchor) {
 
 // ---------- generated images ----------
 const imgCache = {};
+const openGen = (g) => galleryViewer({ ...g, w: g.width, h: g.height, when: g.when || Date.now(), chatId: S.chat?.id }, null, () => {});
 // four versions made together: small, side by side. A click opens one, with everything you can do with it
 function genFour(list, regen) {
   const g0 = list[0], busy = S.running.has(S.chat?.id);
   return h('div', { class: 'genimgs' }, h('div', { class: 'gen' }, h('div', { class: 'genfour', dataset: { genFour: String(list.length) } }, list.map((g, i) => {
-    const im = h('img', { alt: `Version ${i + 1}: ${g.prompt}` }), b = h('button', { title: `Version ${i + 1}. Open it to change, enlarge or save it`, dataset: { version: String(i + 1) }, onclick: () => galleryViewer({ ...g, w: g.width, h: g.height, when: g.when || Date.now(), chatId: S.chat?.id }, null, () => {}) }, im);
+    const im = h('img', { alt: `Version ${i + 1}: ${g.prompt}` }), b = h('button', { title: `Version ${i + 1}. Open it to change, enlarge or save it`, dataset: { version: String(i + 1) }, onclick: () => openGen(g) }, im);
     const gone = () => { b.disabled = true; clear(b).append(h('span', { class: 'faint' }, 'This picture is no longer on the PC.')); };
     api('gallery:thumb', { file: g.file, width: 480 }).then((u) => { if (u) im.src = u; else gone(); }).catch(gone); return b;
   })), h('div', { class: 'cap' }, h('span', { class: 'faint' }, `${g0.width}×${g0.height} · ${(g0.label || g0.checkpoint || '').replace(/\.(safetensors|ckpt)$/i, '')} · ${Math.round(list.reduce((n, g) => n + (g.ms || 0), 0) / 1000)}s. Click the one you like.`), h('span', { class: 'brk' }),
@@ -740,7 +741,7 @@ function genImages(list, regen) {
   if (list?.length > 1) return genFour(list, regen);
   return h('div', { class: 'genimgs' }, (list || []).map((g) => {
     const vid = g.kind === 'video';
-    const el = vid ? h('video', { class: 'genimg', controls: true, loop: true, muted: true, title: g.prompt }) : h('img', { class: 'genimg', alt: g.prompt, title: g.prompt });
+    const el = vid ? h('video', { class: 'genimg', controls: true, loop: true, muted: true, title: g.prompt }) : h('img', { class: 'genimg open', alt: g.prompt, title: 'Open it large', role: 'button', tabIndex: 0, dataset: { genOpen: g.file }, onclick: () => openGen(g), onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openGen(g); } } });
     const load = async () => { imgCache[g.file] ||= await api('image:get', { file: g.file }); el.src = imgCache[g.file]; };
     load();
     const lbl = (g.label || g.checkpoint || '').replace(/\.(safetensors|ckpt)$/i, '');
@@ -748,7 +749,7 @@ function genImages(list, regen) {
       h('div', { class: 'cap' }, h('span', { class: 'faint' }, `${g.width}×${g.height}${vid ? ' · ' + g.secs + 's' : ''} · ${lbl} · seed ${g.seed} · ${Math.round(g.ms / 1000)}s`),
         h('span', { class: 'brk' }),
         h('button', { class: 'mini', onclick: async () => { const f = await api('image:save', { file: g.file }); if (f) toast('Saved ' + f); } }, 'Save'),
-        ...(vid ? videoButtons(g, { chatId: S.chat?.id, cls: 'mini' }) : editButtons(g.file, { chatId: S.chat?.id, cls: 'mini' })),
+        ...(vid ? videoButtons(g, { chatId: S.chat?.id, cls: 'mini' }) : [...editButtons(g.file, { chatId: S.chat?.id, cls: 'mini' }), castButton(g.file, 'mini')]),
         regen && g.op !== 'upscale' ? h('button', { class: 'mini', disabled: S.running.has(S.chat.id), title: 'Make another with a new random seed', onclick: () => regen(g) }, 'Another') : null,
         regen && !vid && !g.op ? h('button', { class: 'mini', dataset: { four: '1' }, disabled: S.running.has(S.chat.id), title: 'Make four versions and choose the best', onclick: () => regen(g, 4) }, 'Four versions') : null));
   }));
@@ -925,10 +926,10 @@ function approvalCard(a) {
     await api('tool:answer', { id: a.id, decision });
   } }, label);
   return h('div', { class: 'approval' },
-    h('div', { style: { fontWeight: 600 } }, `Allow “${prettyTool(a.name)}”?`),
+    h('div', { style: { fontWeight: 600 } }, `Allow “${Asking.title(a)}”?`),
     h('div', { class: 'muted', style: { fontSize: '12.5px' } }, `${a.connector} wants to ${a.risk === 'read' ? 'read data' : 'take an action'} on your behalf.`),
     a.why ? h('div', { class: 'notice', style: { margin: '6px 0' } }, a.safe ? a.why : 'This chat\'s shell limits want you to look at this one: ' + a.why) : null,
-    h('pre', {}, JSON.stringify(a.args || {}, null, 2)),
+    Asking.box(a.args),
     h('div', { class: 'row' }, btn('Allow once', 'once', 'primary'), btn('Allow for this chat', 'always'), btn('Deny', 'deny', 'danger')));
 }
 
@@ -1050,7 +1051,7 @@ function onChatEvent(e) {
 function onToolRequest(r) {
   S.approvals.push(r); renderNav();
   if (S.view === 'chat' && S.chatId === r.chatId) { renderThread(); }
-  else toast(`A chat is waiting for your approval: ${prettyTool(r.name)}`);
+  else toast(`A chat is waiting for your approval: ${Asking.title(r)}`);
 }
 
 // ---------- find in chat (Ctrl+F) ----------

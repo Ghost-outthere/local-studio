@@ -3,7 +3,7 @@
 // A. I. Studio (Android's Share menu); that waits on this phone until the page asks what to do with it (share.js).
 'use strict';
 const EDITION = '%EDITION%', PARTS = '%PARTS%'.split(' '), APP = 'app-' + EDITION; // filled in by the PC (remote.js)
-importScripts('/kept.js?v=' + EDITION);
+importScripts('/kept.js?v=' + EDITION, '/asking.js?v=' + EDITION);
 
 // ---------------- the page, kept on the phone ----------------
 async function stock() {
@@ -67,8 +67,9 @@ async function look(id) {
     const a = (await post('state', {}, 8000)).approvals.find((x) => x.id === id); let args = null;
     if (!a) return { text: 'It has already been answered.', actions: [] };
     try { args = JSON.parse(a.args); } catch {} // not whole, because it is long
-    const text = args ? Object.entries(args).map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`).join('\n').replace(/[^\S\n]+/g, ' ').trim() : '';
-    const all = args && text.length <= 240 && text.split('\n').length <= 5, odd = /[\u0000-\u0009\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/.test(text); // signs you would not see
+    // each detail begins a line of its own and is shown whole, with ↵ for its line breaks. An alert has room for about six lines of forty letters
+    const text = args ? Asking.parts(args).map(([k, v]) => `${k}: ${v.trim().replace(/\s*\n\s*/g, ' ↵ ')}`).join('\n').replace(/[^\S\n]+/g, ' ').trim() : '';
+    const all = args && text.split('\n').reduce((n, l) => n + Math.ceil(l.length / 40), 0) <= 6, odd = text.replace(/\n/g, '').match(Asking.HIDDEN); // signs you would not see
     const why = a.blocked ? 'Shell commands can only be approved on the PC.' : a.why || (a.safe ? 'Safe mode is on, so look at it first.' : !all ? 'It is too long to show here.' : odd ? 'It holds signs that cannot be shown here.' : '');
     return { text: [all && !odd ? text : '', why].filter(Boolean).join('\n'), actions: [why ? { action: 'open', title: 'Look at it' } : { action: 'once', title: 'Allow once' }, { action: 'deny', title: 'Deny' }] };
   } catch { return null; } // the PC cannot be reached from here now: the plain alert

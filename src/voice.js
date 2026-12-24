@@ -18,24 +18,30 @@ while ($n -lt 40) { $n++; $r = $e.Recognize([TimeSpan]::FromSeconds(3)); if ($nu
 Write-Output ($parts -join ' ')
 `;
 
-function windowsEngine(wavPath) {
+const stopped = () => Object.assign(new Error('Stopped'), { name: 'AbortError' });
+function windowsEngine(wavPath, signal) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(stopped());
     const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', PS], { env: { ...process.env, LS_WAV: wavPath }, windowsHide: true });
     let out = '', err = '';
     ps.stdout.on('data', (d) => (out += d));
     ps.stderr.on('data', (d) => (err += d));
     const t = setTimeout(() => { ps.kill(); reject(new Error('Speech recognition timed out')); }, 90000);
-    ps.on('close', () => { clearTimeout(t); err.trim() && !out.trim() ? reject(new Error(err.trim().split('\n')[0])) : resolve(out.trim()); });
+    const off = () => { clearTimeout(t); ps.kill(); reject(stopped()); }; signal?.addEventListener('abort', off, { once: true });
+    ps.on('close', () => { clearTimeout(t); signal?.removeEventListener('abort', off); err.trim() && !out.trim() ? reject(new Error(err.trim().split('\n')[0])) : resolve(out.trim()); });
     ps.on('error', (e) => { clearTimeout(t); reject(e); });
   });
 }
 
-async function modelEngine(model, b64) {
-  let text = '';
+// How long an answer may get: nobody says more in the time the sound lasts. A model that starts to repeat itself would go on for
+// minutes otherwise. With another context size than the question before or after it, Ollama would load the whole model again
+const most = (secs) => Math.ceil(60 + secs * 15);
+async function modelEngine(model, b64, { secs = 60, signal, ctx } = {}) {
+  let text = ''; const thinks = (await ollama.modelInfo(model).catch(() => null))?.thinking; // one that thinks about what it hears can go on for minutes and then has nothing to say
   for await (const part of ollama.chat({
-    model, stream: true, options: { temperature: 0 }, keep_alive: store.getSettings().keepAlive || '10m',
+    model, stream: true, ...(thinks ? { think: false } : {}), options: { temperature: 0, num_predict: most(secs), num_ctx: ctx || store.getSettings().numCtx || 8192 }, keep_alive: store.getSettings().keepAlive || '10m',
     messages: [{ role: 'user', content: 'Transcribe this audio verbatim. Output only the spoken words, with normal punctuation and no commentary.', images: [b64] }],
-  }, AbortSignal.timeout(420000))) text += part.message?.content || '';
+  }, AbortSignal.any([signal, AbortSignal.timeout(420000)].filter(Boolean)))) text += part.message?.content || '';
   return text.trim().replace(/^["“]|["”]$/g, '');
 }
 
@@ -56,15 +62,15 @@ function spoken(t) {
   return START.test(s) && ABOUT.test(s) && s.length < 300 ? '' : s;
 }
 
-async function transcribe({ wav, engine }) {
-  const buf = Buffer.from(wav, 'base64');
+async function transcribe({ wav, engine, signal, ctx }) {
+  const buf = Buffer.from(wav, 'base64'), secs = (buf.length - 44) / (buf.length > 44 && buf.readUInt32LE(28) || 32000);
   if (buf.length < 2000) throw new Error('Recording was too short.');
   if (!engine || engine === 'windows') {
     const f = path.join(os.tmpdir(), `ls-voice-${Date.now()}.wav`);
     fs.writeFileSync(f, buf);
-    try { return await windowsEngine(f); } finally { fs.rmSync(f, { force: true }); }
+    try { return await windowsEngine(f, signal); } finally { fs.rmSync(f, { force: true }); }
   }
-  return spoken(await modelEngine(engine, wav));
+  return spoken(await modelEngine(engine, wav, { secs, signal, ctx }));
 }
 
 module.exports = { transcribe, spoken };

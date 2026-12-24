@@ -58,13 +58,15 @@ async function probe(file) {
 // ---- captions: drawn by libass, so they are set out like subtitles ----
 const stamp = (s) => { const c = Math.max(0, Math.round(s * 100)); return `${Math.floor(c / 360000)}:${String(Math.floor(c / 6000) % 60).padStart(2, '0')}:${String(Math.floor(c / 100) % 60).padStart(2, '0')}.${String(c % 100).padStart(2, '0')}`; };
 const assText = (t) => String(t).replace(/\\/g, '\\\u2060').replace(/\{/g, '\\{').replace(/\}/g, '\\}').replace(/\r?\n/g, '\\N');
+// two captions that overlap for a moment are set above each other, and the later one stays up there: so one ends where the next begins
+const apart = (lines) => { const l = [...lines].sort((a, b) => a.from - b.from); return l.map((x, i) => { const n = l[i + 1]; return n && n.from > x.from && x.to > n.from && x.to - n.from < 0.4 ? { ...x, to: n.from } : x; }); };
 function ass(lines, W, H, { look = 'outline', place = 'bottom', size = 'm' } = {}) {
   const px = Math.round(Math.min(W, H) * ({ s: 0.05, m: 0.066, l: 0.088 }[size] || 0.066)), edge = Math.max(2, Math.round(px * 0.09));
   const colour = look === 'yellow' ? '&H0000D7FF' : '&H00FFFFFF', box = look === 'box';
   const up = Math.round(H * (place === 'top' ? 0.08 : H > W ? 0.16 : 0.07)); // on an upright video the app's own buttons cover the lowest part
   return `[Script Info]\nScriptType: v4.00+\nPlayResX: ${W}\nPlayResY: ${H}\nWrapStyle: 0\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n`
     + `Style: S,Segoe UI,${px},${colour},${colour},${box ? '&H50000000' : '&H00000000'},&H50000000,-1,0,0,0,100,100,0,0,${box ? 3 : 1},${box ? Math.round(px * 0.22) : edge},0,${{ top: 8, middle: 5 }[place] || 2},${Math.round(W * 0.07)},${Math.round(W * 0.07)},${place === 'middle' ? 0 : up},1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n`
-    + lines.map((l) => `Dialogue: 0,${stamp(l.from)},${stamp(l.to)},S,,0,0,0,,${assText(l.text)}`).join('\n') + '\n';
+    + apart(lines).map((l) => `Dialogue: 0,${stamp(l.from)},${stamp(l.to)},S,,0,0,0,,${assText(l.text)}`).join('\n') + '\n';
 }
 
 // ---- the plan: what ffmpeg is asked for. parts carry their source path, range and what probe() found ----
@@ -271,18 +273,45 @@ async function ending(file) { const src = source({ file }), i = await probe(src)
 
 // ---- captions from what is said ----
 // where somebody speaks, in pieces short enough for one line. Long stretches are cut at their quietest moment.
-function spans(pcm, rate = 16000, longest = 4.2) {
+// how loud it is every 0.03 seconds, and from where on somebody speaks
+function loudness(pcm, rate = 16000) {
   const F = Math.round(rate * 0.03), n = Math.floor(pcm.length / F), e = new Float32Array(n);
   for (let i = 0; i < n; i++) { let s = 0; for (let k = i * F; k < (i + 1) * F; k++) s += pcm[k] * pcm[k]; e[i] = Math.sqrt(s / F) / 32768; }
-  const sorted = Float32Array.from(e).sort(), floor = sorted[Math.floor(n * 0.1)] || 0, gate = Math.max(0.006, Math.min(floor * 2.5, (sorted[Math.floor(n * 0.9)] || 0) * 0.5));
+  const sorted = Float32Array.from(e).sort(), floor = sorted[Math.floor(n * 0.1)] || 0;
+  return { e, gate: Math.max(0.006, Math.min(floor * 2.5, (sorted[Math.floor(n * 0.9)] || 0) * 0.5)) };
+}
+// A passage without a pause is heard in one go, so no word is cut in half. Its text then becomes captions of a readable length: cut between words,
+// best where a sentence ends, at the time the voice has got to by then (counted over what is loud, so pauses do not matter), at the quietest place near it
+function captions(text, from, to, { e, gate }, longest = 4.2) {
+  const bits = (text.match(/\S+\s*/gu) || []).flatMap((w) => (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u.test(w) ? [...w] : [w])), len = to - from;
+  if (len <= longest + 0.6 || bits.length < 2) return [{ from, to, text }];
+  const x = Math.max(0, Math.round(from / 0.03)), y = Math.min(e.length, Math.round(to / 0.03)), said = [0]; for (let i = x; i < y; i++) said.push(said.at(-1) + (e[i] > gate ? 1 : 0.05));
+  const sum = [0]; for (const b of bits) sum.push(sum.at(-1) + b.trim().length + 1); // letters up to each word
+  let i = 0; const at = sum.map((s) => { const w = (s / sum.at(-1)) * said.at(-1); while (i < said.length - 1 && said[i] < w) i++; return (x + i) * 0.03; }); at[0] = from; at[bits.length] = to;
+  const go = (a, b, begin) => {
+    const parts = Math.ceil((to - begin - 0.6) / longest); if (parts < 2 || b - a < 2) return [{ from: begin, to, text: bits.slice(a, b).join('').trim() }];
+    const want = begin + (to - begin) / parts; let k = 0, low = Infinity;
+    for (let j = a + 1; j < b; j++) { const w = bits[j - 1].trim(), off = Math.abs(at[j] - want) - (/[.!?…。！？]["”’»)]*$/u.test(w) ? 1.4 : /[,;:，、；：–—]["”’»)]*$/u.test(w) ? 0.7 : 0); if (at[j] - begin <= longest + 0.6 && off < low) { low = off; k = j; } }
+    if (!k) k = a + 1;
+    let cut = Math.round(at[k] / 0.03), q = Infinity; const mid = cut; for (let j = Math.max(1, mid - 9, Math.ceil((begin + 0.5) / 0.03)); j <= Math.min(e.length - 2, mid + 9, Math.floor((to - 0.5) / 0.03)); j++) { const v = e[j - 1] + e[j] + e[j + 1] + Math.abs(j - mid) * 0.0004; if (v < q) { q = v; cut = j; } }
+    const t = Math.max(begin + 0.3, Math.min(to - 0.3, cut * 0.03 + 0.015)); return [{ from: begin, to: t, text: bits.slice(a, k).join('').trim() }, ...go(k, b, t)];
+  };
+  return go(0, bits.length, from);
+}
+// Lines of speech with their times. What lasts longer than `longest` is cut where the voice takes a breath; without one it stays whole up to `most`
+function spans(pcm, rate = 16000, longest = 4.2, most = longest) {
+  const { e, gate } = loudness(pcm, rate), n = e.length;
   const out = [], gap = 11; // about a third of a second of quiet ends a line
   let a = -1, quiet = 0;
   for (let i = 0; i <= n; i++) {
     if (i < n && e[i] > gate) { if (a < 0) a = i; quiet = 0; continue; }
     if (a >= 0 && (++quiet >= gap || i === n)) { out.push([a, i - quiet + 1]); a = -1; quiet = 0; }
   }
+  const breath = (x, y) => { let best = null, low = 0.12, a = -1; for (let i = x + 25; i < y - 24; i++) { if (e[i] <= gate) { if (a < 0) a = i; continue; } if (a >= 0) { const l = (i - a) * 0.03, v = l - Math.abs((a + i - x - y) / (y - x)) * 0.05; if (l > 0.11 && v > low - 0.05) { low = v + 0.05; best = [a, i]; } a = -1; } } return best; };
   const cut = ([x, y]) => {
     const len = (y - x) * 0.03; if (len <= longest) return [[x, y]];
+    const b = breath(x, y); if (b) return [...cut([x, b[0]]), ...cut([b[1], y])];
+    if (len <= most) return [[x, y]];
     const parts = Math.ceil(len / (longest * 0.85)), want = x + (y - x) / parts, r = 20;
     let best = Math.round(want), low = Infinity;
     for (let i = Math.max(x + 10, Math.round(want) - r); i < Math.min(y - 10, want + r); i++) { const q = e[i - 1] + e[i] + (e[i + 1] || 0); if (q < low) { low = q; best = i; } }
@@ -310,17 +339,17 @@ async function hear(p, listen) {
 // what is said between two moments, in lines with their times
 async function written(file, i, from, to, listen, step, signal) {
   const raw = await tool('ffmpeg', ['-v', 'error', ...skip(from), '-t', (to - from).toFixed(3), '-i', file, '-map', `0:${i.sound}`, '-af', placed(16000, to - from), '-ac', '1', '-f', 's16le', 'pipe:1'], { binary: true, signal });
-  const pcm = new Int16Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + (raw.length & ~1))), list = spans(pcm), out = [];
+  const pcm = new Int16Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + (raw.length & ~1))), list = spans(pcm, 16000, 4.2, 10), out = [], loud = loudness(pcm), r2 = (s) => Math.round((from + s) * 100) / 100;
   let failed = null;
   for (const [k, s] of list.entries()) {
     if (signal.aborted) throw Object.assign(new Error('Stopped'), { name: 'AbortError' });
     step((k / list.length) * 100, `Writing line ${k + 1} of ${list.length}`);
     // a little silence on both sides: very short sounds are otherwise refused
     const cut = pcm.subarray(Math.round(s.from * 16000), Math.round(s.to * 16000)), room = new Int16Array(cut.length + 9600); room.set(cut, 4800);
-    try { const t = spoken(await listen(wav(room).toString('base64'), signal)); if (t) out.push({ from: Math.round((from + s.from) * 100) / 100, to: Math.round((from + s.to) * 100) / 100, text: t }); } catch (e) { if (signal.aborted) throw e; failed = e; if (!out.length && k >= 2) throw e; }
+    try { const t = spoken(await listen(wav(room).toString('base64'), signal)); if (t) out.push(...captions(t, s.from, list[k + 1] ? Math.min(s.to, list[k + 1].from) : s.to, loud).map((c) => ({ from: r2(c.from), to: r2(c.to), text: c.text }))); } catch (e) { if (signal.aborted) throw e; failed = e; if (!out.length && k >= 2) throw e; }
   }
   if (!out.length && failed) throw failed;
   return out;
 }
 
-module.exports = { skip, placed, aim, follow, written, work, background, tool, wav, render, MOVES, VIDEO, SOUND, SHAPES, ready, probe, plan, check, source, make, hear, spans, spoken, strip, poster, lastFrame, canGoOn, goOn, ending, still, state, stop, init, ass };
+module.exports = { skip, placed, aim, follow, written, captions, loudness, apart, work, background, tool, wav, render, MOVES, VIDEO, SOUND, SHAPES, ready, probe, plan, check, source, make, hear, spans, spoken, strip, poster, lastFrame, canGoOn, goOn, ending, still, state, stop, init, ass };

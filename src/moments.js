@@ -25,6 +25,8 @@ const levels = (pcm) => { const F = RATE / 2, out = []; for (let i = 0; i + F / 
 
 // ---- what the model is asked, a few minutes of talk at a time ----
 const SCHEMA = { type: 'object', required: ['moments'], properties: { moments: { type: 'array', items: { type: 'object', required: ['first', 'last', 'title', 'why', 'score'], properties: { first: { type: 'integer' }, last: { type: 'integer' }, title: { type: 'string' }, why: { type: 'string' }, score: { type: 'integer' } } } } } };
+// a model with nothing but a form in front of it now and then names lines that do not exist (“402 to 453” of 85), and the best story of all was lost: the form allows only those there are
+const within = (form, list) => { const n = { type: 'integer', minimum: list[0].n, maximum: list.at(-1).n }, p = form.properties, it = p.moments?.items; return it ? { ...form, properties: { moments: { ...p.moments, items: { ...it, properties: { ...it.properties, first: n, last: n } } } } } : { ...form, properties: { ...p, first: n, last: n } }; };
 const question = (part) => `Below is what is said in part of a video, in numbered lines with their times. (LOUD) marks a line where it suddenly gets loud: laughter, shouting, excitement.
 
 Choose the moments that would work as a short clip by themselves, for people who have not seen the rest. Good ones: a story with an ending, a joke, a surprise, a strong opinion, a useful tip, a tense or emotional moment. Begin at the line that makes somebody curious and end when the point is made. When it answers a question, or something another person says, begin there. Each should last 15 to 60 seconds. Leave out greetings, sponsors, chatter and anything that needs explaining. Choose at most 3, or none if nothing stands out.
@@ -74,11 +76,12 @@ function earlier(list, m, o) {
   return Math.min(m.first, ...[o?.answers_line, o?.begin].filter((n) => n >= m.first - 5 && list.some((x) => x.n === n && last && last.to - x.from <= MAX)));
 }
 const joined = (l, max = 6) => l.reduce((out, s) => { const p = out.at(-1); if (p && s.from - p.to < 0.6 && s.to - p.from <= max) p.to = s.to; else out.push({ ...s }); return out; }, []);
-function windows(list, size = 7000) {
+function windows(list, most = 7000) {
+  const all = list.reduce((k, x) => k + x.text.length + 16, 0), line = all / Math.max(1, list.length), shared = Math.min(8 * line, most / 2), parts = Math.ceil(all / (most - shared));
+  const size = (all + (parts - 1) * shared) / parts + line; // parts of about the same length: a short rest at the end would hardly be looked at
   const out = []; let cur = [], n = 0;
-  for (const x of list) { if (n + x.text.length > size && cur.length > 4) { out.push(cur); cur = cur.slice(-4); n = cur.reduce((k, y) => k + y.text.length, 0); } cur.push(x); n += x.text.length + 16; }
-  if (cur.length) out.push(cur);
-  return out;
+  for (const x of list) { if (n + x.text.length > size && cur.length > 8) { out.push(cur); cur = cur.slice(-8); n = cur.reduce((k, y) => k + y.text.length, 0); } cur.push(x); n += x.text.length + 16; }
+  if (cur.length) out.push(cur); return out;
 }
 // A long sentence is written down in pieces, so a line may begin in the middle of one. A clip does not: it goes back to where the sentence
 // begins and on to where it ends, and a question right before it comes along. Told by small letters, so nothing changes where a text has only those, or none
@@ -143,9 +146,10 @@ async function look(file, i, { ready, listen, choose }, step, signal) {
     const parts = windows(words);
     for (const [k, part] of parts.entries()) {
       step(85 + (k / parts.length) * 14, `Choosing, part ${k + 1} of ${parts.length}`);
-      try { for (const m of ((await choose(question(part), SCHEMA, signal))?.moments || []).slice(0, 3)) {
-        const a = Math.min(m.first, m.last), b = Math.max(m.first, m.last), near = words.filter((w) => w.n >= a - 8 && w.n <= b + 5);
-        if (near.length && b - a < 40) { const e = await choose(closer({ ...m, first: a, last: b }, near), EDGES, signal).catch((x) => { if (signal.aborted) throw x; return null; }); if (e && near.some((w) => w.n === e.first) && near.some((w) => w.n === e.last) && e.last >= e.first && e.first <= b && e.last >= a) Object.assign(m, e);
+      try { for (const m of ((await choose(question(part), within(SCHEMA, part), signal))?.moments || []).slice(0, 3)) {
+        const there = part.some((w) => w.n === m.first) && part.some((w) => w.n === m.last); if (!there) Object.assign(m, { first: part[0].n, last: part.at(-1).n }); // no such lines: then it is looked for by its title
+        const a = Math.min(m.first, m.last), b = Math.max(m.first, m.last), near = there ? words.filter((w) => w.n >= a - 8 && w.n <= b + 5) : part;
+        if (near.length && (b - a < 40 || !there)) { const e = await choose(closer({ ...m, first: a, last: b }, near), within(EDGES, near), signal).catch((x) => { if (signal.aborted) throw x; return null; }); if (e && near.some((w) => w.n === e.first) && near.some((w) => w.n === e.last) && e.last >= e.first && e.first <= b && e.last >= a) Object.assign(m, e); else if (!there) continue;
           Object.assign(m, { first: Math.min(m.first, m.last), last: Math.max(m.first, m.last) }); const f = words.find((w) => w.n === m.first);
           if (f) m.first = earlier(words, m, await choose(opener(f, words.filter((w) => w.n >= f.n - 6 && w.n <= f.n + 3)), OPENS, signal).catch((x) => { if (signal.aborted) throw x; return null; })); }
         const s = stretch(words, m, i.secs), title = s && (await titled(m, part, choose, signal)); if (title) got.push({ ...s, title: title.replace(/^\p{Ll}/u, (c) => c.toUpperCase()).slice(0, 90), why: String(m.why || '').trim().slice(0, 220), score: Math.max(1, Math.min(10, Number(m.score) || 5)) + (s.loud ? 0.5 : 0) });
@@ -159,7 +163,8 @@ async function look(file, i, { ready, listen, choose }, step, signal) {
   const peaks = [...up.keys()].filter((k) => up[k] >= Math.max(8, bar) && db[k] >= top).sort((a, b) => up[b] - up[a]); let loud = 0; const room = best.length ? 3 : 8;
   for (const k of peaks) {
     if (loud >= room || best.length >= BEST) break;
-    const t = k / 2, m = { from: Math.max(0, t - 12), to: Math.min(i.secs, t + 8), title: `Loud moment at ${clock(t)}`, why: 'The sound suddenly gets much louder here.', score: 0, loud: true, text: '' };
+    const t = k / 2, a = words.find((w) => w.from >= t - 14 && w.from < t - 3), b = words.findLast((w) => w.to <= t + 11 && w.to > t + 1); // whole sentences, where somebody speaks
+    const m = { from: a ? Math.max(0, a.from - 0.15) : Math.max(0, t - 12), to: b ? Math.min(i.secs, b.to + 0.3) : Math.min(i.secs, t + 8), title: `Loud moment at ${clock(t)}`, why: 'The sound suddenly gets much louder here.', score: 0, loud: true, text: '' };
     if (m.to - m.from >= 5 && !best.some((x) => Math.min(x.to, m.to) - Math.max(x.from, m.from) > 0)) { best.push(m); loud++; }
   }
   return { at: Date.now(), secs: i.secs, spoken: Math.round(heard), clipped, silent: !words.length, failed: !words.length && failed ? String(failed.message).slice(0, 200) : '', list: best.map((m) => ({ ...m, from: Math.round(m.from * 100) / 100, to: Math.round(m.to * 100) / 100 })) };
@@ -170,4 +175,4 @@ async function find(p, how) {
   if (i.secs < SHORT) throw new Error('This video is short already. The best moments are for videos of a minute or more.');
   return clips.background('moments', 'Looking for loud moments', async (step, signal) => { const r = await look(file, i, how, step, signal); keep(file, r); return { found: r.list.length }; });
 }
-module.exports = { SHORT, keep, joined, closer, EDGES, opener, OPENS, earlier, foreign, titled, find, known, look, lively, windows, stretch, whole, question, SCHEMA, clock };
+module.exports = { SHORT, keep, joined, closer, EDGES, opener, OPENS, earlier, foreign, titled, find, known, look, lively, windows, within, stretch, whole, question, SCHEMA, clock };
