@@ -200,7 +200,7 @@ async function openFromSearch(id, q) {
 }
 async function go(view) {
   closePopover();
-  if (C.ta && S.chatId) S.drafts[S.chatId] = C.ta.value;
+  S.moves++; keepDraft();
   S.view = view;
   if (Voice.rec) Voice.cancel();
   C = {};
@@ -245,7 +245,7 @@ async function go(view) {
   window.ls.on('models:changed', () => refreshModels().catch(() => {}));
   // a request answered on the phone, or one that no longer matters, leaves the screen here too
   window.ls.on('tool:done', ({ id }) => { if (!S.approvals.some((a) => a.id === id)) return; S.approvals = S.approvals.filter((a) => a.id !== id); if (S.view === 'chat') renderThread(); renderNav(); });
-  window.ls.on('chat:external', async ({ chatId }) => { await refreshChats(); if (S.view === 'chat' && S.chatId === chatId) { S.chat = await api('chats:get', { id: chatId }); renderThread(); syncControls(); } });
+  window.ls.on('chat:external', async ({ chatId }) => { await refreshChats(); if (S.view === 'chat' && S.chatId === chatId) await reloadChat(chatId); });
   window.ls.on('remote:changed', () => { const box = document.querySelector('[data-phone]'); if (box) drawPhone(box); });
   window.ls.on('schedules:changed', () => { refreshScheduleCount(); if (S.view === 'schedules') viewSchedules(); });
   window.ls.on('navigate', (n) => (n.view ? go(n.view) : n.chat && refreshChats().then(() => openChat(n.chat))));
@@ -409,6 +409,7 @@ async function openPalette() {
   });
   for (const p of prompts) add('Prompt', p.title, p.text.replace(/\s+/g, ' ').slice(0, 80), async () => {
     if (S.view !== 'chat') { if (S.chatId) await openChat(S.chatId); else await newChat(); }
+    if (!C.ta) return;
     C.ta.value = (C.ta.value ? C.ta.value + '\n' : '') + p.text; autosize(); C.ta.focus();
   });
   for (const c of S.chats) add('Chat', c.title, (modelByName(modelOf(c))?.display || c.model || ''), () => openChat(c.id));

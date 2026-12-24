@@ -15,7 +15,7 @@ function auditSummary(r) {
 
 async function viewAudit() {
   const rows = AUDIT.filter === 'rules' ? [] : await api('audit:list', { limit: 400, filter: AUDIT.filter, q: AUDIT.q });
-  const st = await api('audit:stats');
+  const st = await api('audit:stats'); if (S.view !== 'audit') return;
   const el = page('Audit', 'Everything the models did through tools: shell commands, file changes and connector calls. Risky ones are flagged so you can look at them. Kept on this PC only.', h('div', { class: 'row', style: { gap: '8px' } }, h('button', { class: 'btn', dataset: { auditExport: '1' }, onclick: (e) => menu(e.currentTarget, [{ label: 'Save as CSV (opens in Excel)', onclick: () => exportAudit('csv') }, { label: 'Save as JSON', onclick: () => exportAudit('json') }]) }, icon('download', 14), 'Export'), h('button', { class: 'btn', onclick: async () => { if (await confirmBox('Clear the audit log?', 'This only removes the record. It does not undo anything the models did.', 'Clear')) { await api('audit:clear'); viewAudit(); } } }, icon('trash', 14), 'Clear')));
   const box = $('.page-in', el);
   const tile = (n, l, bad) => h('div', { class: 'card', style: { flex: 1, textAlign: 'center', padding: '12px' } }, h('div', { style: { fontSize: '24px', fontWeight: 650, color: bad && n ? 'var(--danger)' : '' } }, String(n)), h('div', { class: 'faint', style: { fontSize: '12.5px' } }, l));

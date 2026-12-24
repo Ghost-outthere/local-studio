@@ -19,8 +19,11 @@ const cfg = () => {
 };
 const headers = (extra) => ({ 'content-type': 'application/json', ...(cfg().key ? { authorization: 'Bearer ' + cfg().key } : {}), ...extra });
 
+// Colibri takes at most 8 connections from one PC and drops every further one, a question too. So one that only asks how it is
+// doing is closed after the answer, instead of being kept for the next time
+const brief = (ms) => ({ headers: headers({ connection: 'close' }), signal: AbortSignal.timeout(ms) });
 async function getJson(p, ms = 2500) {
-  const r = await fetch(cfg().url + p, { headers: headers(), signal: AbortSignal.timeout(ms) });
+  const r = await fetch(cfg().url + p, brief(ms));
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r.json();
 }
@@ -266,7 +269,7 @@ async function readError(r) {
 // at once, and right after a start it can do the same. Nothing of the reply has been written then, so the question is asked again.
 const ASK_AGAIN = [1500, 3000, 6000];
 let halted = 0; // when this app last stopped Colibri: a request that ended with it is not asked again
-const serverThere = () => fetch(cfg().url + '/health', { headers: headers(), signal: AbortSignal.timeout(3000) }).then(() => true, () => false);
+const serverThere = () => fetch(cfg().url + '/health', brief(3000)).then((r) => r.text()).then(() => true, () => false);
 
 async function* ask(body, signal) {
   let over = false; open++;
@@ -383,7 +386,7 @@ function describe(h) {
     const speed = live.tok_s_now || live.tok_s;
     return `Colibri is writing · ${count(live.tokens)} tokens${speed ? ` at ${speed.toFixed(1)} a second` : ''}${waiting}`;
   }
-  return `Colibri is reading your chat · ${count(live.prompt_tokens)} tokens · ${took(live.elapsed_s || 0)} so far${tight() ? ' · slower than usual, because another program had the graphics card' : ''}${waiting}`;
+  return `Colibri is reading your chat · ${count(live.prompt_tokens)} tokens · ${took(live.elapsed_s || 0)} so far${tight() ? ` · slower than usual, because ${share.had(got)} had the graphics card` : ''}${waiting}`;
 }
 
 // Calls report(line) until the returned function is called. '' means there is nothing to add.

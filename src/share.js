@@ -42,6 +42,7 @@ function hope(plan) {
 
 const gb = (mb) => (mb / 1024).toFixed(1) + ' GB';
 const who = (name) => (/^python/i.test(name) ? 'a Python program (such as ComfyUI)' : /llama|ollama/i.test(name) ? 'an Ollama model' : `“${name}”`);
+const had = ({ other, name }) => (other > 1000 ? who(name) : 'another program');
 const why = ({ mb, other, name }) => `Colibri got only ${gb(mb)} of the graphics card, because ${other > 1000 ? `${who(name)} has ${gb(other)} of it` : 'another program was using it'}. Answers take several times longer than usual. As soon as there is room, it loads again by itself.`;
 
-module.exports = { look, read, little, enough, pushed, moved, hope, why, PS };
+module.exports = { look, read, little, enough, pushed, moved, hope, had, why, PS };

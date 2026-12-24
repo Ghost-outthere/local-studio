@@ -26,7 +26,7 @@ function rememberModal(initial) {
   setTimeout(() => text.focus(), 50);
 }
 async function viewNotes() {
-  S.memory = await api('memory:list'); S.prompts = await api('prompts:list');
+  S.memory = await api('memory:list'); S.prompts = await api('prompts:list'); if (S.view !== 'notes') return;
   const el = page('Memory & prompts', 'Facts every chat should know, and prompts you reuse.', null);
   const box = $('.page-in', el);
   const memIn = h('input', { placeholder: 'Something to remember, e.g. “I prefer short answers” or “My project is in D:\\Repos”', style: { flex: 1 } });
@@ -128,7 +128,7 @@ async function viewCompare() {
 
 // =============== USAGE ===============
 async function viewUsage() {
-  const u = await api('stats:usage');
+  const u = await api('stats:usage'); if (S.view !== 'usage') return;
   const el = page('Usage', 'How you use your models — measured from your own chats on this PC.', null);
   const box = $('.page-in', el);
   const tile = (n, l) => h('div', { class: 'card', style: { flex: 1, textAlign: 'center', padding: '14px' } }, h('div', { style: { fontSize: '26px', fontWeight: 650 } }, n), h('div', { class: 'faint', style: { fontSize: '12.5px' } }, l));
@@ -155,7 +155,7 @@ async function viewUsage() {
 async function viewSchedules() {
   const list = await api('schedules:list');
   const add = h('button', { class: 'btn primary', onclick: () => scheduleForm() }, icon('plus', 15), 'New schedule');
-  const held = await api('pause:get');
+  const held = await api('pause:get'); if (S.view !== 'schedules') return;
   const holdBtn = h('button', { class: 'btn' + (held.tasks ? ' primary' : ''), title: held.tasks ? 'Let schedules run again' : 'Hold every schedule without changing any', onclick: async () => { await api('pause:set', { tasks: !held.tasks }); } }, held.tasks ? 'Resume tasks' : 'Pause all tasks');
   const el = page('Schedules', 'Run a prompt automatically — every few minutes, daily, weekly or once. Each run opens as its own separate chat, so results never mix. A. I. Studio has to be running (it keeps going in the tray when you close the window).', h('div', { class: 'row' }, holdBtn, add));
   const box = $('.page-in', el);
@@ -281,7 +281,7 @@ function drawProg(el, id) {
 async function viewLibrary() {
   S.library = await api('library:list');
   S.libProg = S.libProg || {};
-  const em = await api('library:embedModels').catch(() => ({ models: [], picked: '' }));
+  const em = await api('library:embedModels').catch(() => ({ models: [], picked: '' })); if (S.view !== 'library') return;
   const act = async (fn) => {
     try { await fn(); } catch (e) { toast(libErr(e), 'err'); }
     S.library = await api('library:list'); if (S.view === 'library') viewLibrary();
@@ -463,7 +463,7 @@ function addFromDirectory(item) {
 }
 
 async function viewConnectors() {
-  S.connectors = await api('connectors:list');
+  S.connectors = await api('connectors:list'); if (S.view !== 'connectors') return;
   const adv = h('button', { class: 'btn', onclick: () => connectorForm() }, icon('gear', 15), 'Advanced setup');
   const el = page('Connectors', 'Connectors give tool-capable models (the wrench badge) the ability to reach beyond the chat: read your files, fetch web pages, or talk to any MCP server. You approve actions as they happen.', adv);
   const box = $('.page-in', el);
@@ -698,7 +698,7 @@ async function starterSkills() {
 }
 
 async function viewSkills() {
-  S.skills = await api('skills:list');
+  S.skills = await api('skills:list'); if (S.view !== 'skills') return;
   const actions = h('div', { class: 'row' },
     h('button', { class: 'btn', onclick: starterSkills }, icon('sparkles', 15), 'Browse starter skills'),
     h('button', { class: 'btn', onclick: importSkills }, icon('download', 15), 'Import from folder'),
@@ -770,7 +770,7 @@ async function browsePlugins() {
 }
 
 async function viewPlugins() {
-  const list = await api('plugins:list');
+  const list = await api('plugins:list'); if (S.view !== 'plugins') return;
   const add = h('button', { class: 'btn primary', onclick: async () => { try { const id = await api('plugins:install', {}); if (id) { toast('Plugin installed.'); viewPlugins(); } } catch (e) { toast(String(e.message).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 'err'); } } }, icon('plus', 15), 'Install from folder');
   const el = page('Plugins', 'A plugin bundles skills and connectors into one folder you can share. A. I. Studio reads its own plugin.json as well as Claude-style plugins (a .claude-plugin/plugin.json, a skills/ folder, and .mcp.json). Plugin connectors start switched off — turn them on under Connectors.', h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: browsePlugins }, icon('box', 15), 'Browse plugins'), add));
   const box = $('.page-in', el);
@@ -791,7 +791,7 @@ async function viewPlugins() {
 // =============== MODELS ===============
 let modelsTimer = null;
 async function viewModels() {
-  const loaded = await api('models:ps');
+  const loaded = await api('models:ps'); if (S.view !== 'models') return;
   const loadedNames = new Set(loaded.map((m) => m.name));
   const f = S.mf || (S.mf = { q: '', cap: 'all', sort: 'name' });
   f.cat ||= 'all';
@@ -1012,7 +1012,7 @@ async function drawPhone(box, row = phoneRow) {
 async function viewSettings() {
   const s = S.settings, keyNote = h('span', { class: 'hint', dataset: { keyNote: '1' } });
   const drawKeys = (r) => { keyNote.textContent = r?.screen?.ok === false ? 'Another program uses this shortcut, so it does nothing now. Choose a different one.' : ''; }; api('quick:keys').then(drawKeys).catch(() => {});
-  const info = await api('app:info');
+  const info = await api('app:info'); if (S.view !== 'settings') return;
   const set = async (patch) => { S.settings = await api('settings:set', { patch }); applyTheme(); };
   const row = (label, hint, control) => h('div', { class: 'setrow' }, h('div', { class: 'l' }, h('b', {}, label), hint ? h('span', {}, hint) : null), h('div', { class: 'c' }, control));
   const num = (key, min, max, step = 1) => h('input', { type: 'number', min, max, step, value: s[key], onchange: (e) => set({ [key]: +e.target.value }) });

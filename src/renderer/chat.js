@@ -2,7 +2,7 @@
 'use strict';
 
 const S = {
-  models: [], modelsErr: null, chats: [], settings: {}, connectors: [], skills: [], library: [], libProg: {},
+  moves: 0, models: [], modelsErr: null, chats: [], settings: {}, connectors: [], skills: [], library: [], libProg: {},
   view: 'chat', chatId: null, chat: null,
   running: new Set(), live: {}, drafts: {}, approvals: [], attach: [], files: [], search: '', pulls: {},
 };
@@ -129,11 +129,15 @@ function modelButton(model, onclick) {
 }
 
 // ---------- chat view ----------
+// What was opened last counts (S.moves): on a busy PC an answer can come late, and must not be drawn over a newer page or chat
+const keepDraft = () => { if (C.ta && S.chatId) S.drafts[C.of] = C.ta.value; };
 async function openChat(id) {
-  if (C.ta && S.chatId) S.drafts[S.chatId] = C.ta.value;
+  const mine = ++S.moves; keepDraft();
   S.view = 'chat';
   S.chatId = id;
-  S.chat = await api('chats:get', { id });
+  const chat = await api('chats:get', { id });
+  if (mine !== S.moves) return;
+  S.chat = chat;
   if (!S.chat) { S.chatId = null; return newChat(); }
   S.attach = []; S.files = [];
   renderChat();
@@ -141,12 +145,20 @@ async function openChat(id) {
   renderNav();
 }
 
+// the open chat as it is on the PC now. Nothing happens if another one was opened meanwhile
+async function reloadChat(id) {
+  const chat = await api('chats:get', { id });
+  if (!chat || S.chatId !== id) return;
+  S.chat = chat; if (S.view === 'chat') { renderThread(); syncControls(); }
+}
+
 async function newChat() {
+  const mine = ++S.moves;
   const reuse = S.chats.find((c) => c.count === 0 && !c.scheduleId);
   if (reuse) return openChat(reuse.id);
   const c = await api('chats:create', { model: S.settings.defaultModel === 'auto' ? 'auto' : pickDefaultModel() });
   await refreshChats();
-  return openChat(c.id);
+  if (mine === S.moves) return openChat(c.id);
 }
 
 function renderChat() {
@@ -154,7 +166,7 @@ function renderChat() {
   Speech.stop();
   const main = clear($('#main'));
   const chat = S.chat;
-  C = {};
+  C = { of: chat.id };
   C.title = h('input', { class: 'title-edit', value: chat.title, title: 'Rename chat', spellcheck: false });
   C.title.addEventListener('change', async () => { const t = C.title.value.trim() || 'New chat'; chat.title = t; await api('chats:update', { id: chat.id, patch: { title: t } }); refreshChats(); });
   C.title.addEventListener('keydown', (e) => { if (e.key === 'Enter') C.title.blur(); });
@@ -631,7 +643,7 @@ async function sendMessage() {
     S.running.add(chat.id); S.live[chat.id] = { content: '', thinking: '', t0: Date.now(), notices: [] }; C.stick = true;
     renderThread(); syncControls(); renderSidebar();
     try { await api('image:generate', { chatId: chat.id, prompt: im[1], kind, ...(four ? { count: 4 } : {}), ...(kind === 'video' && isVideoChat ? { preset: chat.model.slice(7) } : {}) }); }
-    catch (e) { toast(cleanErr(e), 'err'); S.running.delete(chat.id); delete S.live[chat.id]; S.chat = await api('chats:get', { id: chat.id }); renderThread(); syncControls(); renderSidebar(); }
+    catch (e) { toast(cleanErr(e), 'err'); S.running.delete(chat.id); delete S.live[chat.id]; await reloadChat(chat.id); renderSidebar(); }
     return;
   }
   // leading /skill-name tokens force-load that skill
@@ -657,7 +669,7 @@ async function sendMessage() {
   catch (e) {
     toast(String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 'err');
     S.running.delete(chat.id); delete S.live[chat.id];
-    S.chat = await api('chats:get', { id: chat.id }); renderThread(); syncControls(); renderSidebar();
+    await reloadChat(chat.id); renderSidebar();
   }
 }
 
@@ -755,10 +767,10 @@ function genImages(list, regen) {
   }));
 }
 const regenImage = async (g, count) => {
-  const said = g.paint ? (g.prompt ? 'Change the painted part: ' + g.prompt : 'Remove the painted part') : g.prompt; // the same words the finished request gets
+  const said = g.paint ? (g.prompt ? 'Change the painted part: ' + g.prompt : 'Remove the painted part') : g.prompt, id = S.chat.id; // the same words the finished request gets
   try { S.chat.messages.push({ id: 'tmp' + Date.now(), role: 'user', content: said, imageRequest: true, videoRequest: g.kind === 'video', ts: Date.now() }); S.running.add(S.chat.id); S.live[S.chat.id] = { content: '', thinking: '', t0: Date.now(), notices: [] }; renderThread(); syncControls();
     await api('image:generate', { chatId: S.chat.id, prompt: g.prompt, negative: g.negative, width: g.width, height: g.height, kind: g.kind, preset: g.preset, op: g.op, source: g.source, paint: g.paint, count }); }
-  catch (e) { toast(cleanErr(e), 'err'); S.running.delete(S.chat.id); delete S.live[S.chat.id]; S.chat = await api('chats:get', { id: S.chat.id }); renderThread(); syncControls(); }
+  catch (e) { toast(cleanErr(e), 'err'); S.running.delete(id); delete S.live[id]; await reloadChat(id); }
 };
 
 // a question without an answer: nothing came yet, or the model only got as far as thinking or using a tool
@@ -970,11 +982,11 @@ function updateLive() {
 setInterval(() => { if (C.live) updateLive(); }, 1000);
 
 async function editFrom(i) {
-  const m = S.chat.messages[i];
-  if (S.running.has(S.chat.id)) return toast('Stop the current reply first.');
+  const m = S.chat.messages[i], id = S.chat.id;
+  if (S.running.has(id)) return toast('Stop the current reply first.');
   if (i < S.chat.messages.length - 1 && !(await confirmBox('Edit this message?', 'Everything after it will be removed so you can resend an edited version.', 'Edit', false))) return;
-  await api('chat:truncate', { chatId: S.chat.id, index: i });
-  S.chat = await api('chats:get', { id: S.chat.id });
+  await api('chat:truncate', { chatId: id, index: i });
+  await reloadChat(id); if (S.chatId !== id || !C.ta) return;
   S.attach = []; S.files = [];
   renderThread(true);
   C.ta.value = m.content || ''; autosize(); C.ta.focus();
@@ -995,7 +1007,7 @@ async function regenerate(resume) {
   if (ok || (await api('chat:running')).includes(chat.id)) return;
   // nothing was started, e.g. the phone got the answer first: show the chat as it is
   S.running.delete(chat.id); delete S.live[chat.id];
-  const now = await api('chats:get', { id: chat.id }); if (now && S.chatId === chat.id) { S.chat = now; if (S.view === 'chat') { renderThread(); syncControls(); } } renderSidebar();
+  await reloadChat(chat.id); renderSidebar();
 }
 
 // the open chat was deleted from somewhere else, such as the phone: say so, and keep what was being typed
