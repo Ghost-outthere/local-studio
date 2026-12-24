@@ -627,7 +627,7 @@ async function showReview(jobId) {
           !f.gone && f.verdict !== 'discard' ? h('button', { class: 'btn sm danger', dataset: { rvDiscard: f.name }, onclick: async () => { if (await confirmBox('Discard this file?', `${f.name} moves to the Recycle Bin. You can restore it from there.`, 'Discard', true)) decide('discard'); } }, 'Discard') : null,
           f.verdict ? h('button', { class: 'btn sm ghost', onclick: () => decide('clear') }, 'Undo') : null,
           !f.gone ? h('button', { class: 'btn sm ghost', dataset: { rvOpen: f.name }, onclick: async () => { try { await api('review:open', { id: jobId, file: f.file }); } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Open') : null,
-          !f.gone && f.kind === 'video' && f.verdict !== 'discard' ? h('button', { class: 'btn sm', dataset: { rvQueue: f.name }, title: 'Fill in the Post queue form with this video. Nothing is posted until you approve it there.', onclick: async () => { try { const p = await api('review:toQueue', { id: jobId, file: f.file }); QForm.path = p; QForm.open = true; document.querySelector('.backdrop')?.remove(); go('queue'); } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Post queue…') : null)));
+          !f.gone && f.kind === 'video' && f.verdict !== 'discard' ? h('button', { class: 'btn sm', dataset: { rvQueue: f.name }, title: 'Fill in the Post queue form with this video. Nothing is posted until you approve it there.', onclick: async () => { try { const p = await api('review:toQueue', { id: jobId, file: f.file }); Object.assign(QForm, { path: p, open: true, title: '', from: '' }); document.querySelector('.backdrop')?.remove(); go('queue'); } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Post queue…') : null)));
     }
     box.append(grid);
   };

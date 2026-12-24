@@ -35,6 +35,13 @@ const layBack = (p, piece) => ({
   76: preview(['75', 0]),
 });
 
+// a picture to go by, at about a million points whatever its shape: more takes memory and shows nothing new
+const byPicture = (n, image, vae) => ({
+  [n]: { class_type: 'LoadImage', inputs: { image } },
+  [n + 1]: { class_type: 'ImageScaleToTotalPixels', inputs: { image: [String(n), 0], upscale_method: 'lanczos', megapixels: 1, resolution_steps: 16 } },
+  [n + 2]: { class_type: 'VAEEncode', inputs: { pixels: [String(n + 1), 0], vae } },
+});
+
 const EDITS = [
   { id: 'edit-klein', op: 'edit', label: 'Flux 2 Klein (fast)',
     ok: (v) => v.has.Flux2Scheduler && v.has.ReferenceLatent && first(v.unet, /flux-?2-klein-4b/i) && first(v.clip, /qwen_3_4b/i) && v.vae.includes('flux2-vae.safetensors'),
@@ -58,6 +65,12 @@ const EDITS = [
       17: { class_type: 'VAEDecode', inputs: { samples: ['16', 0], vae: ['3', 0] } },
       18: preview(['17', 0]),
     }),
+    // a new picture of any size, with the people or animals from other pictures in it
+    most: 3, cast(p, v) {
+      const { 4: _load, 5: _size, 6: _latent, 9: _a, 10: _b, ...g } = this.build(p, v); let a = ['7', 0], b = ['8', 0];
+      p.images.forEach((image, i) => { const n = 20 + i * 5; Object.assign(g, byPicture(n, image, ['3', 0]), { [n + 3]: { class_type: 'ReferenceLatent', inputs: { conditioning: a, latent: [String(n + 2), 0] } }, [n + 4]: { class_type: 'ReferenceLatent', inputs: { conditioning: b, latent: [String(n + 2), 0] } } }); a = [String(n + 3), 0]; b = [String(n + 4), 0]; });
+      Object.assign(g[11].inputs, { positive: a, negative: b }); return g;
+    },
     paint(p, v) {
       const { 4: _load, 5: _size, 6: _latent, 15: _empty, 18: _out, ...g } = this.build(p, v);
       g[9].inputs.latent = g[10].inputs.latent = seen(p); g[16].inputs.latent_image = ['57', 0];
@@ -80,6 +93,11 @@ const EDITS = [
       12: { class_type: 'VAEDecode', inputs: { samples: ['11', 0], vae: ['3', 0] } },
       13: preview(['12', 0]),
     }),
+    most: 1, cast(p, v) {
+      const { 4: _load, 5: _size, 6: _latent, ...g } = this.build(p, v);
+      Object.assign(g, byPicture(20, p.images[0], ['3', 0]), { 15: { class_type: 'EmptySD3LatentImage', inputs: { width: p.width, height: p.height, batch_size: 1 } } });
+      g[8].inputs.latent = ['22', 0]; g[11].inputs.latent_image = ['15', 0]; return g;
+    },
     paint(p, v) {
       const { 4: _load, 5: _size, 6: _latent, 13: _out, ...g } = this.build(p, v);
       g[8].inputs.latent = seen(p); g[11].inputs.latent_image = ['57', 0];

@@ -438,6 +438,7 @@ function openAddMenu() {
     item('file', 'Add files', 'Text, code, PDF, Word…', () => pickFiles('files')),
     item('folder', 'Add folder', S.chat.project ? 'Now: ' + S.chat.project.split(/[\\/]/).pop() + ' · click to change' : 'The model can read, search and edit everything in it', () => pickProject()),
     item('image', 'Add photos', m && !m.vision ? `${m.display} can’t see images` : 'Images for vision models', pickImages),
+    item('frame', 'Part of your screen', m && !m.vision ? `${m.display} can’t see images` : 'Draw a box around something you see', pickScreen),
     h('div', { style: { height: '1px', background: 'var(--border)', margin: '4px 0' } }),
     item('speaker', 'Voice conversation', 'Talk to the model and hear it answer, hands-free', () => toggleConvo()),
     item('image', 'Generate a video', 'Short clip with Wan or LTX (type /video and a description)', () => { C.ta.value = '/video '; autosize(); C.ta.focus(); }),
@@ -523,6 +524,14 @@ function pickImages() {
   const i = h('input', { type: 'file', accept: 'image/*', multiple: true });
   i.onchange = () => [...i.files].forEach(addImage);
   i.click();
+}
+// a part of the screen, drawn a box around; this window steps aside meanwhile
+async function pickScreen() {
+  try {
+    const got = await api('snip:chat'), m = modelByName(modelOf(S.chat)); if (!got) return;
+    S.attach.push({ url: `data:${got.type};base64,${got.data}`, b64: got.data }); renderAttachments(); C.ta.focus();
+    if (m && !m.vision) toast(`${m.display} can't see images. Pick a model with the eye badge.`, 'err');
+  } catch (e) { toast(cleanErr(e), 'err'); }
 }
 // Models only read PNG and JPEG, so anything else (AVIF, WebP, GIF, BMP…) is converted when it is attached.
 async function addImage(file) {

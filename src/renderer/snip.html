@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:;">
+<title>Ask about your screen</title><link rel="stylesheet" href="styles.css">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#000;cursor:crosshair;user-select:none}
+#shot{position:fixed;inset:0;width:100%;height:100%;display:block;-webkit-user-drag:none}
+#dim{position:fixed;inset:0;background:rgba(0,0,0,.36)}
+#box{position:fixed;border:2px solid var(--accent);box-shadow:0 0 0 200vmax rgba(0,0,0,.5);box-sizing:border-box}
+#box[hidden],#dim[hidden],#bar[hidden]{display:none}
+#bar{position:fixed;top:22px;left:50%;transform:translateX(-50%);display:flex;gap:10px;align-items:center;padding:9px 10px 9px 16px;border-radius:14px;background:var(--panel);border:1px solid var(--border);box-shadow:var(--shadow);color:var(--text);font:14px/1.4 'Segoe UI',system-ui,sans-serif;white-space:nowrap;pointer-events:none}
+#bar button{pointer-events:auto;cursor:pointer;font:inherit;font-size:13px;color:var(--text);background:var(--hover);border:1px solid var(--border);border-radius:9px;padding:5px 11px} #bar kbd{font:inherit;color:var(--muted);margin-left:5px}
+</style></head>
+<body data-theme="dark"><img id="shot" alt=""><div id="dim"></div><div id="box" hidden></div>
+<div id="bar"><span>Draw a box around what you want to ask about</span><button id="all">Whole screen<kbd>Enter</kbd></button><button id="no">Cancel<kbd>Esc</kbd></button></div>
+<script src="snip.js"></script></body></html>

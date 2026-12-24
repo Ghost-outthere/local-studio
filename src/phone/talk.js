@@ -80,8 +80,11 @@ const Talk = {
     if (/^(stop listening|stop talking|goodbye|good bye|end (the )?conversation)[.!]?$/i.test(words)) return Talk.stop();
     Object.assign(t, { text: '', queued: 0, over: false, spoke: false, muted: false, sentAt: Date.now() });
     Talk.show('wait', 'Thinking…');
-    try { await call('send', { chatId: t.id, text: words, images: [], fileIds: [], model: P.chat?.auto ? 'auto' : P.chat?.model }); if (!P.state.running.includes(t.id) && !t.over) P.state.running.push(t.id); }
-    catch (e) { if (Talk.on === t) { Talk.show('rest', e.message + ' Tap the circle to try again.'); } }
+    try { // without the PC it waits like a written message, and the answer is read out when it comes
+      const c = P.chat?.id === t.id ? P.chat : null, went = await sendOrHold({ id: newId(), at: Date.now(), chatId: t.id, fresh: c?.fresh, text: words, images: [], fileIds: [], model: c?.fresh ? P.models[0]?.name : c?.auto ? 'auto' : c?.model });
+      if (went) { if (!P.state.running.includes(t.id) && !t.over) P.state.running.push(t.id); }
+      else if (Talk.on === t) { Talk.show('rest', 'Your PC can’t be reached. What you said is sent when it is back. Tap the circle to say more.'); sayAll('Your PC can’t be reached. I will send it later.'); }
+    } catch (e) { if (Talk.on === t) { Talk.show('rest', e.message + ' Tap the circle to try again.'); } }
   },
   // say whatever is complete so far; at the end, say the rest
   speak(all) {
@@ -92,6 +95,7 @@ const Talk = {
     if (!all) { if (open) return; const m = [...raw.matchAll(/[.!?…]["”’)]?\s+(?=\S)|\n+/g)].pop(); if (!m || m.index < 24) return; cut = m.index + m[0].length; }
     const part = plainSpeech(raw.slice(0, cut)); t.text = raw.slice(cut);
     if (!part) return;
+    if (t.phase === 'listen') { t.run++; try { t.rec?.abort(); } catch {} t.rec = null; } // the answer to something that waited: do not listen to it
     t.spoke = true; t.queued++; const run = t.run;
     t.said.textContent = part.slice(-400); Talk.show('speak', 'Speaking. Tap to interrupt.');
     sayAll(part, () => { if (Talk.on !== t || t.run !== run) return; t.queued--; Talk.next(); });

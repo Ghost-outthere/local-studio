@@ -1,4 +1,4 @@
-// The phone screens. Everything is asked of the PC; nothing but the pairing token is kept here.
+// The phone screens. Everything is asked of the PC. What this phone keeps for the times without it is in kept.js and away.js.
 'use strict';
 
 const KEY = 'ls-token';
@@ -16,30 +16,34 @@ function loadDrafts() {
   addEventListener('pagehide', flush); document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
   return new Proxy(o, { set(t, k, v) { t[k] = v; if (!timer) timer = setTimeout(flush, 300); return true; } });
 }
-const P = { token: localStorage.getItem(KEY) || '', tab: 'chats', sub: 'connectors', chatId: null, chat: null, state: { running: [], approvals: [], live: {} }, models: [], attach: [], docs: [], draft: loadDrafts(), stream: null, post: { targets: {}, about: '', uploadId: '', name: '', when: '' } };
+const P = { token: localStorage.getItem(KEY) || '', tab: 'chats', sub: 'connectors', chatId: null, chat: null, state: { running: [], approvals: [], live: {} }, models: [], attach: [], docs: [], draft: loadDrafts(), stream: null, out: [], away: document.documentElement.dataset.copy ? 'pc' : '', post: { targets: {}, about: '', uploadId: '', name: '', when: '' } };
 
-async function call(name, body) {
+async function call(name, body, ms) { // ms: how long to wait for an answer; work that takes its time has no limit
+  if (P.away) throw unreachable();
   let r;
-  try { r = await fetch('/api/' + name, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + P.token }, body: JSON.stringify(body || {}) }); }
-  catch { throw new Error('Can’t reach your PC. Check that it is awake and Tailscale is on.'); }
+  try { r = await fetch('/api/' + name, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + P.token }, body: JSON.stringify(body || {}), signal: ms ? AbortSignal.timeout?.(ms) : undefined }); }
+  catch { lost('pc'); throw unreachable(); }
   const j = await r.json().catch(() => null);
   if (r.status === 401) { forget(); throw new Error('This phone is no longer paired.'); }
-  if (!r.ok) throw new Error(j?.error || 'The PC could not do that.');
+  if (!j && r.status >= 502 && r.status <= 504) { lost('app'); throw unreachable(); } // only Tailscale answered
+  if (!r.ok) throw Object.assign(new Error(j?.error || 'The PC could not do that.'), { status: r.status });
   return j;
 }
 const attempt = async (fn) => { try { return await fn(); } catch (e) { toast(e.message, 'err'); } };
 const put = (el, ...kids) => el.append(...kids.filter(Boolean)); // append() would print a missing one as “null”
-function forget() { P.token = ''; localStorage.removeItem(KEY); localStorage.removeItem(DKEY); localStorage.removeItem('ls-clip'); for (const k of Object.keys(P.draft)) delete P.draft[k]; P.stream?.abort(); showPair(); }
+function forget() { P.token = ''; localStorage.removeItem(KEY); localStorage.removeItem(DKEY); localStorage.removeItem('ls-clip'); for (const k of Object.keys(P.draft)) delete P.draft[k]; P.stream?.abort(); P.away = ''; P.out = []; P.marks = null; Kept.clear().catch(() => {}); drawAway(); showPair(); }
 
 // ---------------- live updates ----------------
 async function listen() {
   P.stream?.abort();
-  const ac = (P.stream = new AbortController());
+  const ac = (P.stream = new AbortController()), slow = setTimeout(() => ac.abort(), 10000); let open = false, why = 'pc';
   try {
     const r = await fetch('/api/events', { headers: { authorization: 'Bearer ' + P.token }, signal: ac.signal });
+    clearTimeout(slow);
     if (r.status === 401) return forget();
+    if (!r.ok) { why = 'app'; throw new Error('not running'); }
     const reader = r.body.getReader(), dec = new TextDecoder();
-    P.beat = Date.now();
+    open = true; P.beat = Date.now(); found();
     await refresh(); // whatever happened while we were away
     let buf = '';
     for (;;) {
@@ -51,7 +55,10 @@ async function listen() {
       while ((i = buf.indexOf('\n\n')) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 2); if (line.startsWith('data: ')) onEvent(JSON.parse(line.slice(6))); }
     }
   } catch {}
-  if (P.stream === ac && P.token) setTimeout(() => { if (P.stream === ac) listen(); }, 3000);
+  clearTimeout(slow);
+  if (P.stream !== ac || !P.token) return; // a newer one has taken over
+  if (!open) { P.tried = (P.tried || 0) + 1; lost(why); }
+  setTimeout(() => { if (P.stream === ac) listen(); }, open ? 800 : 3000);
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && P.token) listen(); });
 window.addEventListener('online', () => { if (P.token) listen(); });
@@ -59,7 +66,7 @@ window.addEventListener('online', () => { if (P.token) listen(); });
 // would keep showing "Stop". So: reconnect when it has been silent too long, and while anything shows as running, ask the PC now and then.
 const runKey = () => JSON.stringify([...(P.state.running || [])].sort());
 setInterval(async () => {
-  if (!P.token || document.hidden) return;
+  if (!P.token || document.hidden || P.away) return;
   if (P.beat && Date.now() - P.beat > 55000) { P.beat = Date.now(); return listen(); }
   if (!(P.state.running || []).length) return;
   try { const s = await call('state'); if (JSON.stringify([...(s.running || [])].sort()) !== runKey()) await refresh(); } catch {}
@@ -78,13 +85,15 @@ function onEvent(e) {
     if (l && e.kind === 'progress') { l.progress = e.progress; if (e.about) l.about = e.about; drawMaking(); }
     Talk.event(e, l);
     if (e.kind === 'error' && !(e.chatId === P.chatId && atBottom())) toast(e.message || 'The model reported an error.', 'err'); // in the open chat it shows at the end
-    if (['done', 'stopped'].includes(e.kind)) { delete live[e.chatId]; drawMaking(); P.state.running = P.state.running.filter((x) => x !== e.chatId); }
+    if (['done', 'stopped'].includes(e.kind)) { delete live[e.chatId]; drawMaking(); P.state.running = P.state.running.filter((x) => x !== e.chatId); if (waitsIn(e.chatId).some((m) => !m.problem)) setTimeout(refresh, 400); } // the next message that waits there
     if (['assistant', 'tool'].includes(e.kind) && l?.progress && P.tab === 'gallery') P.galFresh?.(); // a new picture shows in the open Gallery by itself
     if (['assistant', 'tool'].includes(e.kind) && l) { l.content = ''; l.thinking = ''; l.status = ''; l.progress = null; }
     if (e.chatId !== P.chatId) return;
     if (['start', 'done', 'stopped', 'assistant', 'tool'].includes(e.kind)) openChat(P.chatId, true); else drawSoon();
-  } else if (e.type === 'clip') { clipLive?.(e); if (!e.busy && e.kind === 'make' && e.result) { if (P.tab === 'gallery') P.galFresh?.(); if (P.tab !== 'clips' && e.result.ok) toast('Your clip is ready. It is in the Gallery.'); } else if (!e.busy && e.kind === 'moments' && P.tab !== 'clips' && e.result?.ok) toast('The best moments are ready in the Clip editor.'); }
+  } else if (e.type === 'clip') { clipLive?.(e); if (!e.busy && e.kind === 'make' && e.result) { if (P.tab === 'gallery') P.galFresh?.(); if (P.tab !== 'clips' && e.result.ok) toast('Your clip is ready. It is in the Gallery.'); } else if (!e.busy && e.kind === 'batch') { if (P.tab === 'gallery') P.galFresh?.(); if (P.tab !== 'clips' && e.result?.ok) toast(`${e.result.made.length} clip${e.result.made.length === 1 ? ' is' : 's are'} ready. They wait in the Post queue.`); } else if (!e.busy && e.kind === 'moments' && P.tab !== 'clips' && e.result?.ok) toast('The best moments are ready in the Clip editor.'); }
   else if (e.type === 'short') { shortLive?.(e); if (!e.busy && e.kind !== 'speak' && e.result && !e.result.stopped) { if (P.tab === 'gallery') P.galFresh?.(); if (P.tab !== 'shorts') toast(e.result.ok ? { write: 'The script of your short is ready.', draw: 'The pictures of your short are ready.', make: 'Your short is ready. It is in the Gallery.' }[e.kind] : e.result.error, e.result.ok ? '' : 'err'); } }
+  else if (e.type === 'cast') castChanged(e.list);
+  else if (e.type === 'music') { songLive?.(e); if (e.done && !e.done.stopped && !$('[data-song-maker]')) toast(e.done.ok ? 'Your music is ready.' : e.done.error, e.done.ok ? '' : 'err'); }
   else if (e.type === 'approvals') refresh();
   else if (e.type === 'chats' && e.deleted && e.deleted === P.chatId && P.deleting !== e.deleted) { P.chatId = null; P.chat = null; toast('This chat was deleted on the PC. It is in Recently deleted, below your chats.'); if (P.tab === 'chats') go('chats'); }
   else if (e.type === 'chats' && P.tab === 'chats' && !P.chatId) viewChats();
@@ -92,10 +101,12 @@ function onEvent(e) {
   else if (e.type === 'tasks' && P.tab === 'tasks') viewTasks();
 }
 async function refresh() {
-  try { P.state = await call('state'); } catch { return; }
-  drawTabs(); Talk.approvals();
+  try { P.state = await call('state', {}, 15000); } catch { return; }
+  checkEdition(); drawTabs(); Talk.approvals(); if (P.shareWaits) { P.shareWaits = false; attempt(() => openShared()); }
+  await flush().catch(() => {});
   if (P.chatId) await openChat(P.chatId, true);
   else if (P.tab === 'chats') await viewChats();
+  else if (P.needsPc) go(P.tab);
 }
 
 // ---------------- frame ----------------
@@ -106,7 +117,7 @@ function frame(title, { back, action } = {}) {
   return clear($('#main'));
 }
 // four tabs; a tab with more than one screen shows them as a row under the title
-const TABS = [['chats', 'Chats', 'chat', [['chats', 'Chats']]], ['create', 'Create', 'image', [['gallery', 'Gallery'], ['shorts', 'Shorts'], ['clips', 'Clips'], ['queue', 'Posts']]], ['auto', 'Automate', 'bolt', [['tasks', 'Tasks'], ['tools', 'Tools']]], ['more', 'More', 'dots', [['models', 'Models'], ['phone', 'This phone']]]];
+const TABS = [['chats', 'Chats', 'chat', [['chats', 'Chats']]], ['create', 'Create', 'image', [['gallery', 'Gallery'], ['shorts', 'Shorts'], ['music', 'Music'], ['clips', 'Clips'], ['queue', 'Posts']]], ['auto', 'Automate', 'bolt', [['tasks', 'Tasks'], ['tools', 'Tools']]], ['more', 'More', 'dots', [['models', 'Models'], ['phone', 'This phone']]]];
 const groupOf = (tab) => TABS.find((t) => t[3].some(([id]) => id === tab)) || TABS[0];
 function drawSub(hide) {
   const subs = groupOf(P.tab)[3], el = clear($('#sub'));
@@ -120,8 +131,9 @@ function drawTabs() {
     h('span', { class: 'tabico' }, icon(ic, 22), id === 'chats' && n ? h('i', { class: 'dot', dataset: { asks: String(n) } }, String(n)) : null), h('span', { class: 'tablabel' }, label))));
 }
 function go(tab) {
-  P.tab = tab; (P.last ||= {})[groupOf(tab)[0]] = tab; P.chatId = null; P.chat = null; P.editing = false; drawTabs();
-  return ({ phone: viewPhone, chats: viewChats, gallery: viewGallery, clips: viewClips, shorts: viewShorts, queue: viewQueue, tasks: viewTasks, tools: viewTools, models: viewModels })[tab]();
+  P.tab = tab; (P.last ||= {})[groupOf(tab)[0]] = tab; P.chatId = null; P.chat = null; P.editing = false; P.needsPc = false; drawTabs();
+  if (P.away && !['chats', 'phone'].includes(tab)) return needsPc(groupOf(tab)[3].find(([id]) => id === tab)[1]);
+  return ({ phone: viewPhone, chats: viewChats, gallery: viewGallery, clips: viewClips, shorts: viewShorts, music: viewMusic, queue: viewQueue, tasks: viewTasks, tools: viewTools, models: viewModels })[tab]();
 }
 
 // ---------------- pairing ----------------
@@ -134,7 +146,7 @@ function showPair() {
     const r = await fetch('/api/pair', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: code.value, name: name.value }) });
     const j = await r.json();
     if (!r.ok) throw new Error(j.error);
-    P.token = j.token; localStorage.setItem(KEY, j.token);
+    P.token = j.token; localStorage.setItem(KEY, j.token); await Kept.put('token', j.token);
     go('chats'); listen(); attempt(() => openShared());
   }) }, 'Pair this phone');
   frame('A. I. Studio').append(h('div', { class: 'stack' },
@@ -147,7 +159,7 @@ function showPair() {
 const canPush = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => {});
-  navigator.serviceWorker.addEventListener('message', (e) => { if (e.data?.go) goTo(e.data.go); });
+  navigator.serviceWorker.addEventListener('message', (e) => { if (e.data?.go) goTo(e.data.go); if (e.data?.sent && P.token) loadOut().then(refresh); }); // sent: the worker has sent what was waiting
 }
 let installEvent = null;
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvent = e; });
@@ -155,9 +167,10 @@ window.addEventListener('appinstalled', () => { installEvent = null; });
 const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const KIND_LABELS = [['backup', 'Backup problems', 'When the automatic backup failed or has not run for 3 days'], ['updates', 'Updates', 'When a new version has been downloaded and is ready to install'], ['tailscale', 'Tailscale sign-in', 'When Tailscale is about to sign this PC out, which would cut your phone off'], ['disk', 'Low disk space', 'When the PC is running low on disk space, which can make uploads and backups fail'], ['summary', 'Daily summary', 'Each morning: what was posted, what failed, tasks, backup, and anything left paused'], ['approvals', 'Needs your OK', 'When the model wants to use a tool and is waiting for you'], ['replies', 'Reply ready', 'When a long reply you asked for here is finished'], ['tasks', 'Tasks', 'When a scheduled task finishes or fails'], ['posts', 'Posts', 'When a queued video is posted or fails'], ['colibri', 'Colibri ready', 'When a model you asked Colibri to load has finished loading, or could not start']];
 const keyBytes = (k) => { const b = atob(k.replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(b, (c) => c.charCodeAt(0)); };
-async function alertState() {
+async function alertState(ms = 15000) { // ms: how long to wait for the page's worker, which on the first visit has to fetch a few files
   if (!canPush) return { ok: false };
-  const reg = await navigator.serviceWorker.ready, sub = await reg.pushManager.getSubscription();
+  const reg = await Promise.race([navigator.serviceWorker.ready, pause(ms)]); if (!reg) return { ok: false, late: true };
+  const sub = await reg.pushManager.getSubscription();
   const st = sub ? await call('pushStatus').catch(() => null) : null;
   return { ok: true, reg, sub, on: !!(sub && st?.subscribed), prefs: st?.prefs || {} };
 }
@@ -172,9 +185,10 @@ async function turnAlertsOn(reg) {
 }
 async function turnAlertsOff(st) { await call('pushOff'); await st.sub?.unsubscribe(); }
 async function drawAlerts(box) {
+  if (P.away) return put(clear(box), h('b', {}, 'Alerts'), h('div', { class: 'muted' }, 'They come from your PC and can be changed when it is back.'));
   const st = await alertState();
   clear(box);
-  if (!st.ok) return put(box, h('div', { class: 'muted' }, 'This browser can’t show alerts. Use Chrome on Android, and open this page from its address or the Home screen icon.'));
+  if (!st.ok) return put(box, h('div', { class: 'muted' }, st.late ? 'Alerts are not ready yet. Open this page again in a moment.' : 'This browser can’t show alerts. Use Chrome on Android, and open this page from its address or the Home screen icon.'));
   const redraw = () => drawAlerts(box);
   put(box, h('div', { class: 'row' }, h('b', { class: 'grow' }, 'Alerts'), h('span', { class: 'pill ' + (st.on ? 'ok' : '') }, st.on ? 'On' : 'Off')),
     h('div', { class: 'muted' }, 'Your phone buzzes when something needs you, even with this page closed. Only short titles are sent, never your messages or the replies.'),
@@ -198,6 +212,8 @@ async function drawAlerts(box) {
     const on = st.prefs[id] !== false;
     put(box, h('div', { class: 'row' }, h('div', { class: 'grow' }, h('div', {}, label), h('div', { class: 'muted' }, about)),
       h('button', { class: 'btn sm' + (on ? ' primary' : ''), onclick: () => attempt(async () => { await call('pushPrefs', { prefs: { ...st.prefs, [id]: !on } }); await redraw(); }) }, on ? 'On' : 'Off')));
+    if (id === 'approvals' && on) put(box, h('div', { class: 'row', dataset: { alertButtons: '1' } }, h('div', { class: 'grow' }, h('div', {}, 'Answer in the alert'), h('div', { class: 'muted' }, Notification.maxActions ? '“Allow once” and “Deny” right in the alert, with what exactly is asked, fetched straight from your PC. They may also work while the phone is locked. Shell commands, warnings and long requests you answer here.' : 'This browser shows no buttons in alerts. Tap the alert to answer here.')),
+      Notification.maxActions ? h('button', { class: 'btn sm' + (st.prefs.buttons !== false ? ' primary' : ''), dataset: { buttonsToggle: '1' }, onclick: () => attempt(async () => { await call('pushPrefs', { prefs: { ...st.prefs, buttons: st.prefs.buttons === false } }); await redraw(); }) }, st.prefs.buttons !== false ? 'On' : 'Off') : null));
   }
 }
 function drawInstall(box) {
@@ -297,7 +313,8 @@ async function showUpdate() {
 // a one-time nudge on the chats screen
 async function alertNudge() {
   if (!canPush || localStorage.getItem('ls-nudge') || Notification.permission === 'denied') return null;
-  const st = await alertState().catch(() => null);
+  const st = await alertState(400).catch(() => null);
+  if (st?.late && !P.nudgeLater) { P.nudgeLater = true; navigator.serviceWorker.ready.then(() => { if (P.token && P.tab === 'chats' && !P.chatId && !P.q) viewChats(); }); } // the list does not wait for it
   if (!st?.ok || st.on) return null;
   const card = h('div', { class: 'card' }, h('b', {}, 'Get alerts on this phone?'), h('div', { class: 'muted' }, 'Know when the model needs your OK or a long reply is ready, without keeping this page open.'),
     h('div', { class: 'row' }, h('button', { class: 'btn sm primary', onclick: () => attempt(async () => { await turnAlertsOn(st.reg); card.remove(); toast('Alerts are on.'); }) }, 'Switch on'),
@@ -312,8 +329,9 @@ function goTo(g) {
   else if (g.kind === 'summary') { go('chats'); setTimeout(() => attempt(showSummary), 900); }
   else if (g.kind === 'updates') { go('chats'); setTimeout(() => attempt(showUpdate), 900); }
   else if (g.kind === 'posts') { P.focusPost = g.postId || ''; go('queue'); }
+  else if (g.kind === 'drafts') go('queue');
   else if (g.kind === 'tasks' && g.chatId) openChat(g.chatId);
-  else go({ approvals: 'chats', tasks: 'tasks', clips: 'clips', shorts: 'shorts' }[g.kind] || 'chats');
+  else go({ approvals: 'chats', tasks: 'tasks', clips: 'clips', shorts: 'shorts', music: 'music' }[g.kind] || 'chats');
 }
 
 // ---------------- approvals ----------------
@@ -344,6 +362,7 @@ function drawStatus(card, s) {
   put(card, h('div', { class: 'row' }, h('b', { class: 'grow' }, 'Your PC'), hold ? h('span', { class: 'pill warn' }, 'Paused') : null, c ? h('span', { class: 'pill ' + COLIBRI[c.state][1] }, COLIBRI[c.state][0]) : null, h('span', { class: 'muted' }, P.statusOpen ? '▴' : '▾')),
     h('div', { class: 'muted' }, bits.join(' · ') || 'A. I. Studio is running.'));
   if (c?.line) put(card, h('div', {}, c.line));
+  if (w.drafts) put(card, h('button', { class: 'btn sm primary', dataset: { drafts: String(w.drafts) }, onclick: (e) => { e.stopPropagation(); go('queue'); } }, `${w.drafts} finished clip${w.drafts === 1 ? ' waits' : 's wait'} for your OK`));
   if (hold) put(card, h('div', {}, [s.paused.queue ? 'Posting is held.' : '', s.paused.tasks ? 'Scheduled tasks are held.' : '', s.paused.until ? `Resumes by itself at ${clockOf(s.paused.until)}.` : ''].filter(Boolean).join(' ')),
     h('button', { class: 'btn sm primary', dataset: { resume: '1' }, onclick: (e) => { e.stopPropagation(); attempt(async () => { await call('resumeAll'); toast('Posting and tasks are running again.'); card._s = await call('status'); drawStatus(card, card._s); }); } }, 'Resume everything'));
   if (!P.statusOpen) return;
@@ -391,18 +410,23 @@ async function statusCard() {
 }
 
 // ---------------- chats ----------------
-async function loadModels() { P.models = (await attempt(() => call('models'))) || P.models; }
+async function loadModels() {
+  if (P.away) { if (!P.models.length) P.models = (await Kept.get('models')) || []; return; }
+  P.models = (await attempt(() => call('models'))) || P.models; if (P.models.length && keeping()) Kept.put('models', P.models);
+}
 async function viewChats() {
-  const list = await attempt(() => call('chats'));
+  const list = await attempt(chatList);
   if (!list || P.tab !== 'chats' || P.chatId) return;
   const main = frame('Chats', { action: h('button', { class: 'btn primary sm', onclick: () => attempt(async () => {
     if (!P.models.length) await loadModels();
+    if (P.away) { P.fresh = newId(); return openChat(P.fresh); }
     const last = list[0]?.model;
     const c = await call('newChat', { model: P.models.some((m) => m.name === last) ? last : P.models[0]?.name });
     await openChat(c.id);
   }) }, 'New chat') });
   main.append(...P.state.approvals.map((a) => askCard(a, true)));
-  put(main, await statusCard(), await alertNudge());
+  main.append(...P.out.filter((m) => m.problem && !list.some((c) => c.id === m.chatId && !c.begun)).map((m) => waitRow(m, true)));
+  if (!P.away) put(main, await statusCard(), await alertNudge());
   if (P.tab !== 'chats' || P.chatId) return;
   const found = h('div', { class: 'stack' });
   const rows = h('div', { class: 'stack' });
@@ -410,10 +434,15 @@ async function viewChats() {
   let timer = 0, seq = 0;
   const showList = () => {
     clear(found); clear(rows);
-    if (!list.length) rows.append(h('div', { class: 'muted' }, 'No chats yet.'));
-    rows.append(...list.map((c) => swipeRow(c, h('button', { class: 'card tap', onclick: () => openChat(c.id) },
-      h('div', { class: 'row' }, h('b', { class: 'grow one' }, (c.pinned ? '📌 ' : '') + c.title), P.state.running.includes(c.id) ? h('span', { class: 'pill warn' }, 'Replying') : h('span', { class: 'muted' }, ago(c.updated))),
-      h('div', { class: 'muted one' }, c.preview || 'No reply yet')))));
+    if (!list.length) rows.append(h('div', { class: 'muted' }, P.away ? 'No chats on this phone yet.' : 'No chats yet.'));
+    else if (P.away && P.asOf) rows.append(h('div', { class: 'muted', dataset: { asOf: '1' } }, `Kept on this phone ${ago(P.asOf)}.`));
+    rows.append(...list.map((c) => {
+      const w = waitsIn(c.id), card = h('button', { class: 'card tap' + (c.far ? ' far' : ''), dataset: c.far ? { far: '1' } : {}, onclick: () => openChat(c.id) },
+        h('div', { class: 'row' }, h('b', { class: 'grow one' }, (c.pinned ? '📌 ' : '') + c.title), w.length ? h('span', { class: 'pill ' + (w.some((m) => m.problem) ? 'err' : 'warn') }, w.some((m) => m.problem) ? 'Not sent' : `${w.length} waiting`) : null, P.state.running.includes(c.id) ? h('span', { class: 'pill warn' }, 'Replying') : h('span', { class: 'muted' }, ago(c.updated))),
+        h('div', { class: 'muted one' }, c.far ? 'Not on this phone' : c.preview || 'No reply yet'));
+      return P.away ? card : swipeRow(c, card);
+    }));
+    if (P.away) return;
     rows.append(h('button', { class: 'btn sm', dataset: { deletedOpen: '1' }, style: { alignSelf: 'center' }, onclick: deletedSheet }, 'Recently deleted'));
     if (list.length && !localStorage.getItem('ls-swiped')) rows.prepend(h('div', { class: 'muted', dataset: { swipeTip: '1' } }, 'Swipe a chat right to pin it, left to delete it. Pull down to refresh.'));
   };
@@ -421,7 +450,7 @@ async function viewChats() {
     const term = q.value.trim(), mine = ++seq;
     P.q = q.value;
     if (term.length < 2) return showList();
-    const r = await attempt(() => call('searchChats', { q: term }));
+    const r = await attempt(() => (P.away ? searchKept(term) : call('searchChats', { q: term })));
     if (mine !== seq || !r) return;
     clear(rows); clear(found);
     if (!r.items.length) found.append(h('div', { class: 'muted' }, `Nothing found for “${term}”.`));
@@ -467,27 +496,31 @@ function markHits(root, term) {
 const mediaCache = new Map();
 function mediaEl(list) {
   if (list?.length > 1 && list.every((g) => g.kind !== 'video')) return h('div', { class: 'media' }, h('div', { class: 'genfour', dataset: { genFour: String(list.length) } }, list.map((g, i) => {
-    const im = h('img', { alt: `Version ${i + 1}: ${g.prompt || ''}` }), b = h('button', { 'aria-label': `Open version ${i + 1}`, dataset: { version: String(i + 1) }, onclick: () => galleryViewer(g, null, list) }, im);
+    const im = h('img', { alt: `Version ${i + 1}: ${g.prompt || ''}` }), b = h('button', { 'aria-label': `Open version ${i + 1}`, dataset: { version: String(i + 1) }, disabled: !!P.away, onclick: () => galleryViewer(g, null, list) }, im);
     mediaUrl(g.file, true).then((u) => { im.src = u; }).catch((e) => { b.disabled = true; clear(b).append(h('span', { class: 'muted' }, 'Picture not shown: ' + (e.message || 'could not load'))); });
     return b;
-  })), h('div', { class: 'muted' }, 'Tap the one you like to change, enlarge or save it.'));
+  })), h('div', { class: 'muted' }, P.away ? 'Small copies. The pictures themselves are on your PC.' : 'Tap the one you like to change, enlarge or save it.'));
   return h('div', { class: 'media' }, (list || []).map((g) => {
     const vid = g.kind === 'video';
     const el = vid ? h('video', { controls: true, loop: true, muted: true, playsinline: true, preload: 'metadata', title: g.prompt || '' }) : h('img', { alt: g.prompt || 'Picture', title: g.prompt || '' });
     const note = h('div', { class: 'muted' }, vid ? 'Loading video…' : 'Loading picture…');
     const wrap = h('div', { class: 'gen' }, note, el);
-    if (!vid) el.addEventListener('click', () => galleryViewer(g, null, (list || []).filter((x) => x.kind !== 'video')));
-    wrap.append(h('div', { class: 'row', style: { marginTop: '6px' } }, ...(vid ? videoRow(g, P.chatId) : editRow(g, P.chatId))));
+    if (!vid) el.addEventListener('click', () => { if (!P.away) galleryViewer(g, null, (list || []).filter((x) => x.kind !== 'video')); });
+    if (!P.away) wrap.append(h('div', { class: 'row', style: { marginTop: '6px' } }, ...(vid ? videoRow(g, P.chatId) : editRow(g, P.chatId))));
     el.hidden = true;
     (async () => {
       try {
         if (!mediaCache.has(g.file)) {
+          if (P.away) throw unreachable();
           const r = await fetch('/api/media', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + P.token }, body: JSON.stringify({ file: g.file }) });
           if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Could not load it.');
           const b = await r.blob(); fullBlobs.set(g.file, b); mediaCache.set(g.file, URL.createObjectURL(b));
         }
         el.src = mediaCache.get(g.file); el.hidden = false; note.remove();
-      } catch (e) { note.textContent = (vid ? 'Video' : 'Picture') + ' not shown: ' + (e.message || 'could not load'); }
+      } catch (e) {
+        const small = P.away && (await smallCopy(g.file));
+        if (P.away) { if (small) el.replaceWith(h('img', { alt: g.prompt || (vid ? 'Video' : 'Picture'), dataset: { smallCopy: '1' }, src: small })); note.textContent = small && !vid ? 'A small copy. The picture itself is on your PC.' : `${small ? 'A still. ' : ''}The ${vid ? 'video' : 'picture'} is on your PC.`; return; }
+        note.textContent = (vid ? 'Video' : 'Picture') + ' not shown: ' + (e.message || 'could not load'); }
     })();
     return wrap;
   }));
@@ -498,6 +531,7 @@ const blobCache = new Map();
 async function mediaUrl(file, thumb, upload) { // upload: a video this phone sent
   const key = upload ? 'u:' + upload : (thumb ? 't:' : '') + file;
   if (blobCache.has(key)) return blobCache.get(key);
+  if (P.away) { const small = thumb && !upload && (await smallCopy(file)); if (small) return small; throw unreachable(); }
   const r = await fetch('/api/media', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + P.token }, body: JSON.stringify(upload ? { upload } : { file, thumb: !!thumb }) });
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Could not load it.');
   const b = await r.blob(), u = URL.createObjectURL(b); if (!thumb && !upload) fullBlobs.set(file, b); blobCache.set(key, u); return u;
@@ -507,7 +541,7 @@ const overlay = (name) => (guard(), h('div', { role: 'dialog', dataset: { [name]
 async function viewGallery() {
   P.gal ||= { q: '', kind: '', fav: false };
   const main = frame('Gallery', { action: h('div', { class: 'row' }, h('button', { class: 'btn sm', dataset: { editPhoto: '1' }, onclick: () => photoStart() }, 'Edit a photo'), h('button', { class: 'btn sm primary', dataset: { createOpen: '1' }, onclick: () => phoneCreate('') }, 'Create')) });
-  main.append(h('div', { id: 'making' })); drawMaking();
+  main.append(h('div', { id: 'making' }), castRow(castIO)); drawMaking();
   const grid = h('div', { dataset: { galGrid: '1' }, style: { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px' } });
   const info = h('div', { class: 'muted' });
   const more = h('button', { class: 'btn', style: { display: 'none' }, dataset: { galMore: '1' }, onclick: () => load(false) }, 'Show more');
@@ -562,14 +596,15 @@ async function sendAll(files, route, what) {
   return out;
 }
 const clipIO = {
-  ownLabel: 'Add from this phone', ref: clipPartOf, musicRef: (m) => ({ upload: m.upload }),
+  ownLabel: 'Add from this phone', ref: clipPartOf, musicRef: (m) => (m.song ? { song: m.song } : { upload: m.upload }),
   ready: () => call('clipReady'), info: (p) => call('clipInfo', { part: clipPartOf(p) }), strip: (p) => call('clipStrip', { part: clipPartOf(p) }), src: async (p) => p.blob || mediaUrl(p.file, false, p.upload),
   hear: (p) => call('clipHear', { part: { ...clipPartOf(p), from: p.from, to: p.to } }), make: (spec) => call('clipMake', { spec }), stop: () => call('clipStop'),
-  own: async () => sendAll(await phoneFiles('video/*', true), 'upload', 'video'), music: async () => (await sendAll((await phoneFiles('audio/*', false)).slice(0, 1), 'uploadSound', 'music'))[0],
+  own: async () => sendAll(await phoneFiles('video/*', true), 'upload', 'video'), music: (use) => songChoice(songIO, use),
   list: (offset) => call('galleryList', { kind: 'video', offset }), thumb: (file) => mediaUrl(file, true),
   queue: async (r) => { const q = await attempt(() => call('queue')); if (!q) return; if (!q.accounts.length) return toast('Connect social accounts on your PC first.', 'err'); P.tab = 'queue'; drawTabs(); await newPost(q.accounts, r); },
   gallery: (r) => galleryViewer({ file: r.file, kind: 'video', prompt: r.name, secs: r.secs }, () => {}),
   voices: () => call('sayVoices'), speak: (ask) => call('saySpeak', ask), sound: soundUrl, write: (ask) => call('sayWrite', ask),
+  follow: (p, shape) => call('clipFollow', { part: { ...clipPartOf(p), from: p.from, to: p.to, pos: p.pos }, shape }), batch: (ask) => call('clipBatch', ask), drafts: () => go('queue'),
   known: (p) => call('momentsKnown', { part: clipPartOf(p) }), moments: (p) => call('momentsFind', { part: clipPartOf(p) }),
   ...(canShareFiles ? { share: (r, btn) => attempt(() => shareFile({ file: r.file, kind: 'video' }, btn)) } : {}),
 };
@@ -579,9 +614,29 @@ async function soundUrl(id) {
   if (!sounds.has(id)) { const { data } = await call('saySound', { id }); sounds.set(id, URL.createObjectURL(new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], { type: 'audio/wav' }))); }
   return sounds.get(id);
 }
+// a piece of music made on the PC, fetched once
+const songBlobs = new Map();
+async function songBlob(id) {
+  if (!songBlobs.has(id)) { const r = await fetch('/api/media', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + P.token }, body: JSON.stringify({ song: id }) }); if (!r.ok) throw new Error((await r.json().catch(() => null))?.error || 'It could not be loaded.'); const b = await r.blob(); songBlobs.set(id, { b, url: URL.createObjectURL(b) }); }
+  return songBlobs.get(id);
+}
+const songIO = {
+  state: () => call('music'), make: (ask) => call('musicMake', ask), again: (id) => call('musicAgain', { id }), stop: () => call('musicStop'), name: (id, name) => call('musicName', { id, name }), drop: (id) => call('musicDrop', { id }), sound: async (id) => (await songBlob(id)).url,
+  saveLabel: 'Save to phone', save: async (m) => { const a = h('a', { href: (await songBlob(m.id)).url, download: m.name.replace(/[\\/:*?"<>|]+/g, ' ').trim() + '.m4a' }); document.body.append(a); a.click(); a.remove(); toast('Saving to your phone…'); },
+  ownLabel: 'Choose a file on this phone', own: async () => (await sendAll((await phoneFiles('audio/*', false)).slice(0, 1), 'uploadSound', 'music'))[0],
+};
+// ---------------- your own characters ----------------
+const castIO = {
+  list: () => call('cast'), add: (ask) => call('castAdd', ask), look: (ask) => call('castLook', ask), edit: (id, p) => call('castEdit', { id, ...p }), drop: (id) => call('castDrop', { id }), pic: async (id) => (await call('castPic', { id })).data,
+  source: (file) => mediaUrl(file), thumb: (file) => mediaUrl(file, true), recent: async () => (await call('galleryList', { kind: 'image', offset: 0 })).items, ownLabel: 'Use a photo from this phone',
+  own: async () => { const [f] = await phoneFiles('image/*', false); if (!f) return ''; toast('Sending the photo to your PC…'); return (await call('photoAdd', { image: (await smaller(f, 2048)).split(',')[1] })).file; },
+  picture: (name) => phoneCreate('', name + ' '), short: (c) => castShort(c, shortIO, () => go('shorts')),
+};
+function viewMusic() { const box = h('div'); frame('Music').append(h('div', { class: 'muted', style: { marginBottom: '10px' } }, 'Say what it should be like, and a model on your PC plays it. Use it in your shorts and clips, or save it.'), box); songMaker(box, songIO); }
 const shortIO = {
-  state: () => call('shortState'), save: (patch) => call('shortSave', { patch: patch.music ? { ...patch, music: { upload: patch.music.upload, name: patch.music.name } } : patch }), fresh: () => call('shortNew'), write: () => call('shortWrite'), draw: (id) => call('shortDraw', { id }), listen: (id) => call('shortListen', { id }), make: () => call('shortMake'), stop: () => call('shortStop'),
+  state: () => call('shortState'), save: (patch) => call('shortSave', { patch: patch.music ? { ...patch, music: patch.music.song ? { song: patch.music.song } : { upload: patch.music.upload, name: patch.music.name } } : patch }), fresh: () => call('shortNew'), write: () => call('shortWrite'), draw: (id) => call('shortDraw', { id }), listen: (id) => call('shortListen', { id }), make: () => call('shortMake'), stop: () => call('shortStop'),
   voices: clipIO.voices, sound: soundUrl, thumb: (file) => mediaUrl(file, true), models: () => P.models, music: clipIO.music,
+  cast: castIO,
   ownPic: async () => { const [f] = await phoneFiles('image/*', false); return f ? (await call('photoAdd', { image: (await smaller(f, 2048)).split(',')[1] })).file : ''; },
   setPic: (id, file) => call('shortPic', { id, file }), pic: (file) => galleryViewer({ file, kind: 'image', prompt: 'A picture of your short' }, null),
   view: clipIO.gallery, queue: clipIO.queue, edit: (r) => openInClips({ file: r.file, prompt: r.name }), share: clipIO.share,
@@ -607,16 +662,17 @@ async function phoneCreate(chatId, prefill = '') {
     clear(countRow).append(...(kind === 'video' ? [] : [[1, 'One picture'], [4, 'Four to choose from']].map(([k, l]) => h('button', { class: 'btn sm' + (count === k ? ' primary' : ''), dataset: { createCount: String(k) }, onclick: () => { count = k; draw(); } }, l))));
   };
   draw(); fillPresets();
+  const who = castChips(prompt, castIO);
   put(back, h('div', { class: 'row' }, h('b', { class: 'grow' }, 'Create'), h('button', { class: 'btn sm', onclick: () => back.remove() }, 'Cancel')),
     !info.enabled ? h('div', { class: 'card err' }, 'ComfyUI is switched off on the PC (Settings → Use ComfyUI).') : !info.installed && !info.running ? h('div', { class: 'card ask' }, 'ComfyUI was not found on the PC. Set it up in Settings first.') : null,
-    prompt, kindRow, shapeRow, countRow, presetSel,
+    prompt, who.el, kindRow, shapeRow, countRow, presetSel,
     h('div', { class: 'muted' }, info.running ? 'ComfyUI is running on the PC.' : 'ComfyUI starts by itself when needed, which adds a minute or two.'),
-    h('button', { class: 'btn primary', dataset: { createGo: '1' }, onclick: (ev) => attempt(async () => {
+    h('button', { class: 'btn primary', dataset: { createGo: '1' }, onclick: (ev) => { const go = ev.currentTarget; return attempt(async () => {
       if (!prompt.value.trim()) throw new Error('Describe what to make first.');
-      ev.currentTarget.disabled = true;
-      try { const r = await call('make', { chatId, prompt: prompt.value, kind, shape, preset: presetSel.value, count }); back.remove(); toast('Started. It appears in the chat when it is ready, and your phone will tell you.'); P.state = await call('state'); await openChat(r.chatId, false, ''); }
-      finally { ev.currentTarget.disabled = false; }
-    }) }, 'Make it'));
+      go.disabled = true;
+      try { const r = await call('make', { chatId, prompt: prompt.value, kind, shape, preset: presetSel.value, count, cast: who.ids() }); back.remove(); toast('Started. It appears in the chat when it is ready, and your phone will tell you.'); P.state = await call('state'); await openChat(r.chatId, false, ''); }
+      finally { go.disabled = false; }
+    }); } }, 'Make it'));
   document.body.append(back);
   prompt.focus();
 }
@@ -641,7 +697,7 @@ async function phoneDoctor(chatId) {
 function bubble(m) {
   if (m.role === 'user') return h('div', { class: 'msg user' }, m.source ? sourcePic(m.source) : null, m.content, m.pictures ? h('div', { class: 'muted' }, `${m.pictures} picture(s)`) : null, m.files?.length ? h('div', { class: 'muted' }, m.files.join(', ')) : null);
   if (m.role === 'tool') { const d = h('details', { class: 'msg tool' }, h('summary', {}, `Used ${String(m.name || 'a tool').replace('__', ' · ')}`), h('pre', {}, m.content)); return m.media?.length ? h('div', {}, d, mediaEl(m.media)) : d; }
-  if (m.role === 'error') return h('div', { class: 'msg err' }, m.content, h('div', { class: 'row' }, m.last && (!m.last.making || m.last.again) ? h('button', { class: 'btn sm', dataset: { again: '1' }, onclick: () => attempt(() => call('regenerate', { chatId: P.chatId })) }, 'Try again') : null, h('button', { class: 'btn sm', dataset: { doctor: '1' }, onclick: () => phoneDoctor(P.chatId) }, 'Check this chat')));
+  if (m.role === 'error') return h('div', { class: 'msg err' }, m.content, h('div', { class: 'row' }, m.last && (!m.last.making || m.last.again) ? h('button', { class: 'btn sm', dataset: { again: '1' }, onclick: () => attempt(() => call('regenerate', { chatId: P.chatId })) }, 'Try again') : null, P.away ? null : h('button', { class: 'btn sm', dataset: { doctor: '1' }, onclick: () => phoneDoctor(P.chatId) }, 'Check this chat')));
   return h('div', { class: 'msg' }, m.auto ? h('div', { class: 'muted', dataset: { autoWhy: '1' }, style: { fontSize: '12.5px' } }, `${P.models.find((x) => x.name === m.model)?.display || m.model} · ${m.auto}`) : null, m.content ? h('div', { html: md(m.content) }) : null, m.content && canSpeak ? h('button', { class: 'icon-btn say', dataset: { readAloud: '1' }, 'aria-label': 'Read aloud', onclick: (e) => readAloud(m.content, e.currentTarget) }, icon('speaker', 16)) : null, m.media?.length ? mediaEl(m.media) : m.made?.length ? h('div', { class: 'muted' }, `Made a ${m.made[0]}. Open it on your PC.`) : null);
 }
 const atBottom = () => { const m = $('#main'); return m.scrollHeight - m.scrollTop - m.clientHeight < 80; };
@@ -667,34 +723,37 @@ async function openChat(id, keep, find) {
   if (fresh) { P.attach = []; P.docs = []; frame('Loading…', { back: () => go('chats') }); }
   if (!P.models.length) await loadModels();
   let chat;
-  try { chat = await call('chat', { id, find: P.find || undefined }); } catch (e) { toast(e.message, 'err'); return go('chats'); }
+  try { chat = await chatFor(id, P.find || undefined); } catch (e) { toast(e.message, 'err'); return go('chats'); }
   if (P.chatId !== id) return;
   const stick = (!keep || fresh || P.stuck || atBottom()) && !P.find;
   P.chat = chat;
-  const typed = $('#say')?.value;
-  if (typed !== undefined && $('#say').dataset.chat === id) P.draft[id] = typed;
-  const running = P.state.running.includes(id);
-  const sel = h('select', { style: { width: '42%' }, disabled: running }, h('option', { value: 'auto', selected: chat.auto }, 'Auto'), P.models.map((m) => h('option', { value: m.name, selected: !chat.auto && m.name === chat.model }, m.display)));
+  const box = $('#say')?.dataset.chat === id ? $('#say') : null, typing = box && document.activeElement === box ? [box.selectionStart, box.selectionEnd] : null;
+  if (box) P.draft[id] = box.value;
+  const running = P.state.running.includes(id), off = !!(P.away || chat.fresh); // off: the chat is not on the PC now, or not yet
+  const sel = h('select', { style: { width: '42%' }, disabled: running || off }, h('option', { value: 'auto', selected: chat.auto }, 'Auto'), P.models.map((m) => h('option', { value: m.name, selected: !chat.auto && m.name === chat.model }, m.display)));
   sel.addEventListener('change', () => attempt(async () => {
     try { await call('chatModel', { id, model: sel.value }); chat.auto = sel.value === 'auto'; if (!chat.auto) chat.model = sel.value; toast(chat.auto ? 'Auto picks a model for each message.' : `This chat now uses ${P.models.find((m) => m.name === sel.value)?.display || sel.value}.`); }
     catch (e) { sel.value = chat.auto ? 'auto' : chat.model; throw e; }
   }));
-  const main = frame(chat.title, { back: () => go('chats'), action: sel });
-  main.append(h('div', { class: 'row', dataset: { chatbar: '1' } },
+  const main = frame(chat.title, { back: () => go('chats'), action: chat.fresh ? null : sel });
+  if (!off) main.append(h('div', { class: 'row', dataset: { chatbar: '1' } },
     h('button', { class: 'btn sm', dataset: { rename: '1' }, onclick: () => renameChat(chat) }, '✎ Rename'),
     chat.taskId ? h('button', { class: 'btn sm', dataset: { rerun: '1' }, disabled: running, onclick: () => attempt(async () => { if (!(await confirmBox('Run this task again?', 'It starts now on your PC, as if its time had come.', 'Run again', false))) return; await call('runTask', { id: chat.taskId }); toast('The task has started. Its result will show in Tasks.'); }) }, '▶ Run again') : null,
     h('button', { class: 'btn sm', dataset: { pin: '1' }, onclick: () => attempt(async () => { await call('chatPin', { id, pinned: !chat.pinned }); toast(chat.pinned ? 'Unpinned.' : 'Pinned to the top of your chats.'); await openChat(id, true); }) }, chat.pinned ? '📌 Unpin' : '📌 Pin'),
     h('button', { class: 'btn sm danger', dataset: { chatDelete: '1' }, disabled: running, onclick: () => deleteChat(chat) }, 'Delete')));
   if (chat.earlier) main.append(h('div', { class: 'muted' }, `${chat.earlier} earlier messages are on your PC.`));
-  const end = chat.messages.at(-1), idle = !chat.later && !P.state.running.includes(id);
+  const end = chat.messages.at(-1), idle = !chat.later && !P.state.running.includes(id) && !off;
   if (end?.role === 'error' && idle) end.last = [...chat.messages].reverse().find((m) => m.role === 'user');
   main.append(...chat.messages.map(bubble));
-  if (chat.messages.at(-1)?.making && !chat.later && !P.state.running.includes(id)) main.append(h('div', { class: 'row', dataset: { unfinished: '1' }, style: { justifyContent: 'flex-end' } }, h('span', { class: 'muted' }, 'Stopped before it was finished.'), chat.messages.at(-1).again ? h('button', { class: 'btn sm', dataset: { again: '1' }, onclick: () => attempt(() => call('regenerate', { chatId: id })) }, 'Try again') : null));
-  else if (noAnswer(chat.messages.at(-1)) && !chat.later && !P.state.running.includes(id)) main.append(h('div', { class: 'row', dataset: { unanswered: '1' }, style: { justifyContent: chat.messages.at(-1).role === 'user' ? 'flex-end' : 'flex-start' } }, h('span', { class: 'muted' }, noAnswer(chat.messages.at(-1))), h('button', { class: 'btn sm', dataset: { getReply: '1' }, onclick: () => attempt(() => call('regenerate', { chatId: id })) }, 'Get a reply')));
+  if (chat.messages.at(-1)?.making && idle) main.append(h('div', { class: 'row', dataset: { unfinished: '1' }, style: { justifyContent: 'flex-end' } }, h('span', { class: 'muted' }, 'Stopped before it was finished.'), chat.messages.at(-1).again ? h('button', { class: 'btn sm', dataset: { again: '1' }, onclick: () => attempt(() => call('regenerate', { chatId: id })) }, 'Try again') : null));
+  else if (noAnswer(chat.messages.at(-1)) && idle) main.append(h('div', { class: 'row', dataset: { unanswered: '1' }, style: { justifyContent: chat.messages.at(-1).role === 'user' ? 'flex-end' : 'flex-start' } }, h('span', { class: 'muted' }, noAnswer(chat.messages.at(-1))), h('button', { class: 'btn sm', dataset: { getReply: '1' }, onclick: () => attempt(() => call('regenerate', { chatId: id })) }, 'Get a reply')));
   if (chat.later) main.append(h('button', { class: 'btn sm', onclick: () => openChat(id, false, '') }, `${chat.later} later messages. Jump to the latest`));
+  main.append(...waitsIn(id).map((m) => waitRow(m)));
+  if (chat.fresh && !waitsIn(id).length) main.append(h('div', { class: 'muted', dataset: { freshNote: '1' } }, P.away ? 'A new chat. What you write waits on this phone and is sent when your PC is back.' : 'A new chat. Write something to begin.'));
   main.append(h('div', { id: 'live' }));
   const hit = P.find ? markHits(main, P.find) : null;
   composer(running);
+  if (typing) { $('#say').focus({ preventScroll: true }); $('#say').setSelectionRange(...typing); } // the keyboard stays open
   drawTabs();
   drawLive(stick);
   if (hit) hit.scrollIntoView({ block: 'center' });
@@ -729,7 +788,7 @@ async function smaller(f, max = 1280) {
   return c.toDataURL('image/jpeg', 0.85);
 }
 function composer(running) {
-  const id = P.chatId;
+  const id = P.chatId, off = !!(P.away || P.chat?.fresh);
   const say = h('textarea', { id: 'say', rows: 2, placeholder: 'Message your model…', value: P.draft[id] || '', dataset: { chat: id } });
   say.addEventListener('input', () => { P.draft[id] = say.value; });
   const thumbs = h('div', { class: 'thumbs' });
@@ -758,7 +817,7 @@ function composer(running) {
     const r = await upload(f, () => {}, 'sendFile', 'file');
     P.docs.push({ fileId: r.fileId, name: r.name }); showDocs(); toast(f.name + ' is on your PC and will go with your message.');
   }) });
-  const chips = !P.chat?.taskId || running ? null : h('div', { class: 'row', style: { flexWrap: 'wrap' }, dataset: { continueChips: '1' } }, h('span', { class: 'muted' }, 'Continue:'),
+  const chips = !P.chat?.taskId || running || off ? null : h('div', { class: 'row', style: { flexWrap: 'wrap' }, dataset: { continueChips: '1' } }, h('span', { class: 'muted' }, 'Continue:'),
     ...['Shorter', 'More detail', 'Summarize in 3 bullets', 'Run it again with fresh results'].map((t) => h('button', { class: 'btn sm', dataset: { chip: t }, onclick: () => { say.value = t; P.draft[id] = t; say.focus(); } }, t)));
   const photoMenu = h('div', { class: 'row' });
   const main = running
@@ -766,9 +825,11 @@ function composer(running) {
     : h('button', { class: 'btn primary', onclick: () => attempt(async () => {
       if (!say.value.trim() && !P.attach.length && !P.docs.length) return;
       main.disabled = true;
-      try { await call('send', { chatId: id, text: say.value, images: P.attach.map((u) => u.split(',')[1]), fileIds: P.docs.map((d) => d.fileId), model: P.chat.auto ? 'auto' : P.chat.model }); P.draft[id] = ''; say.value = ''; P.attach = []; P.docs = []; P.state = await call('state'); await openChat(id, false, ''); }
-      finally { main.disabled = false; }
-    }) }, 'Send');
+      try {
+        const went = await sendOrHold({ id: newId(), at: Date.now(), chatId: id, fresh: P.chat.fresh, text: say.value, images: P.attach.map((u) => u.split(',')[1]), fileIds: P.docs.map((d) => d.fileId), files: P.docs.map((d) => d.name), model: P.chat.fresh ? P.models[0]?.name : P.chat.auto ? 'auto' : P.chat.model });
+        P.draft[id] = ''; say.value = ''; P.attach = []; P.docs = []; if (went) P.state = await call('state'); await openChat(id, false, '');
+      } finally { main.disabled = false; }
+    }) }, P.away ? 'Send later' : 'Send');
   const panel = h('div', { class: 'stack' });
   const create = h('button', { class: 'btn', title: 'Make a picture or video', dataset: { create: '1' }, onclick: () => phoneCreate(id, say.value.trim()) }, '🎨');
   const tools = h('button', { class: 'btn', 'aria-label': 'Connectors for this chat', title: 'Choose which connectors this chat can use', onclick: () => attempt(async () => {
@@ -794,7 +855,7 @@ function composer(running) {
     mic.classList.add('listening'); mic.textContent = '⏹';
     try { rec.start(); } catch { rec = null; mic.classList.remove('listening'); mic.textContent = '🎤'; }
   } }, '🎤');
-  clear($('#foot')).append(panel, ...(chips ? [chips] : []), photoMenu, docsRow, thumbs, note, h('div', { class: 'row' }, h('button', { class: 'btn', title: 'Add a photo', onclick: () => { if (photoMenu.children.length) return clear(photoMenu); put(photoMenu, h('button', { class: 'btn sm', onclick: () => { clear(photoMenu); camera.click(); } }, '📷 Take a photo'), h('button', { class: 'btn sm', onclick: () => { clear(photoMenu); pick.click(); } }, '🖼 Choose photos'), h('button', { class: 'btn sm', dataset: { sendfile: '1' }, onclick: () => { clear(photoMenu); docPick.click(); } }, '📄 Send a file')); } }, '+'), create, tools, mic, running ? null : talkButton(id), main), h('div', { style: { marginTop: '8px' } }, say), pick, camera, docPick);
+  clear($('#foot')).append(panel, ...(chips ? [chips] : []), photoMenu, docsRow, thumbs, note, h('div', { class: 'row' }, h('button', { class: 'btn', title: 'Add a photo', onclick: () => { if (photoMenu.children.length) return clear(photoMenu); put(photoMenu, h('button', { class: 'btn sm', onclick: () => { clear(photoMenu); camera.click(); } }, '📷 Take a photo'), h('button', { class: 'btn sm', onclick: () => { clear(photoMenu); pick.click(); } }, '🖼 Choose photos'), P.away ? null : h('button', { class: 'btn sm', dataset: { sendfile: '1' }, onclick: () => { clear(photoMenu); docPick.click(); } }, '📄 Send a file')); } }, '+'), ...(off ? [] : [create, tools]), ...(mic ? [mic] : []), ...(running || off ? [] : [talkButton(id)]), off ? h('span', { class: 'grow' }) : '', main), h('div', { style: { marginTop: '8px' } }, say), pick, camera, docPick);
   showThumbs(); showDocs();
 }
 
@@ -822,13 +883,15 @@ async function viewQueue() {
   put(main, q.accounts.length || q.items.length ? h('div', { class: 'card' + (q.paused ? ' ask' : '') }, h('div', { class: 'row' }, h('b', { class: 'grow' }, q.paused ? 'Posting is paused' : 'Posting is on'),
       h('button', { class: 'btn sm' + (q.paused ? ' primary' : ''), onclick: () => attempt(async () => { await call('setPause', { queue: !q.paused }); await viewQueue(); }) }, q.paused ? 'Resume posting' : 'Pause posting'),
       q.paused ? null : h('button', { class: 'btn sm', dataset: { pausefor: '1' }, onclick: () => attempt(async () => { const r = await call('pauseFor', { minutes: 60 }); toast(`Posting and tasks are paused until ${clockOf(r.until)}.`); await viewQueue(); }) }, 'Pause for an hour')),
-    h('div', { class: 'muted' }, q.paused ? (q.until ? `Resumes by itself at ${clockOf(q.until)}. ` : '') + 'Nothing goes out until you resume. A post that came due meanwhile goes out when you resume, unless then more than hour late. Then it is held for you. “Post now” on one video still works.' : 'Waiting posts go out at their time. Pause holds them all without removing any.')) : null);
+    h('div', { class: 'muted' }, q.paused ? (q.until ? `Resumes by itself at ${clockOf(q.until)}. ` : '') + 'Nothing goes out until you resume. A post that came due meanwhile goes out when you resume, unless it is then more than an hour late. Then it is held for you. “Post now” on one video still works.' : 'Waiting posts go out at their time. Pause holds them all without removing any.')) : null);
   const failedN = q.items.filter((it) => it.targets.some((t) => t.status === 'failed')).length;
   if (failedN) main.append(h('div', { class: 'card ask' }, h('div', { class: 'row' }, h('b', { class: 'grow' }, `${failedN} post${failedN === 1 ? '' : 's'} failed`),
     h('button', { class: 'btn sm primary', dataset: { retryfailed: '1' }, onclick: () => attempt(async () => {
       if (!(await confirmBox('Retry every failed post?', `${failedN} post${failedN === 1 ? '' : 's'} with a failed account will be uploaded again now. A post that also has something waiting, or that may already be up, is left alone.`, 'Retry failed', false))) return;
       const r = await call('queueRetryFailed'); toast(r.retried ? `Retrying ${r.retried} post${r.retried === 1 ? '' : 's'}.` + (r.skipped ? ` ${r.skipped} left for you to look at.` : '') : `Nothing was retried. ${r.skipped} need a look first.`); await viewQueue();
     }) }, 'Retry failed'))));
+  if (q.drafts?.length) main.append(h('h3', {}, 'Waiting for your OK'), h('div', { class: 'muted' }, 'Clips that were made for you. Nothing is posted until you set up a post and approve it.'),
+    clipsWaiting(q.drafts, clipIO, { setUp: (d) => (q.accounts.length ? newPost(q.accounts, { ...d, waits: true }) : toast('Connect social accounts on your PC first.', 'err')), drop: (d) => attempt(async () => { await call('queueDropDraft', { id: d.id }); toast('Taken off this list. The clip stays in your Gallery.'); await viewQueue(); }) }));
   if (!q.accounts.length) main.append(h('div', { class: 'muted' }, 'Connect social accounts on your PC first.'));
   if (!q.items.length) main.append(h('div', { class: 'muted' }, 'Nothing in the queue.'));
   for (const it of q.items) {
@@ -863,33 +926,36 @@ function upload(f, onProgress, route = 'upload', what = 'video') {
   });
 }
 const choice = (options, value) => h('select', {}, options.map(([v, label]) => h('option', { value: v, selected: v === value }, label)));
-function fieldsOf(a) {
-  const title = h('input', { type: 'text', placeholder: a.platform === 'instagram' ? 'Caption' : a.platform === 'tiktok' ? 'Caption' : 'Title' });
+// was: what the fields start with, when the post begins with a finished clip
+function fieldsOf(a, was = {}) {
+  const title = h('input', { type: 'text', value: was.name || '', placeholder: a.platform === 'instagram' ? 'Caption' : a.platform === 'tiktok' ? 'Caption' : 'Title' });
   const desc = h('textarea', { rows: 3, placeholder: 'Description' });
   let extra = [], read;
   if (a.platform === 'youtube') {
-    const privacy = choice([['private', 'Private'], ['unlisted', 'Unlisted'], ['public', 'Public']], 'private');
-    const kids = choice([['', 'Made for kids? Choose…'], ['no', 'No, not made for kids'], ['yes', 'Yes, made for kids']], '');
+    const privacy = choice([['private', 'Private'], ['unlisted', 'Unlisted'], ['public', 'Public']], was.privacy || 'private');
+    const kids = choice([['', 'Made for kids? Choose…'], ['no', 'No, not made for kids'], ['yes', 'Yes, made for kids']], was.made_for_kids === true ? 'yes' : was.made_for_kids === false ? 'no' : '');
     extra = [desc, privacy, kids];
     read = () => ({ title: title.value, description: desc.value, privacy: privacy.value, made_for_kids: kids.value ? kids.value === 'yes' : undefined });
   } else if (a.platform === 'tiktok') {
-    const privacy = choice([['SELF_ONLY', 'Only me'], ['MUTUAL_FOLLOW_FRIENDS', 'Friends'], ['FOLLOWER_OF_CREATOR', 'Followers'], ['PUBLIC_TO_EVERYONE', 'Everyone']], 'SELF_ONLY');
+    const privacy = choice([['SELF_ONLY', 'Only me'], ['MUTUAL_FOLLOW_FRIENDS', 'Friends'], ['FOLLOWER_OF_CREATOR', 'Followers'], ['PUBLIC_TO_EVERYONE', 'Everyone']], was.privacy || 'SELF_ONLY');
     extra = [privacy]; read = () => ({ title: title.value, privacy: privacy.value });
   } else if (a.platform === 'facebook') {
-    const vis = choice([['draft', 'Save as draft'], ['public', 'Public']], 'draft');
+    const vis = choice([['draft', 'Save as draft'], ['public', 'Public']], was.visibility || 'draft');
     extra = [desc, vis]; read = () => ({ title: title.value, description: desc.value, visibility: vis.value });
   } else read = () => ({ caption: title.value });
   const box = h('div', { class: 'stack', style: { display: 'none', marginTop: '8px' } }, title, ...extra, a.platform === 'instagram' ? h('div', { class: 'muted' }, 'Instagram Reels are always public.') : null);
   return { box, title, desc, read };
 }
-async function newPost(accounts, clip) { // clip: a video already in the PC's Gallery
+// clip: a video already in the PC's Gallery. waits: a finished clip, filled in like the last post and a day later
+async function newPost(accounts, clip) {
+  const last = clip?.waits ? P.lastPost : null;
   P.editing = true;
   if (!P.models.length) await loadModels();
   const main = frame('New post', { back: viewQueue });
   let uploadId = '', name = '', made = '';
   const note = h('div', { class: 'muted' }, 'Choose a video from your phone.');
   if (clip?.upload) { uploadId = clip.upload; name = clip.name; note.textContent = `${clip.name} is on your PC.`; }
-  else if (clip) { made = clip.file; name = clip.name; note.textContent = `“${clip.name}” from your Gallery. Choose another below if you want.`; note.dataset.fromGallery = '1'; }
+  else if (clip) { made = clip.file; name = clip.name; note.textContent = `“${clip.name}” from your Gallery. Choose another above if you want.`; note.dataset.fromGallery = '1'; }
   const pick = h('input', { type: 'file', accept: 'video/*', onchange: () => attempt(async () => {
     const f = pick.files[0];
     if (!f) return;
@@ -899,11 +965,11 @@ async function newPost(accounts, clip) { // clip: a video already in the PC's Ga
     finally { send.disabled = false; }
   }) });
   const rows = accounts.map((a) => {
-    const f = fieldsOf(a);
-    const on = h('input', { type: 'checkbox', onchange: () => { f.box.style.display = on.checked ? '' : 'none'; } });
+    const was = last?.sel[a.id], f = fieldsOf(a, clip?.waits ? { ...was, name: clip.name, ...(clip.from === last?.from ? {} : { made_for_kids: undefined }) } : {});
+    const on = h('input', { type: 'checkbox', checked: !!was, onchange: () => { f.box.style.display = on.checked ? '' : 'none'; } }); if (was) f.box.style.display = '';
     return { a, on, ...f, el: h('div', { class: 'card' }, h('label', { class: 'row' }, on, h('span', {}, `${NAMES[a.platform]} · ${a.label}`)), f.box) };
   });
-  const about = h('textarea', { rows: 3, placeholder: 'What happens in the video? The model writes from this.' });
+  const about = h('textarea', { rows: 3, value: clip?.waits ? [clip.name, clip.about].filter(Boolean).join('\n') : '', placeholder: 'What happens in the video? The model writes from this.' });
   const model = choice(P.models.map((m) => [m.name, m.display]), P.models.find((m) => m.loaded)?.name || P.models[0]?.name);
   const draft = h('button', { class: 'btn', onclick: () => attempt(async () => {
     const chosen = rows.filter((r) => r.on.checked);
@@ -914,7 +980,7 @@ async function newPost(accounts, clip) { // clip: a video already in the PC's Ga
       chosen.forEach((r, i) => { r.title.value = ['youtube', 'facebook'].includes(r.a.platform) ? out[i].title : out[i].caption; r.desc.value = out[i].caption; });
     } finally { draft.disabled = false; draft.textContent = 'Draft captions'; }
   }) }, 'Draft captions');
-  const time = h('input', { type: 'datetime-local' });
+  const time = h('input', { type: 'datetime-local', value: last && last.when + 86400000 > Date.now() ? dtLocal(last.when + 86400000) : '' });
   const bestBtn = !accounts.some((a) => a.platform === 'youtube') ? null : h('button', { class: 'btn sm', dataset: { besttimes: '1' }, onclick: () => attempt(async () => {
     const ticked = rows.filter((r) => r.on.checked && r.a.platform === 'youtube'), yts = (ticked.length ? ticked : rows.filter((r) => r.a.platform === 'youtube')).map((r) => r.a);
     const body = h('div', { class: 'stack', dataset: { bestBody: '1' } }, h('div', { class: 'muted' }, 'Looking at your recent videos…'));
@@ -938,7 +1004,9 @@ async function newPost(accounts, clip) { // clip: a video already in the PC's Ga
     const at = time.value ? new Date(time.value).getTime() : Date.now();
     const list = chosen.map((r) => `${NAMES[r.a.platform]} · ${r.a.label}`).join(', ');
     if (!(await confirmBox(time.value ? 'Approve and queue?' : 'Post now?', `“${name}” will be uploaded to ${list}${time.value ? ' on ' + when(at) : ' right away'}.`, 'Approve', false))) return;
-    await call('queueAdd', { uploadId, file: made, when: at, targets: chosen.map((r) => ({ accountId: r.a.id, fields: r.read() })) });
+    const targets = chosen.map((r) => ({ accountId: r.a.id, fields: r.read() }));
+    await call('queueAdd', { uploadId, file: made, when: at, targets });
+    P.lastPost = { when: at, from: clip?.from || '', sel: Object.fromEntries(targets.map((t) => [t.accountId, (({ privacy, visibility, made_for_kids }) => ({ privacy, visibility, made_for_kids }))(t.fields)])) };
     viewQueue();
   }) }, 'Review and post');
   main.append(h('div', { class: 'stack' }, pick, note, ...rows.map((r) => r.el), about, model, draft, h('div', { class: 'muted' }, 'When (leave empty to post now)'), time, bestBtn, send));
@@ -1151,9 +1219,9 @@ async function viewModels() {
   main.append(h('div', { class: 'muted', style: { marginTop: '16px' } }, `${models.length} models on your PC. Pick one inside a chat.`));
 }
 function viewPhone() {
-  const main = frame('This phone');
+  const main = frame('This phone'); P.needsPc = !!P.away;
   const alerts = h('div', { class: 'card stack' }), install = h('div', { class: 'card stack' });
-  main.append(textSizeCard(), voiceCard(), alerts, shareCard(), install);
+  main.append(textSizeCard(), voiceCard(), alerts, awayCard(), shareCard(), install);
   drawAlerts(alerts); drawInstall(install);
   main.append(
     h('button', { class: 'btn danger', style: { marginTop: '16px' }, onclick: async () => { if (await confirmBox('Unpair this phone?', 'You will need a new code from the PC to use it again.', 'Unpair', true)) forget(); } }, 'Unpair this phone'));
@@ -1161,8 +1229,10 @@ function viewPhone() {
 
 document.addEventListener('click', (e) => { const a = e.target.closest('a[data-ext]'); if (a) { e.preventDefault(); window.open(a.href, '_blank', 'noopener'); } });
 
-if (P.token) {
-  go('chats'); listen();
+if (P.token) (async () => {
+  await loadOut(); go('chats'); listen(); if (P.away) drawAway();
   const q = new URLSearchParams(location.hash.slice(1));
   if (q.get('kind')) { goTo({ kind: q.get('kind'), chatId: q.get('chat'), postId: q.get('post'), lost: q.get('lost') }); history.replaceState(null, '', location.pathname); }
-} else showPair();
+  else if (Kept.can && (await caches.has('shared'))) attempt(() => openShared()); // it came while the PC was away
+  Kept.put('token', P.token); if (standalone()) navigator.storage?.persist?.().catch(() => {}); // for the worker; and ask the browser not to clear this storage by itself
+})(); else showPair();

@@ -43,8 +43,15 @@ async function modelEngine(model, b64) {
 // said. Only sentences about the audio itself are left out: “I can't believe it” is something people say.
 const ABOUT = /\b(the|this|any|an|your|no|provided|attached) ((provided|attached|clear|discernible|audible|intelligible|spoken|actual) )*(audio|speech|recording|sound file|words|dialogue)\b|\btranscri(be|bing|pt|ption)\b/i;
 const START = /^(there (is|are|was|were)( no|n['’]t)|(i['’]m|i am)( sorry| unable| ready|,)|sorry|unfortunately|i (can['’]?t|cannot|could(n['’]t| not)|do(n['’]t| not)|need|would need)|(please|could you|can you)( please)? (provide|share|upload|send|attach|give)|(sure|okay|ok|certainly|of course)\b.*(provide|share|upload|send|attach)|as an ai|(the|this) (provided )?(audio|recording|sound)( clip| file)? (is|contains|appears|seems|does|has|only))/i;
+// “and i fell asleep when i woke up”: in English the single i is a capital one. In Italian, Polish or Danish it is a word of its own
+const ENGLISH = /\b(the|and|you|your|that|this|they|them|then|there|had|when|with|what|were|are|because|would|could|never|from|she|how|who|which|about|it|of|not)\b/gi;
+const bigI = (s) => {
+  if (!/(^|[\s“"(])i(?=[\s'’,.?!]|$)/.test(s)) return s;
+  const sure = !/[^\x00-\x7f‘’“”–—…]/.test(s) && new Set((s.match(ENGLISH) || []).map((w) => w.toLowerCase())).size + (/\bi (am|was|think|know|want|will|would|could|never|just|got|said|went|love|need|feel|saw|thought|remember|really|still)\b/.test(s) ? 1 : 0) > 1;
+  return s.replace(sure ? /(^|[\s“"(])i(?=[\s'’,.?!]|$)/g : /(^|[\s“"(])i(?=['’](?:m|ve|ll|d)\b)/g, '$1I');
+};
 function spoken(t) {
-  const s = String(t || '').replace(/\s+/g, ' ').trim().replace(/^[[(*♪].*[\])*♪]$/, '');
+  const s = bigI(String(t || '').replace(/\s+/g, ' ').trim().replace(/^[[(*♪].*[\])*♪]$/, ''));
   if (!/[\p{L}\p{N}]/u.test(s) || /^(silence|inaudible|no (audible |spoken |clear )?(speech|sound|audio|words)( detected| found)?|blank audio)\W*$/i.test(s)) return '';
   return START.test(s) && ABOUT.test(s) && s.length < 300 ? '' : s;
 }

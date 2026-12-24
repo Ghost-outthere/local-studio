@@ -12,6 +12,7 @@ async function galleryViewer(g, cardEl, onGone) {
     h('div', { class: 'faint', style: { fontSize: '12px' } }, [g.w && g.h ? `${g.w}×${g.h}` : '', g.label, g.size ? fmtBytes(g.size) : '', new Date(g.when).toLocaleString()].filter(Boolean).join(' · ')),
     h('div', { class: 'row', style: { gap: '8px', flexWrap: 'wrap' } }, star, ...(vid ? videoButtons(g) : editButtons(g.file)),
       h('button', { class: 'btn', onclick: async () => { try { const f = await api('image:save', { file: g.file }); if (f) toast('Saved ' + f); } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Save as…'),
+      vid ? null : h('button', { class: 'btn', dataset: { castSave: '1' }, title: 'Give them a name and use them in new pictures and shorts', onclick: () => { document.querySelector('.backdrop')?.remove(); castSave(castIO, g.file); } }, 'Save as character'),
       h('button', { class: 'btn', onclick: () => api('gallery:open', { file: g.file }).catch((e) => toast(cleanErr(e), 'err')) }, 'Show in folder'),
       g.again && g.op !== 'upscale' ? h('button', { class: 'btn', dataset: { galAgain: '1' }, onclick: async () => { try { const r = await api('gallery:again', { file: g.file }); document.querySelector('.backdrop')?.remove(); await refreshChats(); openChat(r.chatId); toast('Making another in a new chat.'); } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Make another') : null,
       g.again && !vid && !g.op ? h('button', { class: 'btn', dataset: { galFour: '1' }, onclick: async () => { try { const r = await api('gallery:again', { file: g.file, count: 4 }); document.querySelector('.backdrop')?.remove(); await refreshChats(); openChat(r.chatId); toast('Making four versions in a new chat.'); } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Four versions') : null,
@@ -27,7 +28,7 @@ async function viewGallery() {
   const count = h('span', { class: 'faint' });
   const more = h('button', { class: 'btn', style: { display: 'none' }, onclick: () => load(false) }, 'Show more');
   const q = h('input', { type: 'search', placeholder: 'Search by what you asked for…', value: GalleryState.q, style: { flex: 1, minWidth: '180px' }, dataset: { galQ: '1' } });
-  const kind = h('select', { dataset: { galKind: '1' } }, [['', 'Pictures and videos'], ['image', 'Pictures'], ['video', 'Videos']].map(([v, l]) => h('option', { value: v, selected: v === GalleryState.kind }, l)));
+  const kind = h('select', { style: { width: 'auto' }, dataset: { galKind: '1' } }, [['', 'Pictures and videos'], ['image', 'Pictures'], ['video', 'Videos']].map(([v, l]) => h('option', { value: v, selected: v === GalleryState.kind }, l)));
   const favBtn = h('button', { class: 'btn' + (GalleryState.fav ? ' primary' : ''), dataset: { galFav: '1' }, onclick: () => { GalleryState.fav = !GalleryState.fav; favBtn.classList.toggle('primary', GalleryState.fav); load(true); } }, icon('star', 14), ' Favorites');
   let t = 0, offset = 0, token = 0;
   q.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => { GalleryState.q = q.value; load(true); }, 250); });
@@ -66,7 +67,7 @@ async function viewGallery() {
     if (!r.total && reset) grid.append(emptyState(GalleryState.q || GalleryState.fav || GalleryState.kind ? 'Nothing matches' : 'No pictures or videos yet', GalleryState.q || GalleryState.fav || GalleryState.kind ? 'Try a different search or filter.' : 'Type /image or /video and a description in any chat. What the models make appears here.'));
   }
   page('Gallery', 'Every picture and video your models made, newest first.', [h('button', { class: 'btn', dataset: { galPhoto: '1' }, onclick: pickPhoto }, 'Edit a photo'), h('button', { class: 'btn primary', dataset: { galMake: '1' }, onclick: makeModal }, 'Make a picture')],
-    h('div', { class: 'row', style: { gap: '8px', flexWrap: 'wrap', margin: '4px 0 12px' } }, q, kind, favBtn, count), grid, h('div', { style: { margin: '14px 0' } }, more));
+    castRow(castIO), h('div', { class: 'row', style: { gap: '8px', flexWrap: 'wrap', margin: '4px 0 12px' } }, q, kind, favBtn, count), grid, h('div', { style: { margin: '14px 0' } }, more));
   await load(true);
 }
 

@@ -8,6 +8,7 @@ const store = require('./store');
 const gallery = require('./gallery');
 const clips = require('./clips');
 const say = require('./say');
+const characters = require('./characters');
 
 const LENGTHS = { 30: [6, 78], 45: [9, 116], 60: [11, 154] }, MOST = 20, SIZE = { width: 768, height: 1344 };
 const LOOKS = {
@@ -18,7 +19,7 @@ const LOOKS = {
   comic: ['Comic', 'Comic book drawing, bold ink outlines, flat color.'],
   cartoon: ['3D cartoon', 'Friendly 3D animated film style, soft light, rounded shapes.'],
 };
-const FRESH = { topic: '', own: false, secs: 45, look: 'photo', model: 'auto', voice: '', rate: 1.05, motion: 'still', caps: { on: true, look: 'outline', place: 'bottom', size: 'm' }, music: null, title: '', scenes: [], result: null };
+const FRESH = { topic: '', own: false, cast: [], secs: 45, look: 'photo', model: 'auto', voice: '', rate: 1.05, motion: 'still', caps: { on: true, look: 'outline', place: 'bottom', size: 'm' }, music: null, title: '', scenes: [], result: null };
 const FILE = () => store.p('short.json');
 let S = null, job = null, last = null, deps = { tell: () => {} };
 const init = (d) => { deps = { ...deps, ...d }; };
@@ -28,13 +29,15 @@ const flat = (v) => (v && typeof v === 'object' ? Object.values(v).map(flat).fil
   text = (v, n) => String(flat(v) || '').replace(/\s+/g, ' ').trim().slice(0, n);
 const there = (f) => !!f && fs.existsSync(path.join(gallery.dir(), gallery.plain(f)));
 const count = (t) => (String(t).match(/\S+/g) || []).length;
-const drawnFor = (s) => `${s.show}|${load().look}`, saidFor = (s) => `${s.say}|${load().voice}|${load().rate}`;
+// your own characters who play in it, the main one first. A picture that names one of them is drawn with theirs
+const players = () => { const all = characters.list(); return (load().cast || []).map((id) => all.find((c) => c.id === id)).filter(Boolean); };
+const drawnFor = (s) => [s.show, load().look, ...(load().cast?.length ? characters.inside(s.show, load().cast).map((c) => c.id) : [])].join('|'), saidFor = (s) => `${s.say}|${load().voice}|${load().rate}`;
 const hasPic = (s) => there(s.pic) && (s.own || s.picFor === drawnFor(s)), hasClip = (s) => there(s.clip) && s.clipFor === s.pic + '|' + s.show;
 const hasVoice = (s) => { if (!s.voice || s.voice.for !== saidFor(s)) return false; try { say.get(s.voice.id); return true; } catch { return false; } };
 
 function state() {
   const s = load(), scenes = s.scenes.map((x) => ({ id: x.id, say: x.say, show: x.show, pic: there(x.pic) ? x.pic : '', own: !!x.own, old: !!there(x.pic) && !hasPic(x), moves: hasClip(x), added: x.added?.for === x.say ? x.added.what : '', secs: hasVoice(x) ? x.voice.secs : 0 }));
-  return { topic: s.topic, own: s.own, secs: s.secs, look: s.look, model: s.model, voice: s.voice, rate: s.rate, motion: s.motion, caps: s.caps, title: s.title, scenes, music: s.music ? { name: s.music.name, volume: s.music.volume } : null,
+  return { topic: s.topic, own: s.own, cast: players().map((c) => c.id), secs: s.secs, look: s.look, model: s.model, voice: s.voice, rate: s.rate, motion: s.motion, caps: s.caps, title: s.title, scenes, music: s.music ? { name: s.music.name, volume: s.music.volume, made: !!s.music.song } : null,
     result: s.result && there(s.result.file) ? s.result : null, about: Math.round(scenes.reduce((n, x) => n + (x.secs || count(x.say) / 2.8) + 0.4, 0)), looks: Object.entries(LOOKS).map(([id, [name]]) => ({ id, name })), lengths: Object.keys(LENGTHS).map(Number), job: job && { kind: job.kind, pct: job.pct, stage: job.stage, id: job.id || '' }, last };
 }
 const changed = (extra) => { try { deps.tell({ ...extra, state: state() }); } catch {} };
@@ -44,6 +47,7 @@ function save(p = {}) {
   const s = load();
   if (p.topic !== undefined) s.topic = String(p.topic || '').slice(0, 6000);
   if (p.own !== undefined) s.own = !!p.own;
+  if (Array.isArray(p.cast)) { s.cast = [...new Set(p.cast.map(String))].slice(0, characters.MOST); s.cast = players().map((c) => c.id); }
   if (LENGTHS[p.secs]) s.secs = Number(p.secs);
   if (LOOKS[p.look]) s.look = p.look;
   if (p.model !== undefined) s.model = text(p.model, 200) || 'auto';
@@ -53,6 +57,7 @@ function save(p = {}) {
   if (p.title !== undefined) s.title = text(p.title, 120);
   if (p.caps) { const c = p.caps; s.caps = { on: c.on !== false, look: ['outline', 'yellow', 'box'].includes(c.look) ? c.look : 'outline', place: ['bottom', 'middle', 'top'].includes(c.place) ? c.place : 'bottom', size: ['s', 'm', 'l'].includes(c.size) ? c.size : 'm' }; }
   if (p.music === null) s.music = null;
+  else if (p.music?.song) { const m = require('./music').get(p.music.song); s.music = { path: m.file, name: m.name, volume: 25, song: m.id }; }
   else if (p.music?.path) s.music = { path: String(p.music.path), name: text(p.music.name, 120) || path.basename(String(p.music.path)), volume: 25 };
   if (s.music && p.musicVolume !== undefined) s.music.volume = Math.max(0, Math.min(150, Number(p.musicVolume) || 0));
   if (Array.isArray(p.scenes)) {
@@ -120,6 +125,16 @@ const once = (h) => h.kind === 'person' && !(h.as.some((v) => HE.test(head(v))) 
 const times = (h) => (h.as?.length > 1 ? h.as : []), numbered = (h) => times(h).map((v, i) => `${i + 1} for “${v}”`).join(', ');
 // what is asked for every picture, and once for the main character
 const PICTURE = (h) => {
+  if (h.cast) {
+    const [a, ...more] = h.cast, is = (c) => `“${c.name}” (${characters.who(c)}${c.look ? ': ' + c.look : ''})`;
+    return [
+      `- character_does: what the main character does in the picture for that scene, in 6 to 15 words that could follow “he” or “she”: first what they do, then with what and where, such as “${SAMPLE}”. Not how they look, and no name. The main character is in every picture: when the sentence is about something else, they are close to it and do something with it.`,
+      `- rest_of_picture: what is seen around the main character, in one or two sentences: the place, other people and things, and from how near it is seen. Do not mention the main character here. ${SEEN} Describe other people ${OTHERS}`,
+      `\n${ALONE}\n`,
+      `The main character, the one this is about, is ${is(a)}. That program has a picture of them, so never describe how they look.`,
+      more.length ? `It has a picture of ${more.map(is).join(' and ')} too, who ${more.length > 1 ? 'belong' : 'belongs'} to the story. Where they fit into a picture, say in rest_of_picture what they do there, by their name and without how they look, such as “${more[0].name} sits beside the door”.` : null,
+    ].filter((x) => x !== null).join('\n');
+  }
   if (!h.kind) return `- show: the picture for that scene, in one or two sentences: who or what is seen, where, and from how near. ${SEEN} Describe people ${OTHERS}\n\n${ALONE}`;
   const n = times(h).length, beast = h.kind === 'animal', whole = n && once(h), to = n ? '  ' : '';
   return [
@@ -141,17 +156,17 @@ const THEN = { age: str, build_and_hair: str, clothes: str }, LOOK = { is: str, 
 function shape(h, name, more = {}) {
   const n = times(h).length, whole = n && once(h), all = { ...many(form(whole ? THEN : LOOK)), minItems: n, maxItems: n };
   return form({
-    title: str, ...(h.kind ? { main_character: form({ ...(whole ? { is: str } : {}), ...(n ? { looks: all } : LOOK), ...HEIGHT }) } : {}),
+    title: str, ...(h.kind && !h.cast ? { main_character: form({ ...(whole ? { is: str } : {}), ...(n ? { looks: all } : LOOK), ...HEIGHT }) } : {}),
     [name]: many(form({ ...more, ...(n ? { look: { type: 'integer', enum: h.as.map((x, i) => i + 1) } } : {}), ...(h.kind ? { character_does: str, rest_of_picture: str } : { show: str }) })),
   });
 }
 function sample(h, name, more = '') {
   const n = times(h).length, whole = n && once(h), is = '"is":"…",', one = `${whole ? '' : is}"age":"…","build_and_hair":"…","clothes":"…"`, who = `${whole ? is : ''}${n ? `"looks":[${h.as.map(() => `{${one}}`).join(',')}]` : one},"height":"…"`;
-  return `Answer with JSON only: {"title":"…",${h.kind ? `"main_character":{${who}},` : ''}"${name}":[{${more}${n ? '"look":1,' : ''}${h.kind ? '"character_does":"…","rest_of_picture":"…"' : '"show":"…"'}}]}`;
+  return `Answer with JSON only: {"title":"…",${h.kind && !h.cast ? `"main_character":{${who}},` : ''}"${name}":[{${more}${n ? '"look":1,' : ''}${h.kind ? '"character_does":"…","rest_of_picture":"…"' : '"show":"…"'}}]}`;
 }
 function question(s, h) {
   const [n, words] = LENGTHS[s.secs];
-  return `Write the script for a short upright video of ${s.secs} seconds about:\n${s.topic.trim()}\n\nA narrator speaks while pictures are shown. Write exactly ${n} scenes and about ${words} spoken words in all, so ${Math.round(words / n) - 2} to ${Math.round(words / n) + 3} words for each scene.\n\nFor each scene give:\n- say: what the narrator says${h.lang ? `, in ${h.lang}` : ''}, as people talk, in one or two short sentences.\n${PICTURE(h)}\n\nThe first sentence must make people curious at once: no greeting, no question to the viewer, no title. In the first or second scene, say by name who or what this is about, as the topic names it, and where or when it was if you know. Tell one story in order. Every sentence says something that happened or was so: no empty lines about legends, legacies, spirits or shadows. End with the most surprising fact, not with a summary.\n\nFacts written in the topic come first. Add only what you know to be true, and make nothing up: no event, number, score, quote or feeling. When you are not sure of a name, a date or a number, leave it out. Write “say” and the title in ${h.lang || 'the language of the topic'}, and everything about the pictures in English. No emoji, hashtags or stage directions.\n\nAlso give a title of at most 60 characters.\n\n${sample(h, 'scenes', '"say":"…",')}`;
+  return `Write the script for a short upright video of ${s.secs} seconds about:\n${s.topic.trim()}\n\nA narrator speaks while pictures are shown. Write exactly ${n} scenes and about ${words} spoken words in all, so ${Math.round(words / n) - 2} to ${Math.round(words / n) + 3} words for each scene.\n\nFor each scene give:\n- say: what the narrator says${h.lang ? `, in ${h.lang}` : ''}, as people talk, in one or two short sentences.\n${PICTURE(h)}\n\nThe first sentence must make people curious at once: no greeting, no question to the viewer, no title. In the first or second scene, say by name who or what this is about, as the topic names it${h.cast ? ` (if it gives no name, the narrator says ${h.cast[0].name})` : ''}, and where or when it was if you know. Tell one story in order. Every sentence says something that happened or was so: no empty lines about legends, legacies, spirits or shadows. End with the most surprising fact, not with a summary.\n\nFacts written in the topic come first. Add only what you know to be true, and make nothing up: no event, number, score, quote or feeling. When you are not sure of a name, a date or a number, leave it out. Write “say” and the title in ${h.lang || 'the language of the topic'}, and everything about the pictures in English. No emoji, hashtags or stage directions.\n\nAlso give a title of at most 60 characters.\n\n${sample(h, 'scenes', '"say":"…",')}`;
 }
 // how the main character looks, in one phrase that is the same in every picture
 const CHILD = /\b(?:(?:school)?(?:boy|girl)|child|kid|baby|toddler|teenager)\b/i, HUMAN = /\b(?:man|woman|lady|gentleman|boy|girl|child|kid|baby|teenager)\b/i;
@@ -204,6 +219,7 @@ function picture(main, does, rest, who) {
 }
 // the descriptions for a whole script
 function described(j, list, h) {
+  if (h.cast) { const n = h.cast[0].name, own = (v) => { const t = text(v, 300); return t.toLowerCase().startsWith(n.toLowerCase() + ' ') ? t.slice(n.length + 1) : t; }; return list.map((x) => picture(n, own(x?.character_does), x?.rest_of_picture ?? x?.show, '')); }
   const c = j.main_character, l = Array.isArray(c?.looks) ? c.looks.filter((x) => x && typeof x === 'object') : [], years = (x) => yearsOf(x.age), whole = times(h).length > 0 && once(h);
   // hair and face stay the same where they are not much older: small models give a new head with every new suit
   const same = (x, i) => l.slice(0, i).find((y) => y.build_and_hair && years(x) && years(y) && Math.abs(years(x) - years(y)) < 12), her = (v) => (SHE.test(v) ? 'a woman' : HE.test(v) ? 'a man' : '');
@@ -238,7 +254,7 @@ function write() {
   return run('write', s.own ? 'Dividing your text' : 'Writing the script', async (step, signal) => {
     let n = 5; const t = setInterval(() => step((n = Math.min(92, n + (95 - n) * 0.04))), 1500), ask = (q, schema) => deps.ask(q, { model: s.model, schema, signal, notice: (m) => step(n, m) });
     try {
-      let title, scenes; const h = hero(await ask(whose(s.topic), FOLLOWS).catch((e) => { if (e.code !== 'FORM') throw e; }), s.topic);
+      let title, scenes; const who = players(), found = hero(await ask(whose(s.topic), FOLLOWS).catch((e) => { if (e.code !== 'FORM') throw e; }), s.topic), h = who.length ? { ...found, kind: who[0].kind === 'animal' ? 'animal' : 'person', who: who[0].name, as: [], cast: who } : found;
       if (parts) { const j = await ask(pictures(parts, h), shape(h, 'pictures', { scene: { type: 'integer' }, begins: str })), shows = described(j, placed(j.pictures, parts), h); title = j.title; scenes = parts.map((x, i) => ({ say: x, show: shows[i] || text(x, 300) })); }
       else {
         const [, words] = LENGTHS[s.secs], SCRIPT = shape(h, 'scenes', { say: str }), read = (j) => { const l = Array.isArray(j.scenes) ? j.scenes : [], shows = described(j, l, h); return l.map((x, i) => ({ say: text(say.clean(flat(x?.say)), 600), show: shows[i] })).filter((x) => x.say && x.show).slice(0, MOST); }, size = (l) => l.reduce((k, x) => k + count(x.say), 0), off = (l) => Math.abs(size(l) - words) / words;
@@ -266,13 +282,14 @@ const prompt = (s) => `${s.show.replace(/[.\s]*$/, '.')} ${LOOKS[load().look][1]
 // list of scenes that get a picture (or start to move); from and to are its share of the progress bar
 async function shoot(list, moving, step, signal, from, to) {
   if (!list.length) return;
+  if (!moving && load().cast?.length) { const with1 = new Set(list.filter((x) => characters.inside(x.show, load().cast).length)); list = [...with1, ...list.filter((x) => !with1.has(x))]; } // another model draws the rest: it is loaded only once
   let i = 0, asked; const at = (p) => from + ((i + p / 100) / list.length) * (to - from), word = moving ? 'Scene' : 'Picture';
   await deps.draw({ about: `${moving ? 'Moving scenes' : 'Pictures'} for a short: ${load().title}`, kind: moving ? 'video' : 'image', signal, notice: (m) => step(at(0), m),
-    asks: list.map((x) => () => ((asked = { show: x.show, pic: x.pic, look: load().look }), moving ? { op: 'animate', source: x.pic, prompt: `${x.own ? x.show.replace(/[.\s]*$/, '.') : prompt(x)} ${MOVE}`, secs: Math.max(2, Math.min(5, ((x.voice?.secs || 4) + 0.4) / 1.6)) } : { kind: 'image', prompt: prompt(x), negative: 'text, letters, watermark, logo, frame', ...SIZE })),
+    asks: list.map((x) => () => ((asked = { show: x.show, pic: x.pic, key: drawnFor(x) }), moving ? { op: 'animate', cast: load().cast || [], source: x.pic, prompt: `${x.own ? x.show.replace(/[.\s]*$/, '.') : prompt(x)} ${MOVE}`, secs: Math.max(2, Math.min(5, ((x.voice?.secs || 4) + 0.4) / 1.6)) } : { kind: 'image', prompt: prompt(x), cast: load().cast || [], negative: 'text, letters, watermark, logo, frame', ...SIZE })),
     onProgress: (k, p) => { i = k; step(at(p.pct || 0), `${word} ${k + 1} of ${list.length}: ${String(p.stage || 'Drawing').replace(/^\d+ of \d+: /, '').replace(/^Loading the model.*/, (m) => (k ? 'Getting ready' : m))}`, list[k].id); },
     onEach: (k, img, ask) => {
-      gallery.note(img.file, { prompt: ask.prompt, w: img.width, h: img.height, secs: img.secs, label: img.label, preset: img.preset, op: ask.op, source: ask.source });
-      if (moving) Object.assign(list[k], { clip: img.file, clipFor: asked.pic + '|' + asked.show }); else Object.assign(list[k], { pic: img.file, picFor: `${asked.show}|${asked.look}`, own: false }); put();
+      gallery.note(img.file, { prompt: ask.prompt, w: img.width, h: img.height, secs: img.secs, label: img.label, preset: img.preset, op: ask.op, source: ask.source, cast: ask.cast });
+      if (moving) Object.assign(list[k], { clip: img.file, clipFor: asked.pic + '|' + asked.show }); else Object.assign(list[k], { pic: img.file, picFor: asked.key, own: false }); put();
       i = k + 1; step(at(0), undefined, '');
     } });
 }

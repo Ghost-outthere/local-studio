@@ -13,7 +13,7 @@ function keep(file, r) { const all = Object.entries({ ...store.readJSON(FILE(), 
 const clock = (s) => { const t = Math.round(s), h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(t % 60).padStart(2, '0'); };
 
 async function sound(file, i, from, secs, signal) {
-  const b = await clips.tool('ffmpeg', ['-v', 'error', '-ss', from.toFixed(3), '-t', secs.toFixed(3), '-i', file, '-map', `0:${i.sound}`, '-ac', '1', '-ar', String(RATE), '-f', 's16le', 'pipe:1'], { binary: true, signal });
+  const b = await clips.tool('ffmpeg', ['-v', 'error', ...clips.skip(from), '-t', secs.toFixed(3), '-i', file, '-map', `0:${i.sound}`, '-af', clips.placed(RATE, secs), '-ac', '1', '-f', 's16le', 'pipe:1'], { binary: true, signal });
   return new Int16Array(b.buffer.slice(b.byteOffset, b.byteOffset + (b.length & ~1)));
 }
 // how much louder each half second is than the minute around it, in decibels
@@ -27,9 +27,9 @@ const levels = (pcm) => { const F = RATE / 2, out = []; for (let i = 0; i + F / 
 const SCHEMA = { type: 'object', required: ['moments'], properties: { moments: { type: 'array', items: { type: 'object', required: ['first', 'last', 'title', 'why', 'score'], properties: { first: { type: 'integer' }, last: { type: 'integer' }, title: { type: 'string' }, why: { type: 'string' }, score: { type: 'integer' } } } } } };
 const question = (part) => `Below is what is said in part of a video, in numbered lines with their times. (LOUD) marks a line where it suddenly gets loud: laughter, shouting, excitement.
 
-Choose the moments that would work as a short clip by themselves, for people who have not seen the rest. Good ones: a story with an ending, a joke, a surprise, a strong opinion, a useful tip, a tense or emotional moment. Begin at the line that makes somebody curious and end when the point is made. Each should last 15 to 60 seconds. Leave out greetings, sponsors, chatter and anything that needs explaining. Choose at most 3, or none if nothing stands out.
+Choose the moments that would work as a short clip by themselves, for people who have not seen the rest. Good ones: a story with an ending, a joke, a surprise, a strong opinion, a useful tip, a tense or emotional moment. Begin at the line that makes somebody curious and end when the point is made. When it answers a question, or something another person says, begin there. Each should last 15 to 60 seconds. Leave out greetings, sponsors, chatter and anything that needs explaining. Choose at most 3, or none if nothing stands out.
 
-For each give: first and last (line numbers), title (under 60 characters, in the language of the video, only what is really said), why (one short sentence on why people would watch it), score (1 to 10, and be strict: 5 is ordinary).
+For each give: first and last (line numbers), title (3 to 9 words in the language of the video, like a headline: what it is about, nothing that is not said, and no line copied word for word), why (one short sentence on why people would watch it), score (1 to 10, and be strict: 5 is ordinary).
 
 ${part.map((x) => `${x.n}. [${clock(x.from)}]${x.loud ? ' (LOUD)' : ''} ${x.text}`).join('\n')}
 
@@ -40,15 +40,58 @@ const closer = (m, part) => `These numbered lines are from a video. Somebody wan
 
 ${part.map((x) => `${x.n}. ${x.text}`).join('\n')}
 
-The clip will be watched by people who see nothing else of the video. At which line does this story or thought begin? Take the line that introduces who or what it is about, not the small talk before it, and not the middle of the story. And with which line is it complete? The punchline, the ending or the conclusion must be in it, but nothing about another subject.
+The clip will be watched by people who see nothing else of the video. At which line does this story or thought begin? Take the line that introduces who or what it is about, not the small talk before it, and not the middle of the story. If that line is an answer, begin with the question, or with what the other person says before it: an answer alone makes no sense. And with which line is it complete? The punchline, the ending or the conclusion must be in it, but nothing about another subject, and no new question that is answered only later.
 
 Answer with JSON only: {"first":${m.first},"last":${m.last}}`;
+// and once more about the beginning alone: in a conversation an answer needs the question before it. A small model finds that only when it is asked for nothing else
+const OPENS = { type: 'object', required: ['answers_line', 'begin'], properties: { answers_line: { type: 'integer' }, begin: { type: 'integer' } } };
+const opener = (f, part) => `A clip is cut out of a video. It begins with line ${f.n}:
+“${f.text}”
+
+These are the lines before it and after it:
+${part.map((x) => `${x.n}. ${x.text}`).join('\n')}
+
+Somebody sees only the clip. Is line ${f.n} an answer, a reaction or a solution to something that is said just before it, a question or a problem? Then the clip has to begin there. If line ${f.n} opens the subject itself, it stays. Do not go back to another subject or to small talk.
+
+Answer with JSON only: {"answers_line": 0, "begin": ${f.n}} where answers_line is the number of the line it answers, or 0.`;
+// a small model now and then writes a Spanish title for an English talk. Then hardly any word of the title was spoken, and it is asked again
+const bits = (t) => String(t || '').toLowerCase().match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]|[\p{L}\p{N}]+/gu) || [];
+const spokenShare = (title, list) => { const own = new Set(list.flatMap((x) => bits(x.text))), w = bits(title); return w.length ? w.filter((x) => own.has(x)).length / w.length : 1; };
+const foreign = (title, list) => bits(title).length > 2 && spokenShare(title, list) < 0.35;
+const one = (k) => ({ type: 'object', required: [k], properties: { [k]: { type: 'string' } } });
+const which = (said) => `People say this in a video:\n“${said.slice(0, 400)}”\n\nIn which language do they speak? Answer with JSON only: {"language":"…"}`;
+const retitle = (title, lang, said) => `This is the title of a short clip: “${title}”\n\nThis is what people say in the clip${lang ? `, in ${lang}` : ''}: “${said.slice(0, 300)}”\n\nThe title must be in ${lang || 'the language that they speak there'}, 3 to 9 words, like a headline. Translate it if it is in another one, or give it back as it is.\n\nAnswer with JSON only: {"title":"…"}`;
+async function titled(m, list, choose, signal) {
+  const title = String(m.title || '').trim(); if (!foreign(title, list)) return title;
+  const said = list.filter((x) => x.n >= m.first && x.n <= m.last).map((x) => x.text).join(' ');
+  const ask = async (q, k) => String((await choose(q, one(k), signal).catch((e) => { if (signal.aborted) throw e; return null; }))?.[k] || '').trim();
+  const lang = await ask(which(said), 'language'), t = await ask(retitle(title, /^\p{L}{3,}(?:[ -]\p{L}+)?$/u.test(lang) ? lang : '', said), 'title');
+  return t && spokenShare(t, list) >= spokenShare(title, list) ? t : title;
+}
+// the line where the clip begins after that answer: only a few lines further back, and never so far that its ending would no longer fit
+function earlier(list, m, o) {
+  const last = list.find((x) => x.n === m.last);
+  return Math.min(m.first, ...[o?.answers_line, o?.begin].filter((n) => n >= m.first - 5 && list.some((x) => x.n === n && last && last.to - x.from <= MAX)));
+}
 const joined = (l, max = 6) => l.reduce((out, s) => { const p = out.at(-1); if (p && s.from - p.to < 0.6 && s.to - p.from <= max) p.to = s.to; else out.push({ ...s }); return out; }, []);
 function windows(list, size = 7000) {
   const out = []; let cur = [], n = 0;
   for (const x of list) { if (n + x.text.length > size && cur.length > 4) { out.push(cur); cur = cur.slice(-4); n = cur.reduce((k, y) => k + y.text.length, 0); } cur.push(x); n += x.text.length + 16; }
   if (cur.length) out.push(cur);
   return out;
+}
+// A long sentence is written down in pieces, so a line may begin in the middle of one. A clip does not: it goes back to where the sentence
+// begins and on to where it ends, and a question right before it comes along. Told by small letters, so nothing changes where a text has only those, or none
+const ASKS = /[?？؟]["”’»)]*$/, TAG = /(?:\b(?:you know|right|ok|okay|huh|yeah|eh|see|oder|ne|gell|hein|verdad|vale|no)|n['’]t (?:it|he|she|they|you|we|i))\W*$/i; // “…, right?” asks nothing
+const MIDDLE = /^["“‘«(]*(?:\p{Ll}|(?:Because|Weil|Denn|Car|Parce|Porque|Perché)(?![\p{L}’']))/u, MORE = /^["“‘«(]*(?:And|But|Or|Und|Aber|Oder|Et|Mais|Ou|Y|Pero|O|E|Ma|Mas)(?![\p{L}’'])/u, FULL = /[.!?…]["”’»)]*$/;
+function whole(list, a, b) {
+  if (list.filter((x) => /^["“‘«(]*\p{Lu}/u.test(x.text)).length < list.length * 0.3) return [a, b];
+  const near = (i, most = 1) => list[i + 1].from - list[i].to < most, fits = (i, j) => list[j].to - list[i].from <= MAX;
+  const inside = () => MIDDLE.test(list[a].text) || (MORE.test(list[a].text) && !FULL.test(list[a - 1].text)); // after a full stop “And the crust?” is a beginning
+  const back = () => { for (let k = 0; k < 4 && a > 0 && inside() && near(a - 1) && fits(a - 1, b); k++) a--; };
+  back(); if (a > 0 && ASKS.test(list[a - 1].text) && !TAG.test(list[a - 1].text) && near(a - 1, 2) && fits(a - 1, b)) { a--; back(); }
+  for (let k = 0; k < 2 && b < list.length - 1 && /^\p{Ll}/u.test(list[b + 1].text) && !FULL.test(list[b].text) && near(b) && fits(a, b + 1); k++) b++;
+  return [a, b];
 }
 // from line numbers to a stretch of video of a sensible length, that begins and ends between two lines
 function stretch(list, m, secs) {
@@ -57,7 +100,7 @@ function stretch(list, m, secs) {
   const len = () => list[b].to - list[a].from, near = (i, j) => list[j] && list[i] && Math.abs(list[j].from - list[i].to) < 6;
   while (len() < MIN && near(b, b + 1)) b++;
   while (len() < MIN && a && Math.abs(list[a].from - list[a - 1].to) < 6) a--;
-  while (len() > MAX && b > a) b--;
+  [a, b] = whole(list, a, b); while (len() > MAX && b > a) b--;
   const r = { from: Math.max(0, list[a].from - 0.15), to: Math.min(secs, list[b].to + 0.3, list[a].from + MAX) };
   return r.to - r.from < 4 ? null : { ...r, text: list.slice(a, b + 1).map((x) => x.text).join(' ').slice(0, 400), loud: list.slice(a, b + 1).some((x) => x.loud) };
 }
@@ -101,9 +144,11 @@ async function look(file, i, { ready, listen, choose }, step, signal) {
     for (const [k, part] of parts.entries()) {
       step(85 + (k / parts.length) * 14, `Choosing, part ${k + 1} of ${parts.length}`);
       try { for (const m of ((await choose(question(part), SCHEMA, signal))?.moments || []).slice(0, 3)) {
-        const a = Math.min(m.first, m.last), b = Math.max(m.first, m.last), near = words.filter((w) => w.n >= a - 4 && w.n <= b + 5);
-        if (near.length && b - a < 40) { const e = await choose(closer({ ...m, first: a, last: b }, near), EDGES, signal).catch((x) => { if (signal.aborted) throw x; return null; }); if (e && near.some((w) => w.n === e.first) && near.some((w) => w.n === e.last) && e.last >= e.first && e.first <= b && e.last >= a) Object.assign(m, e); }
-        const s = stretch(words, m, i.secs); if (s && String(m.title || '').trim()) got.push({ ...s, title: String(m.title).trim().slice(0, 90), why: String(m.why || '').trim().slice(0, 220), score: Math.max(1, Math.min(10, Number(m.score) || 5)) + (s.loud ? 0.5 : 0) });
+        const a = Math.min(m.first, m.last), b = Math.max(m.first, m.last), near = words.filter((w) => w.n >= a - 8 && w.n <= b + 5);
+        if (near.length && b - a < 40) { const e = await choose(closer({ ...m, first: a, last: b }, near), EDGES, signal).catch((x) => { if (signal.aborted) throw x; return null; }); if (e && near.some((w) => w.n === e.first) && near.some((w) => w.n === e.last) && e.last >= e.first && e.first <= b && e.last >= a) Object.assign(m, e);
+          Object.assign(m, { first: Math.min(m.first, m.last), last: Math.max(m.first, m.last) }); const f = words.find((w) => w.n === m.first);
+          if (f) m.first = earlier(words, m, await choose(opener(f, words.filter((w) => w.n >= f.n - 6 && w.n <= f.n + 3)), OPENS, signal).catch((x) => { if (signal.aborted) throw x; return null; })); }
+        const s = stretch(words, m, i.secs), title = s && (await titled(m, part, choose, signal)); if (title) got.push({ ...s, title: title.replace(/^\p{Ll}/u, (c) => c.toUpperCase()).slice(0, 90), why: String(m.why || '').trim().slice(0, 220), score: Math.max(1, Math.min(10, Number(m.score) || 5)) + (s.loud ? 0.5 : 0) });
       } }
       catch (e) { if (signal.aborted) throw e; unread = e; }
     }
@@ -125,4 +170,4 @@ async function find(p, how) {
   if (i.secs < SHORT) throw new Error('This video is short already. The best moments are for videos of a minute or more.');
   return clips.background('moments', 'Looking for loud moments', async (step, signal) => { const r = await look(file, i, how, step, signal); keep(file, r); return { found: r.list.length }; });
 }
-module.exports = { joined, closer, EDGES, find, known, look, lively, windows, stretch, question, SCHEMA, clock };
+module.exports = { SHORT, keep, joined, closer, EDGES, opener, OPENS, earlier, foreign, titled, find, known, look, lively, windows, stretch, whole, question, SCHEMA, clock };

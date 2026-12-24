@@ -31,7 +31,7 @@ window.addEventListener('popstate', () => {
     if (!on) return; on = false;
     if (d <= 100) { pull.style.height = 0; return; }
     pull.textContent = 'Refreshing…';
-    try { P.state = await call('state'); drawTabs(); if (P.chatId) await openChat(P.chatId, true); else if (!P.editing && !$('#bar .icon-btn[title=Back]')) await go(P.tab); } catch (e) { toast(e.message, 'err'); }
+    try { if (P.away) await tryNow(); else { P.state = await call('state'); drawTabs(); if (P.chatId) await openChat(P.chatId, true); else if (!P.editing && !$('#bar .icon-btn[title=Back]')) await go(P.tab); } } catch (e) { toast(e.message, 'err'); }
     pull.style.height = 0; P.pulled = (P.pulled || 0) + 1;
   };
   main.addEventListener('touchend', end); main.addEventListener('touchcancel', () => { on = false; pull.style.height = 0; });
@@ -118,10 +118,10 @@ async function editSheet(g, op, chatId) {
   const model = h('select', { dataset: { editModel: '1' } }, h('option', { value: '' }, 'Model: automatic'), ...list.map((p) => h('option', { value: p.id }, p.label)));
   const pic = h('img', { alt: 'The picture', style: { maxHeight: '36vh', maxWidth: '100%', objectFit: 'contain', borderRadius: '10px', alignSelf: 'center' } });
   (op === 'continue' ? call('clipLast', { file: g.file }).then((r) => r.data) : mediaUrl(g.file)).then((u) => { u ? pic.src = u : pic.remove(); }).catch((e) => toast(e.message, 'err'));
-  const start = h('button', { class: 'btn primary', dataset: { editGo: '1' }, onclick: () => attempt(async () => { const more = pad?.ready(); start.disabled = true; try { await runEdit(g.file, op, say.value.trim(), model.value, chatId, more); } finally { start.disabled = false; } }) }, CHANGE[op].go);
-  const pad = op === 'edit' ? paintBox(pic, say, (t) => { start.textContent = t; }) : null;
+  const start = h('button', { class: 'btn primary', dataset: { editGo: '1' }, onclick: () => attempt(async () => { const more = { ...pad?.ready(), cast: who?.ids() }; start.disabled = true; try { await runEdit(g.file, op, say.value.trim(), model.value, chatId, more); } finally { start.disabled = false; } }) }, CHANGE[op].go);
+  const pad = op === 'edit' ? paintBox(pic, say, (t) => { start.textContent = t; }) : null, who = op === 'edit' ? castChips(say, castIO) : null;
   put(back, h('div', { class: 'row' }, h('b', { class: 'grow' }, CHANGE[op].title), h('button', { class: 'btn sm', onclick: () => back.remove() }, 'Cancel')), pad ? pad.box : pic,
-    !info.enabled ? h('div', { class: 'card err' }, 'ComfyUI is switched off on the PC (Settings → Use ComfyUI).') : null, say, list.length > 1 ? model : null,
+    !info.enabled ? h('div', { class: 'card err' }, 'ComfyUI is switched off on the PC (Settings → Use ComfyUI).') : null, say, who?.el, list.length > 1 ? model : null,
     h('div', { class: 'muted' }, CHANGE[op].note), start);
   document.body.append(back);
 }
@@ -161,6 +161,7 @@ function galleryViewer(g0, after, list) {
       h('div', { class: 'row wrap' }, star,
         h('button', { class: 'btn sm', dataset: { gvSave: '1' }, onclick: () => attempt(async () => { const a = h('a', { href: await mediaUrl(mine.file), download: mine.file }); document.body.append(a); a.click(); a.remove(); toast('Saving to your phone…'); }) }, 'Save to phone'),
         vid ? null : shareBtn(g),
+        vid ? null : h('button', { class: 'btn sm', dataset: { castSave: '1' }, onclick: () => { back.remove(); document.removeEventListener('keydown', onKey); castSave(castIO, mine.file); } }, 'Save as character'),
         g.again ? h('button', { class: 'btn sm', dataset: { gvAgain: '1' }, onclick: () => attempt(async () => { const r = await call('galleryAgain', { file: mine.file }); back.remove(); toast('Making another. It appears in the chat when ready.'); await openChat(r.chatId, false, ''); }) }, 'Make another') : null,
         g.again && !vid && !g.op ? h('button', { class: 'btn sm', dataset: { gvFour: '1' }, onclick: () => attempt(async () => { const r = await call('galleryAgain', { file: mine.file, count: 4 }); back.remove(); toast('Making four versions. They appear in the chat when ready.'); await openChat(r.chatId, false, ''); }) }, 'Four versions') : null,
         g.chatId ? h('button', { class: 'btn sm', onclick: () => { back.remove(); openChat(mine.chatId, false, ''); } }, 'Open chat') : null,

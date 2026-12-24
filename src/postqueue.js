@@ -1,5 +1,6 @@
 // Post queue: videos you approve now and A. I. Studio uploads at the time you chose, while it is running.
-// Only the Post queue screen adds to it; no model tool can.
+// Only the Post queue screen adds to it; no model tool can. Clips that wait for your OK are a list of their own (drafts): they are
+// never posted from there, only offered for a post that you then set up and approve.
 const fs = require('fs');
 const path = require('path');
 const social = () => require('./social'); // loaded on first use
@@ -34,6 +35,20 @@ function load(dir) {
 const list = () => [...items].sort((a, b) => a.when - b.when);
 const pending = () => items.filter((it) => it.targets.some((t) => t.status === 'waiting' || t.status === 'posting')).length;
 
+// ---- finished clips that wait for your OK ----
+const draftFile = () => path.join(path.dirname(file), 'post-drafts.json'), gallery = () => require('./gallery');
+function readDrafts() { try { const l = JSON.parse(fs.readFileSync(draftFile(), 'utf8')); return Array.isArray(l) ? l.filter((d) => d && d.id && d.file) : []; } catch { return []; } }
+function saveDrafts(l) { fs.writeFileSync(draftFile() + '.tmp', JSON.stringify(l.slice(-60), null, 2)); fs.renameSync(draftFile() + '.tmp', draftFile()); onChange(); }
+const there = (d) => fs.existsSync(path.join(gallery().dir(), gallery().plain(d.file)));
+const drafts = () => readDrafts().filter(there).sort((a, b) => b.at - a.at); // one that was deleted in the Gallery is not offered any more
+function addDraft({ file: f, name, about, secs, w, h, from }) {
+  const d = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), file: gallery().plain(f), name: text(name, 200), about: text(about, 1500), secs: Number(secs) || 0, w: Number(w) || 0, h: Number(h) || 0, from: text(from, 120), at: Date.now() };
+  saveDrafts([...readDrafts().filter(there), d]); return d;
+}
+// a clip that is put in the queue does not wait any more, whichever way it got there
+function usedDraft(abs) { const l = readDrafts(), same = (d) => path.resolve(gallery().dir(), gallery().plain(d.file)).toLowerCase() === path.resolve(abs).toLowerCase(), k = l.filter((d) => !same(d)); if (k.length !== l.length) saveDrafts(k); }
+function dropDraft(id) { const l = readDrafts(), k = l.filter((d) => d.id !== id); if (k.length !== l.length) saveDrafts(k); return true; }
+
 const text = (v, n) => String(v || '').trim().slice(0, n);
 function fieldsFor(platform, f, label) {
   if (platform === 'youtube') {
@@ -47,6 +62,9 @@ function fieldsFor(platform, f, label) {
   return { caption: text(f.caption, 2200) };
 }
 
+// a video from the Gallery has a file name that says nothing, so its title is shown
+function titleOf(abs) { try { const g = gallery(); return path.dirname(abs).toLowerCase() === path.resolve(g.dir()).toLowerCase() ? text(g.about(path.basename(abs))?.prompt, 120) : ''; } catch { return ''; } }
+const nameOf = (it) => it.name || path.basename(it.path);
 function add({ path: p, when, targets } = {}, now = Date.now()) {
   const video = social().videoFile(p);
   const at = Number(when);
@@ -60,9 +78,10 @@ function add({ path: p, when, targets } = {}, now = Date.now()) {
     if (a.platform === 'facebook' && video.size > 1024 * 1024 * 1024) throw new Error('Facebook videos posted this way can be at most 1 GB.');
     return { accountId: a.id, platform: a.platform, label: a.label, fields: fieldsFor(a.platform, t.fields || {}, a.label), status: 'waiting', result: '' };
   });
-  const item = { id: now.toString(36) + Math.random().toString(36).slice(2, 7), path: video.abs, size: video.size, mtime: fs.statSync(video.abs).mtimeMs, when: at, created: now, targets: out };
+  const item = { id: now.toString(36) + Math.random().toString(36).slice(2, 7), path: video.abs, name: titleOf(video.abs), size: video.size, mtime: fs.statSync(video.abs).mtimeMs, when: at, created: now, targets: out };
   items.push(item);
   save();
+  try { usedDraft(video.abs); } catch {}
   return item;
 }
 
@@ -140,7 +159,7 @@ async function tick(now = Date.now(), onlyId = '') {
       }
       t.at = Date.now();
       save();
-      notify(t.status === 'posted' ? `Posted to ${t.label}` : t.status === 'unknown' ? `Check ${t.label}` : `Post to ${t.label} failed`, t.status === 'posted' ? path.basename(it.path) : t.result, it.id);
+      notify(t.status === 'posted' ? `Posted to ${t.label}` : t.status === 'unknown' ? `Check ${t.label}` : `Post to ${t.label} failed`, t.status === 'posted' ? nameOf(it) : t.result, it.id);
     }
   } finally { busy = false; }
 }
@@ -158,7 +177,7 @@ async function verifyDue(now = Date.now()) {
       if (t.status !== 'posted' || !c || !['pending', 'processing', 'recheck'].includes(c.state) || c.due > now) continue;
       let r;
       try { r = await check(t.accountId, t.platform, t.result); } catch (e) { r = { state: 'unknown', note: String(e.message || e).slice(0, 160) }; }
-      const at = Date.now(), name = path.basename(it.path);
+      const at = Date.now(), name = nameOf(it);
       c.at = at; c.note = String(r.note || '').slice(0, 300); c.tries = (c.tries || 0) + 1; n++;
       if (r.state === 'ok') c.state = 'ok';
       else if (r.state === 'processing') {
@@ -198,4 +217,4 @@ function start(dir, opts = {}) {
 }
 const stop = () => clearInterval(timer);
 
-module.exports = { start, stop, load, tick, list, pending, add, remove, runNow, retryFailed, verifyDue, checkNow, setVerify: (fn) => { verify = fn; } };
+module.exports = { nameOf, drafts, addDraft, dropDraft, start, stop, load, tick, list, pending, add, remove, runNow, retryFailed, verifyDue, checkNow, setVerify: (fn) => { verify = fn; } };

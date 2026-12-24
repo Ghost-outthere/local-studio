@@ -15,12 +15,13 @@ async function viewHome() {
       act('image', 'Make a picture', 'Describe it and ComfyUI draws it', () => makeModal(), 'make'),
       act('film', 'Make a short', 'A topic becomes a narrated video', () => go('shorts'), 'short'),
       act('edit', 'Edit a photo', 'Change, enlarge or animate one', () => pickPhoto(), 'photo'),
+      S.settings?.screenAsk === false ? null : act('frame', 'Ask about your screen', `Draw a box around anything · ${keyName(S.settings?.screenHotkey || 'Super+Shift+Q')}`, () => api('quick:snip', { aside: true }).catch((e) => toast(cleanErr(e), 'err')), 'screen'),
       act('clock', 'Schedule a task', 'Have a model work on its own', () => go('schedules'), 'task')),
     setup, live, recent);
   const el = live;
   const draw = async () => {
     const quiet = (p, d) => p.catch(() => d);
-    const [gpu, queue, sched, gal, digest] = await Promise.all([quiet(api('gpu:status'), null), quiet(api('queue:list'), []), quiet(api('schedules:list'), []), quiet(api('gallery:list', { limit: 24 }), { items: [] }), quiet(api('digest:list'), [])]);
+    const [gpu, queue, sched, gal, digest, drafts] = await Promise.all([quiet(api('gpu:status'), null), quiet(api('queue:list'), []), quiet(api('schedules:list'), []), quiet(api('gallery:list', { limit: 24 }), { items: [] }), quiet(api('digest:list'), []), quiet(api('queue:drafts'), [])]);
     if (!el.isConnected) return;
     const title = (id) => S.chats.find((c) => c.id === id)?.title || 'A chat';
     const line = (text, sub, run, key) => h('button', { class: 'homeline', dataset: { homeLine: key || '' }, onclick: run }, h('span', { class: 'grow' }, text), sub ? h('span', { class: 'faint' }, sub) : null, icon('right', 13));
@@ -29,18 +30,19 @@ async function viewHome() {
     const failed = queue.filter((q) => q.targets.some((t) => ['failed', 'missed', 'unknown'].includes(t.status))).length;
     const needs = [...S.approvals.map((a) => line(`OK to use ${prettyTool(a.name)}?`, title(a.chatId).slice(0, 28), () => openChat(a.chatId), 'approval')),
       failed ? line(`${failed} post${failed === 1 ? '' : 's'} did not go out`, 'Post queue', () => go('queue'), 'failed') : null,
+      drafts.length ? line(`${drafts.length} clip${drafts.length === 1 ? ' waits' : 's wait'} for your OK`, 'Post queue', () => go('queue'), 'drafts') : null,
       S.auditFlagged ? line(`${S.auditFlagged} action${S.auditFlagged === 1 ? '' : 's'} worth a look`, 'Audit', () => go('audit'), 'audit') : null,
       S.update?.status === 'ready' ? line(`Update ${S.update.version} is ready`, 'Settings', () => go('settings'), 'update') : null].filter(Boolean);
     // running now
     const making = gpu?.making, waits = gpu?.waiting || [], jobs = (gpu?.jobs || []).filter((j) => ['waiting', 'queued', 'running'].includes(j.status));
-    const now = [making ? h('button', { class: 'homeline', style: { display: 'block' }, dataset: { homeLine: 'making' }, onclick: () => (making.chatId === 'short' ? go('shorts') : making.chatId && openChat(making.chatId)) }, h('div', { class: 'one' }, making.about), progressEl(making)) : null,
-      ...waits.map((w) => line(w.prompt || w.about, 'Waiting', () => (w.chatId === 'short' ? go('shorts') : w.chatId && openChat(w.chatId)), 'waiting')),
+    const now = [making ? h('button', { class: 'homeline', style: { display: 'block' }, dataset: { homeLine: 'making' }, onclick: () => (making.chatId === 'short' ? go('shorts') : making.chatId === 'music' ? go('music') : making.chatId && openChat(making.chatId)) }, h('div', { class: 'one' }, making.about), progressEl(making)) : null,
+      ...waits.map((w) => line(w.prompt || w.about, 'Waiting', () => (w.chatId === 'short' ? go('shorts') : w.chatId === 'music' ? go('music') : w.chatId && openChat(w.chatId)), 'waiting')),
       ...[...S.running].filter((id) => id !== making?.chatId && !waits.some((w) => w.chatId === id)).map((id) => line(title(id), 'Replying', () => openChat(id), 'reply')),
       ...jobs.slice(0, 5).map((j) => line(j.title, j.status === 'running' ? (j.progress != null ? j.progress + '%' : 'Running') : 'Waiting', () => $('#gpuChip')?.click(), 'job')),
       gpu?.session && !making ? h('div', { class: 'row', dataset: { homeLine: 'session' } }, h('span', { class: 'grow' }, 'ComfyUI is ready for the next picture'), h('button', { class: 'btn sm', onclick: async () => { await api('gpu:free', {}); draw(); } }, 'Free the card now')) : null].filter(Boolean);
     const whenAt = (t) => new Date(t).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
     const next = [...sched.filter((s) => s.enabled && s.nextRun).map((s) => ({ t: s.nextRun, el: () => line(s.name, whenAt(s.nextRun), () => go('schedules'), 'task') })),
-      ...queue.filter((q) => q.targets.some((t) => t.status === 'waiting')).map((q) => ({ t: Number(q.when) || 0, el: () => line(String(q.path || '').split(/[\\/]/).pop() || 'A post', whenAt(Number(q.when)), () => go('queue'), 'post') }))].sort((a, b) => a.t - b.t).slice(0, 4).map((x) => x.el());
+      ...queue.filter((q) => q.targets.some((t) => t.status === 'waiting')).map((q) => ({ t: Number(q.when) || 0, el: () => line(q.name || String(q.path || '').split(/[\\/]/).pop() || 'A post', whenAt(Number(q.when)), () => go('queue'), 'post') }))].sort((a, b) => a.t - b.t).slice(0, 4).map((x) => x.el());
     const news = digest.filter((d) => !d.seen).slice(0, 3).map((d) => line(d.name, d.error ? 'Failed' : 'Finished', () => openChat(d.chatId), 'digest'));
     clear(live).append(card('Needs you', 'needs', needs, 'Nothing is waiting for you.'), card('Running now', 'now', now, 'Nothing is running.'), card('Coming up', 'next', next, 'No tasks or posts are planned.'));
     if (news.length) live.append(card('Finished tasks', 'news', news, ''));
@@ -60,17 +62,18 @@ async function viewHome() {
   homeT = setInterval(() => { if (!el.isConnected || S.view !== 'home') return clearInterval(homeT); if (!document.hidden) draw(); }, 3000);
 }
 // describe a picture or video without knowing about /image
-function makeModal() {
-  const say = h('textarea', { rows: 4, placeholder: 'Describe it, for example: a red fox in fresh snow at sunrise', dataset: { makePrompt: '1' } });
+function makeModal(start = '') {
+  const say = h('textarea', { rows: 4, value: typeof start === 'string' ? start : '', placeholder: 'Describe it, for example: a red fox in fresh snow at sunrise', dataset: { makePrompt: '1' } });
   const kind = h('select', { dataset: { makeKind: '1' } }, h('option', { value: 'image' }, 'Picture'), h('option', { value: 'video' }, 'Video (takes 10 to 30 minutes)'));
   const shape = h('select', { dataset: { makeShape: '1' } }, [['1024x1024', 'Square'], ['832x1216', 'Tall'], ['1216x832', 'Wide']].map(([v, l]) => h('option', { value: v }, l)));
   const count = h('select', { dataset: { makeCount: '1' }, 'aria-label': 'How many' }, h('option', { value: '1' }, 'One'), h('option', { value: '4' }, 'Four to choose from'));
   kind.onchange = () => { shape.style.display = count.style.display = kind.value === 'video' ? 'none' : ''; };
-  modal({ title: 'Make a picture or video', body: h('div', { style: { display: 'grid', gap: '10px' } }, say, h('div', { class: 'row', style: { gap: '8px' } }, kind, shape, count)), buttons: [{ label: 'Cancel' }, { label: 'Make it', primary: true, onclick: async () => {
+  const who = castChips(say, castIO);
+  modal({ title: 'Make a picture or video', body: h('div', { style: { display: 'grid', gap: '10px' } }, say, who.el, h('div', { class: 'row', style: { gap: '8px' } }, kind, shape, count)), buttons: [{ label: 'Cancel' }, { label: 'Make it', primary: true, onclick: async () => {
     if (!say.value.trim()) { toast('Describe it first.', 'err'); return false; }
     if (S.settings.comfyEnabled === false) { toast('ComfyUI is turned off in Settings.', 'err'); return false; }
     const c = await api('chats:create', { model: S.settings.defaultModel || S.settings.recentModels?.[0] || chatModels()[0]?.name || '' }), [w, ht] = shape.value.split('x').map(Number);
-    await api('image:generate', { chatId: c.id, prompt: say.value.trim(), kind: kind.value, ...(kind.value === 'image' ? { width: w, height: ht, count: Number(count.value) } : {}) });
+    await api('image:generate', { chatId: c.id, prompt: say.value.trim(), kind: kind.value, cast: who.ids(), ...(kind.value === 'image' ? { width: w, height: ht, count: Number(count.value) } : {}) });
     await refreshChats(); await openChat(c.id);
   } }] });
 }

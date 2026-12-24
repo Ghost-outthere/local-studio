@@ -8,7 +8,18 @@ const QPRIV = {
   facebook: [['draft', 'Unpublished (Page admins only)'], ['public', 'Public']],
 };
 // the half-written post is kept while you look at other screens
-const QForm = { open: false, path: '', when: '', about: '', model: '', sel: {} };
+const QForm = { open: false, path: '', when: '', about: '', model: '', sel: {}, title: '', from: '' };
+let qLast = null, qFormEl = null; // the last post you approved: the next clip starts with the same accounts, a day later
+// what an account's fields start with: private where that is possible, and the name of the clip when it has one
+const qFresh = (a) => { const t = QForm.title; return a.platform === 'youtube' ? { privacy: 'private', title: t.slice(0, 100) } : a.platform === 'tiktok' ? { privacy: 'SELF_ONLY', title: t } : a.platform === 'facebook' ? { visibility: 'draft', title: t } : { caption: t }; };
+// a finished clip becomes a post that is filled in for you. Nothing goes out before you approve it.
+async function qSetUp(d, accounts) {
+  if (!accounts.length) return toast('Connect YouTube, TikTok, Facebook or Instagram first, on the Connectors screen.', 'err');
+  const next = qLast ? qLast.when + 86400000 : 0;
+  Object.assign(QForm, { open: true, title: d.name, from: d.from, path: `${S.dataDir}\\images\\${d.file}`, about: [d.name, d.about].filter(Boolean).join('\n'), when: qLocal(next > Date.now() ? next : Date.now() + 3600000), sel: {} });
+  for (const a of accounts) if (qLast?.sel[a.id]) QForm.sel[a.id] = { ...qFresh(a), ...qLast.sel[a.id], ...(d.from === qLast.from ? {} : { made_for_kids: undefined }) };
+  await viewQueue(); $('[data-q-form]')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+}
 
 const qLocal = (ms) => { const d = new Date(ms); return new Date(ms - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
 const qWhen = (ms) => new Date(ms).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -19,7 +30,7 @@ function qAccountBox(a) {
   const f = QForm.sel[a.id];
   const box = h('div', { style: { border: '1px solid var(--border)', borderRadius: '10px', padding: '10px 12px', display: 'grid', gap: '8px' } });
   const head = h('label', { class: 'row', style: { cursor: 'pointer' } },
-    h('input', { type: 'checkbox', checked: f ? true : false, onchange: (e) => { if (e.target.checked) QForm.sel[a.id] = a.platform === 'youtube' ? { privacy: 'private' } : a.platform === 'tiktok' ? { privacy: 'SELF_ONLY' } : a.platform === 'facebook' ? { visibility: 'draft' } : {}; else delete QForm.sel[a.id]; viewQueue(); } }),
+    h('input', { type: 'checkbox', checked: f ? true : false, onchange: (e) => { if (e.target.checked) QForm.sel[a.id] = qFresh(a); else delete QForm.sel[a.id]; viewQueue(); } }),
     h('span', { class: 'pill' }, QKIND[a.platform]), h('b', {}, a.label));
   box.append(head);
   if (!f) return box;
@@ -38,7 +49,7 @@ function qAccountBox(a) {
 function qForm(accounts) {
   const models = chatModels().filter((m) => !String(m.name).startsWith('comfy::'));
   if (!models.some((m) => m.name === QForm.model)) QForm.model = (models.find((m) => m.name === pickDefaultModel()) || models[0])?.name || ''; // your usual model, as for a new chat
-  const pick = h('button', { class: 'btn', onclick: async () => { const p = await api('queue:pickFile'); if (p) { QForm.path = p; viewQueue(); } } }, icon('folder', 13), QForm.path ? 'Change video' : 'Choose a video');
+  const pick = h('button', { class: 'btn', onclick: async () => { const p = await api('queue:pickFile'); if (p) { Object.assign(QForm, { path: p, title: '', from: '' }); viewQueue(); } } }, icon('folder', 13), QForm.path ? 'Change video' : 'Choose a video');
   const about = h('textarea', { rows: 2, placeholder: 'What happens in this video? The model writes titles and captions from this (it cannot watch the file).', style: { width: '100%' }, oninput: (e) => (QForm.about = e.target.value) });
   about.value = QForm.about;
   const chosen = () => accounts.filter((a) => QForm.sel[a.id]);
@@ -67,17 +78,18 @@ function qForm(accounts) {
     const at = now ? Date.now() : new Date(QForm.when).getTime();
     if (!at) return toast('Choose a date and time.', 'err');
     const vis = (a) => (a.platform === 'instagram' ? 'public' : QPRIV[a.platform].find((o) => o[0] === (QForm.sel[a.id].privacy || QForm.sel[a.id].visibility))?.[1]);
-    const summary = `${qName(QForm.path)} will be uploaded ${now ? 'now' : 'on ' + qWhen(at)} to: ${list.map((a) => `${QKIND[a.platform]} “${a.label}” (${vis(a)})`).join('; ')}.`;
+    const summary = `${QForm.title ? `“${QForm.title}”` : qName(QForm.path)} will be uploaded ${now ? 'now' : 'on ' + qWhen(at)} to: ${list.map((a) => `${QKIND[a.platform]} “${a.label}” (${vis(a)})`).join('; ')}.`;
     if (!(await confirmBox(now ? 'Post this now?' : 'Approve this post?', summary, now ? 'Post now' : 'Approve and queue', false))) return;
     try {
       await api('queue:add', { post: { path: QForm.path, when: at, targets: list.map((a) => ({ accountId: a.id, fields: QForm.sel[a.id] })) } });
-      Object.assign(QForm, { open: false, path: '', when: '', about: '', sel: {} });
+      qLast = { when: at, from: QForm.from, sel: Object.fromEntries(list.map((a) => { const { privacy, visibility, made_for_kids } = QForm.sel[a.id]; return [a.id, JSON.parse(JSON.stringify({ privacy, visibility, made_for_kids }))]; })) };
+      Object.assign(QForm, { open: false, path: '', when: '', about: '', sel: {}, title: '', from: '' });
       toast(now ? 'Uploading. This can take a few minutes.' : 'Queued.');
     } catch (e) { toast(cleanErr(e), 'err'); }
     viewQueue();
   };
-  return h('div', { class: 'card', style: { display: 'grid', gap: '12px' } },
-    h('div', { class: 'row' }, pick, h('span', { class: 'faint', title: QForm.path }, QForm.path ? qName(QForm.path) : 'No video chosen')),
+  return h('div', { class: 'card', dataset: { qForm: '1' }, style: { display: 'grid', gap: '12px' } },
+    h('div', { class: 'row' }, pick, h('span', { class: 'faint', title: QForm.path }, QForm.path ? QForm.title || qName(QForm.path) : 'No video chosen')),
     h('b', {}, 'Accounts'), ...accounts.map(qAccountBox),
     about, h('div', { class: 'row', style: { flexWrap: 'wrap' } }, qSelect(models.map((m) => [m.name, m.name]), QForm.model, (v) => (QForm.model = v)), draft),
     h('div', { class: 'row', style: { flexWrap: 'wrap' } }, h('span', { class: 'faint', style: { whiteSpace: 'nowrap' } }, 'Post at'), when,
@@ -112,11 +124,11 @@ function qCard(it) {
   const again = it.targets.filter((t) => ['failed', 'missed', 'unknown', 'waiting'].includes(t.status));
   const run = async () => {
     const tried = again.some((t) => t.status === 'failed' || t.status === 'unknown');
-    if (!(await confirmBox('Post now?', `${qName(it.path)} will be uploaded now to: ${again.map((t) => `${QKIND[t.platform]} “${t.label}”`).join('; ')}.${tried ? ' A try has already failed or been cut off: check those accounts first so it does not post twice.' : ''}`, 'Post now', false))) return;
+    if (!(await confirmBox('Post now?', `${it.name || qName(it.path)} will be uploaded now to: ${again.map((t) => `${QKIND[t.platform]} “${t.label}”`).join('; ')}.${tried ? ' A try has already failed or been cut off: check those accounts first so it does not post twice.' : ''}`, 'Post now', false))) return;
     try { await api('queue:run', { id: it.id }); } catch (e) { toast(cleanErr(e), 'err'); }
   };
   return h('div', { class: 'card qitem', style: { display: 'grid', gap: '8px' } },
-    h('div', { class: 'row' }, h('div', { style: { flex: 1, minWidth: 0 } }, h('b', { title: it.path }, qName(it.path)), h('div', { class: 'faint', style: { fontSize: '12.5px' } }, qWhen(it.when))),
+    h('div', { class: 'row' }, h('div', { style: { flex: 1, minWidth: 0 } }, h('b', { title: it.path }, it.name || qName(it.path)), h('div', { class: 'faint', style: { fontSize: '12.5px' } }, qWhen(it.when))),
       again.length && !busy ? h('button', { class: 'btn sm', onclick: run }, 'Post now') : null,
       it.targets.some((t) => t.status === 'posted' && t.check) ? h('button', { class: 'btn sm ghost', title: 'Look the post up on the account again', onclick: async () => { try { await api('queue:check', { id: it.id }); } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Check again') : null,
       busy ? null : h('button', { class: 'btn sm ghost', onclick: async () => { if (await confirmBox('Remove from the queue?', 'The video file stays on your PC, and anything already posted stays posted.', 'Remove')) { await api('queue:remove', { id: it.id }); viewQueue(); } } }, 'Remove')),
@@ -127,12 +139,13 @@ function qCard(it) {
 }
 
 let qDraw = 0;
-async function viewQueue() {
+// live: something changed by itself, so the form you may be typing in stays the same one
+async function viewQueue(live) {
   const mine = ++qDraw;
-  const [items, social, held] = await Promise.all([api('queue:list'), api('social:status'), api('pause:get')]);
+  const [items, social, held, drafts] = await Promise.all([api('queue:list'), api('social:status'), api('pause:get'), api('queue:drafts')]);
   if (mine !== qDraw || S.view !== 'queue') return;
   const scroll = $('#main .page')?.scrollTop || 0;
-  const accounts = social.accounts;
+  const accounts = social.accounts, kept = live && QForm.open && qFormEl?.isConnected ? qFormEl : null, typing = kept?.contains(document.activeElement) ? document.activeElement : null;
   const holdBtn = h('button', { class: 'btn' + (held.queue ? ' primary' : ''), title: held.queue ? 'Let waiting posts go out again' : 'Hold every waiting post without removing any', onclick: async () => { await api('pause:set', { queue: !held.queue }); } }, held.queue ? 'Resume posting' : 'Pause posting');
   const el = page('Post queue', 'Choose a video, approve what will be posted and when, and A. I. Studio uploads it.',
     h('div', { class: 'row' }, items.some((it) => it.targets.some((t) => t.status === 'failed')) ? h('button', { class: 'btn', dataset: { retryfailed: '1' }, title: 'Post every failed one again', onclick: async () => {
@@ -142,16 +155,18 @@ async function viewQueue() {
       viewQueue();
     } }, 'Retry failed') : null, accounts.length ? holdBtn : null, accounts.length && !held.queue ? h('button', { class: 'btn', dataset: { pausehour: '1' }, title: 'Hold posting and scheduled tasks for an hour, then carry on by themselves', onclick: async () => { await api('pause:set', { minutes: 60 }); } }, 'Pause for an hour') : null, !QForm.open && accounts.length ? h('button', { class: 'btn primary', onclick: () => { QForm.open = true; if (!QForm.when) QForm.when = qLocal(Date.now() + 3600000); viewQueue(); } }, icon('plus', 14), 'Add a post') : null));
   const body = $('.page-in', el);
-  if (held.queue) body.append(h('div', { class: 'notice', dataset: { held: '1' }, style: { margin: '0 0 12px' } }, 'Posting is paused' + (held.until ? ` until ${new Date(held.until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}, then it resumes by itself` : '') + '. Nothing goes out until ' + (held.until ? 'then or until ' : '') + 'you resume. A post that comes due meanwhile goes out when you resume, unless it is then more than hour late. Then it is held for you to choose. An upload that had already started will finish.'));
+  if (held.queue) body.append(h('div', { class: 'notice', dataset: { held: '1' }, style: { margin: '0 0 12px' } }, 'Posting is paused' + (held.until ? ` until ${new Date(held.until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}, then it resumes by itself` : '') + '. Nothing goes out until ' + (held.until ? 'then or until ' : '') + 'you resume. A post that comes due meanwhile goes out when you resume, unless it is then more than an hour late. Then it is held for you to choose. An upload that had already started will finish.'));
   body.append(h('div', { class: 'hint', style: { margin: '0 0 12px' } }, S.settings.trayMode
-    ? 'Posts go out only while this PC is on and A. I. Studio is running. Closing the window keeps it running in the tray while posts are waiting. A post more than hour late is held for you instead.'
-    : 'Posts go out only while A. I. Studio is open: “Keep running in the tray” is off in Settings. A post more than hour late is held for you instead.'));
+    ? 'Posts go out only while this PC is on and A. I. Studio is running. Closing the window keeps it running in the tray while posts are waiting. A post more than an hour late is held for you instead.'
+    : 'Posts go out only while A. I. Studio is open: “Keep running in the tray” is off in Settings. A post more than an hour late is held for you instead.'));
   if (!accounts.length) body.append(emptyState('No accounts connected', 'Connect YouTube, TikTok, Facebook or Instagram first.', h('button', { class: 'btn primary', onclick: () => go('connectors') }, 'Open Connectors')));
-  else if (QForm.open) body.append(qForm(accounts));
+  else if (QForm.open) { body.append(qFormEl = kept || qForm(accounts)); typing?.focus({ preventScroll: true }); }
+  if (drafts.length) body.append(h('h3', {}, 'Waiting for your OK'), h('div', { class: 'hint', style: { margin: '0 0 10px' } }, 'Clips that were made for you. Nothing is posted until you set up a post and approve it.'),
+    clipsWaiting(drafts, clipIO, { setUp: (d) => qSetUp(d, accounts), drop: async (d) => { try { await api('queue:dropDraft', { id: d.id }); toast('Taken off this list. The clip stays in your Gallery.'); } catch (e) { toast(cleanErr(e), 'err'); } } }));
   const later = items.filter((it) => it.targets.some((t) => t.status !== 'posted'));
   const done = items.filter((it) => it.targets.every((t) => t.status === 'posted')).reverse();
   if (later.length) body.append(h('h3', {}, 'Queue'), ...later.map(qCard));
   if (done.length) body.append(h('h3', {}, 'Posted'), ...done.slice(0, 30).map(qCard));
-  if (accounts.length && !items.length && !QForm.open) body.append(emptyState('Nothing queued', 'Press “Add a post” to schedule your first video.'));
+  if (accounts.length && !items.length && !drafts.length && !QForm.open) body.append(emptyState('Nothing queued', 'Press “Add a post” to schedule your first video.'));
   el.scrollTop = scroll;
 }

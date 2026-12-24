@@ -4,17 +4,29 @@
 <title>Quick ask</title><link rel="stylesheet" href="styles.css">
 <style>
 html,body{margin:0;height:100%;background:transparent;overflow:hidden}
-#q{margin:8px;border:1px solid var(--border);border-radius:16px;background:var(--panel);box-shadow:var(--shadow);display:flex;flex-direction:column;height:calc(100% - 16px);overflow:hidden;color:var(--text);font:14px/1.5 'Segoe UI',system-ui,sans-serif}
-#row{display:flex;gap:8px;padding:12px 14px;align-items:flex-end;-webkit-app-region:drag}
-#in{flex:1;background:transparent;border:0;outline:0;color:var(--text);font:inherit;font-size:16px;resize:none;max-height:120px;-webkit-app-region:no-drag}
-#out{flex:1;overflow:auto;padding:0 16px 8px;white-space:pre-wrap;word-wrap:break-word;display:none}
-#foot{display:none;padding:8px 14px;border-top:1px solid var(--border);gap:8px;align-items:center;font-size:12px;color:var(--muted)}
-#foot button{background:var(--hover);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:4px 10px;cursor:pointer;font:inherit}
-#hint{color:var(--faint);font-size:12px;padding:0 16px 10px}
+#q{margin:8px;border:1px solid var(--border);border-radius:16px;background:var(--panel);box-shadow:var(--shadow);display:flex;flex-direction:column;max-height:calc(100% - 16px);overflow:hidden;color:var(--text);font:14px/1.5 'Segoe UI',system-ui,sans-serif}
+#q [hidden]{display:none!important}
+#pic{display:flex;gap:14px;align-items:flex-start;padding:14px 16px 2px}
+#pic .shot{position:relative;flex:none;max-width:330px;line-height:0}
+#pic img{display:block;max-width:330px;max-height:128px;border-radius:9px;border:1px solid var(--border);background:var(--code)}
+#drop{position:absolute;top:-7px;right:-7px;width:21px;height:21px;padding:0;border-radius:50%;border:1px solid var(--border);background:var(--panel2);color:var(--text);font:14px/1 'Segoe UI',sans-serif;cursor:pointer}
+#asks{display:flex;flex-wrap:wrap;gap:7px}
+#asks button,#foot button{background:var(--hover);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:4px 10px;cursor:pointer;font:inherit;font-size:12.5px}
+#asks button:hover,#foot button:hover{border-color:var(--accent)} #asks button:disabled{opacity:.5;cursor:default}
+#row{display:flex;gap:8px;padding:12px 12px 12px 16px;align-items:flex-end;-webkit-app-region:drag}
+#in{flex:1;background:transparent;border:0;outline:0;color:var(--text);font:inherit;font-size:16px;line-height:1.5;resize:none;min-height:0;max-height:120px;padding:1px 0;-webkit-app-region:no-drag}
+#snip{-webkit-app-region:no-drag}
+#out{flex:1 1 auto;min-height:0;overflow:auto;padding:0 16px 10px;user-select:text}
+#out .you{margin:12px 0 4px;color:var(--muted);font-size:13px;overflow-wrap:anywhere} #out .you:first-child{margin-top:0} #out .bad{color:var(--danger);overflow-wrap:anywhere}
+#out [data-run],#out [data-save]{display:none}
+#foot{display:flex;padding:8px 14px;border-top:1px solid var(--border);gap:8px;align-items:center;font-size:12px;color:var(--muted)}
+#meta{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#hint{color:var(--muted);font-size:12px;padding:0 16px 11px} #hint.warn{color:var(--warn)}
 </style></head>
 <body data-theme="dark"><div id="q">
-<div id="row"><textarea id="in" rows="1" placeholder="Ask anything…" autofocus spellcheck="false"></textarea></div>
-<div id="hint">Enter to ask · Esc to close · answers use your default model and no tools</div>
-<div id="out"></div>
-<div id="foot"><span id="meta"></span><span style="flex:1"></span><button id="copy">Copy</button><button id="open">Open in A. I. Studio</button></div>
-</div><script src="quick.js"></script></body></html>
+<div id="pic" hidden><div class="shot"><img id="shot" alt="The part of your screen that you ask about"><button id="drop" title="Leave the picture out">×</button></div><div id="asks"></div></div>
+<div id="row"><textarea id="in" rows="1" placeholder="Ask anything…" autofocus spellcheck="false"></textarea><button id="snip" class="icon-btn" title="Draw a box around something on your screen and ask about it"></button></div>
+<div id="hint"></div>
+<div id="out" hidden></div>
+<div id="foot" hidden><span id="meta"></span><button id="stop" hidden>Stop</button><button id="copy">Copy</button><button id="open">Open in A. I. Studio</button></div>
+</div><script src="util.js"></script><script src="quick.js"></script></body></html>

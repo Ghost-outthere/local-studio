@@ -21,23 +21,25 @@ async function editModal(file, op, { chatId = '', source = '' } = {}) {
   const model = h('select', { dataset: { editModel: '1' } }, h('option', { value: '' }, 'Model: automatic'), list.map((p) => h('option', { value: p.id }, p.label)));
   const pic = h('img', { class: 'galbig', style: { maxHeight: '34vh' }, alt: source || 'The picture' });
   api(op === 'continue' ? 'clips:last' : 'image:get', { file }).then((u) => { u ? pic.src = u : pic.remove(); }).catch(() => {});
+  const who = op === 'edit' ? castChips(say, castIO) : null;
   let dlg = null; const pad = op === 'edit' ? paintBox(pic, say, (t) => { const b = dlg?.box.querySelector('.modal-foot .primary'); if (b) b.textContent = t; }) : null;
-  dlg = modal({ wide: !!pad, title: CHANGE[op].title, body: h('div', { style: { display: 'grid', gap: '10px' } }, pad ? pad.box : pic, say, list.length > 1 ? model : null,
+  dlg = modal({ wide: !!pad, title: CHANGE[op].title, body: h('div', { style: { display: 'grid', gap: '10px' } }, pad ? pad.box : pic, say, who?.el, list.length > 1 ? model : null,
     h('div', { class: 'faint', style: { fontSize: '12.5px' } }, CHANGE[op].note)),
   buttons: [{ label: 'Cancel' }, { label: CHANGE[op].go, primary: true, onclick: async () => {
-    try { await startEdit(file, op, say.value.trim(), model.value, chatId, pad?.ready()); } catch (e) { toast(cleanErr(e), 'err'); return false; }
+    try { await startEdit(file, op, say.value.trim(), model.value, chatId, { ...pad?.ready(), cast: who?.ids() }); } catch (e) { toast(cleanErr(e), 'err'); return false; }
   } }] });
 }
 // ---- the clip editor in this window ----
 const clipPartOf = (p) => (p.file ? { file: p.file } : { path: p.path });
 const clipIO = {
-  ownLabel: 'Add from this PC', ref: clipPartOf, musicRef: (m) => ({ path: m.path }),
+  ownLabel: 'Add from this PC', ref: clipPartOf, musicRef: (m) => (m.song ? { song: m.song } : { path: m.path }),
   ready: () => api('clips:ready'), info: (p) => api('clips:info', { part: clipPartOf(p) }), strip: (p) => api('clips:strip', { part: clipPartOf(p) }), src: async (p) => p.url,
   hear: (p) => api('clips:hear', { part: { ...clipPartOf(p), from: p.from, to: p.to } }), make: (spec) => api('clips:make', { spec }), stop: () => api('clips:stop'),
-  own: () => api('clips:pick'), music: () => api('clips:pickMusic'), list: (offset) => api('gallery:list', { kind: 'video', offset, limit: 40 }), thumb: (file) => api('gallery:thumb', { file }),
+  own: () => api('clips:pick'), music: (use) => songChoice(songIO, use), list: (offset) => api('gallery:list', { kind: 'video', offset, limit: 40 }), thumb: (file) => api('gallery:thumb', { file }),
   voices: () => api('say:voices'), speak: (ask) => api('say:speak', ask), sound: (id) => api('say:sound', { id }), write: (ask) => api('say:write', ask),
+  follow: (p, shape) => api('clips:follow', { part: { ...clipPartOf(p), from: p.from, to: p.to, pos: p.pos }, shape }), batch: (ask) => api('clips:batch', ask), drafts: () => go('queue'),
   known: (p) => api('moments:known', { part: clipPartOf(p) }), moments: (p) => api('moments:find', { part: clipPartOf(p) }),
-  queue: (r) => { Object.assign(QForm, { open: true, path: `${S.dataDir}\\images\\${r.file}`, about: QForm.about || r.name }); go('queue'); },
+  queue: (r) => { Object.assign(QForm, { open: true, path: `${S.dataDir}\\images\\${r.file}`, about: QForm.about || r.name, title: '', from: '' }); go('queue'); },
   gallery: (r) => galleryViewer({ file: r.file, kind: 'video', prompt: r.name, w: r.w, h: r.h, secs: r.secs, op: 'clip', when: Date.now(), size: 0 }),
 };
 function viewClips() {
@@ -45,10 +47,23 @@ function viewClips() {
   page('Clip editor', 'Cut a video, join several, make it upright, and add captions or music. Your own videos are never changed.', null, box);
   clipEditor(box, clipIO);
 }
+// ---- your own music ----
+const songIO = {
+  state: () => api('music:state'), make: (ask) => api('music:make', ask), again: (id) => api('music:again', { id }), stop: () => api('music:stop'), name: (id, name) => api('music:name', { id, name }), drop: (id) => api('music:delete', { id }), sound: (id) => api('music:sound', { id }),
+  saveLabel: 'Save a copy', save: async (m) => { const p = await api('music:save', { id: m.id }); if (p) toast('Saved as ' + p.split(/[\\/]/).pop()); }, ownLabel: 'Choose a file from this PC', own: () => api('clips:pickMusic'),
+};
+// ---- your own characters ----
+const castIO = {
+  list: () => api('cast:list'), add: (ask) => api('cast:add', ask), look: (ask) => api('cast:look', ask), edit: (id, p) => api('cast:edit', { id, ...p }), drop: (id) => api('cast:delete', { id }), pic: (id) => api('cast:pic', { id }),
+  source: (file) => api('image:get', { file }), thumb: (file) => api('gallery:thumb', { file }), recent: async () => (await api('gallery:list', { kind: 'image', limit: 30 })).items, ownLabel: 'Use a photo from this PC', own: () => pickPhoto(true),
+  picture: (name) => makeModal(name + ' '), short: (c) => castShort(c, shortIO, () => go('shorts')),
+};
+function viewMusic() { const box = h('div'); page('Music', 'Say what it should be like, and a model on this PC plays it. Use it in your shorts and clips, or save it.', null, box); songMaker(box, songIO); }
+function onMusicEvent(s) { songLive?.(s); if (s.done && !s.done.stopped && !$('[data-song-maker]')) toast(s.done.ok ? 'Your music is ready.' : s.done.error, s.done.ok ? '' : 'err'); }
 // ---- a topic becomes a short ----
 const shortIO = {
   state: () => api('shorts:state'), save: (patch) => api('shorts:save', { patch }), fresh: () => api('shorts:new'), write: () => api('shorts:write', {}), draw: (id) => api('shorts:draw', { id }), listen: (id) => api('shorts:listen', { id }), make: () => api('shorts:make', {}), stop: () => api('shorts:stop'),
-  voices: () => api('say:voices'), sound: (id) => api('say:sound', { id }), thumb: (file) => api('gallery:thumb', { file }), models: () => chatModels(), music: () => api('clips:pickMusic'),
+  voices: () => api('say:voices'), sound: (id) => api('say:sound', { id }), thumb: (file) => api('gallery:thumb', { file }), models: () => chatModels(), music: (use) => songChoice(songIO, use), cast: castIO,
   ownPic: () => pickPhoto(true), setPic: (id, file) => api('shorts:pic', { id, file }), pic: (file) => galleryViewer({ file, kind: 'image', prompt: '', when: Date.now() }),
   view: clipIO.gallery, queue: clipIO.queue, edit: (r) => openInClips({ file: r.file, prompt: r.name }),
 };
@@ -66,6 +81,7 @@ function onShortEvent(e) {
 function onClipEvent(e) {
   clipLive?.(e);
   if (!e.busy && e.kind === 'moments' && S.view !== 'clips' && e.result && !e.result.stopped) toast(e.result.ok ? 'The best moments are ready in the Clip editor.' : e.result.error, e.result.ok ? '' : 'err');
+  if (!e.busy && e.kind === 'batch') { if (S.view === 'gallery') GalleryState.fresh?.(); if (S.view !== 'clips' && e.result && !e.result.stopped) toast(e.result.ok ? `${e.result.made.length} clip${e.result.made.length === 1 ? ' is' : 's are'} ready. They wait in the Post queue for your OK.` : e.result.error, e.result.ok ? '' : 'err'); }
   if (e.busy || e.kind !== 'make') return;
   if (S.view === 'gallery') GalleryState.fresh?.();
   if (S.view !== 'clips' && e.result && !e.result.stopped) toast(e.result.ok ? 'Your clip is ready. It is in the Gallery.' : e.result.error, e.result.ok ? '' : 'err');

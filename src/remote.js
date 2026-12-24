@@ -123,12 +123,42 @@ function uploaded(id) {
   return f;
 }
 // a piece for the clip editor: a video in the Gallery, or one this phone sent
-const clipPart = (p) => ({ ...(p?.file ? { file: path.basename(String(p.file)) } : { path: uploaded(p?.upload) }), name: clip(p?.name, 120), from: p?.from, to: p?.to, pos: p?.pos, caps: Array.isArray(p?.caps) ? p.caps.slice(0, 400) : [] });
+const clipPart = (p) => ({ ...(p?.file ? { file: path.basename(String(p.file)) } : { path: uploaded(p?.upload) }), name: clip(p?.name, 120), from: p?.from, to: p?.to, pos: p?.pos, follow: !!p?.follow, caps: Array.isArray(p?.caps) ? p.caps.slice(0, 400) : [] });
 function sentSound(id) { const f = path.join(uploads(), path.basename(need(id, 'The music'))); if (!SOUND.test(f) || !fs.existsSync(f)) throw new Refused(400, 'That music is not on the PC any more. Choose it again.'); return f; }
-let clipFromPhone = false, momentsFromPhone = false, shortFromPhone = false;
+let clipFromPhone = false, momentsFromPhone = false, batchFromPhone = false, shortFromPhone = false, musicFromPhone = false;
+const cut = (b) => (b && typeof b === 'object' ? { x: Number(b.x) || 0, y: Number(b.y) || 0, w: Number(b.w) || 0, h: Number(b.h) || 0 } : undefined), only = (l) => (Array.isArray(l) ? { cast: l.slice(0, 100).map(String) } : {});
+const capsLook = (c) => (c && typeof c === 'object' ? { look: c.look, place: c.place, size: c.size } : {});
 const pictures = (a) => (Array.isArray(a) ? a : []).filter((b) => typeof b === 'string' && /^(iVBORw0KGgo|\/9j\/)[A-Za-z0-9+/=]*$/.test(b)).slice(0, 4);
 
-const prefsOf = (p) => Object.fromEntries(KINDS.map((k) => [k, wantsKind(p, k)]));
+// a message from the phone. fresh: a chat that was begun on the phone while the PC was away; it gets the id it has there
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/, sending = new Map();
+async function sendNow({ chatId, text, images, model, fileIds, fresh }, msgId) {
+  if (fresh && UUID.test(chatId) && !deps.chat(chatId)) {
+    if ((await deps.call('chats:deleted')).some((c) => c.id === chatId)) throw new Refused(404, 'That chat was deleted on the PC.');
+    const s = deps.settings(); await deps.call('chats:create', { id: chatId, model: pictures(images).length ? 'auto' : s.defaultModel || s.recentModels?.[0] || String(model || '') }); // with a picture Auto finds a model that can see
+  }
+  if (fresh) model = undefined; // the PC's own choice, as for any new chat
+  if (msgId && chatOf(chatId).messages.some((m) => m.id === msgId)) return true; // it had arrived; only the answer to the phone was lost
+  chatOf(chatId);
+  if (deps.runningIds().includes(chatId)) throw new Refused(409, 'This chat is still busy. Let it finish, or press Stop.');
+  const t = String(text || ''), pics = pictures(images);
+  const ids = (Array.isArray(fileIds) ? fileIds : []).slice(0, 4).map((x) => sentFile(x));
+  if (!t.trim() && !pics.length && !ids.length) throw new Refused(400, 'Write something first.');
+  // “/image a red fox”, and anything said to a video model, is for ComfyUI, as on the PC
+  const videoModel = String(model || chatOf(chatId).model).startsWith('comfy::'), im = !pics.length && !ids.length && (t.trim().match(/^\/(image|video)\s+([\s\S]+)$/i) || (videoModel && !/^\s*\//.test(t) && ['', 'video', t]));
+  if (im) {
+    const kind = im[1].toLowerCase();
+    await deps.call('image:generate', { chatId, msgId, prompt: im[2].trim(), kind, ...(kind === 'video' && videoModel ? { preset: String(model || chatOf(chatId).model).slice(7) } : {}) });
+  } else {
+    const read = ids.length ? await deps.call('files:read', { paths: ids }) : { files: [] };
+    await deps.call('chat:send', { chatId, msgId, text: t, images: pics, files: read.files, model: model ? String(model) : undefined, without: without() });
+    for (const f of ids) fs.rmSync(f, { force: true });
+  }
+  phoneRuns.set(chatId, Date.now()); deps.external(chatId);
+  return true;
+}
+
+const prefsOf = (p) => ({ ...Object.fromEntries(KINDS.map((k) => [k, wantsKind(p, k)])), buttons: p?.buttons !== false }); // buttons: answer a request in the alert itself
 
 // the graphics card, when Colibri is not there to report it
 let smi = { at: 0, v: null };
@@ -151,7 +181,7 @@ async function updateInfo() {
   return { status: u.status, current: u.current, version: u.version, percent: u.percent || 0, checked: u.checked || 0, error: clip(u.error, 160), busy: { replies: deps.runningIds().length, uploading } };
 }
 const routes = {
-  state: async () => ({ version: deps.version, running: deps.runningIds(), approvals: approvals(), live: Object.fromEntries(live), shell: !shellBlocked() }),
+  state: async () => ({ version: deps.version, edition: edition(), running: deps.runningIds(), approvals: approvals(), live: Object.fromEntries(live), shell: !shellBlocked() }),
   // what the PC is busy with, for the phone's status card
   status: async () => {
     const [col, ps, sched, queue] = await Promise.all([deps.call('colibri:status').catch(() => null), deps.call('models:ps').catch(() => []), deps.call('schedules:list').catch(() => []), deps.call('queue:list').catch(() => [])]);
@@ -168,7 +198,7 @@ const routes = {
       version: deps.version, colibri, disk: await deps.call('disk:state').catch(() => null), tailscale: await deps.call('ts:state').catch(() => null), paused: await deps.call('pause:get'), backupHealth: await deps.call('backup:health').catch(() => null), backup: await deps.call('backup:state').then((b) => ({ auto: b.auto, last: b.last, error: !!b.error })).catch(() => null),
       gpu: g ? { name: clip(g.name, 40), util: g.util == null ? null : Math.round(g.util), used: round1(g.used), total: round1(g.total), temp: g.temp == null ? null : Math.round(g.temp), power: g.power == null ? null : Math.round(g.power) } : null,
       loaded: ps.map((m) => clip(m.name, 60)).slice(0, 6),
-      work: { replies: deps.runningIds().length, approvals: deps.approvals().length, tasks: sched.filter((s) => s.enabled).length, nextTask: Number.isFinite(soon) ? soon : 0, posts: waiting.length, nextPost: Number.isFinite(next) ? next : 0 },
+      work: { replies: deps.runningIds().length, approvals: deps.approvals().length, drafts: (await deps.call('queue:drafts').catch(() => [])).length, tasks: sched.filter((s) => s.enabled).length, nextTask: Number.isFinite(soon) ? soon : 0, posts: waiting.length, nextPost: Number.isFinite(next) ? next : 0 },
     };
   },
   chats: async () => [...(await deps.call('chats:list'))].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0)).slice(0, 100).map((c) => ({ id: c.id, title: c.title, model: c.model, auto: !!c.auto, updated: c.updated, preview: c.preview, pinned: !!c.pinned })),
@@ -180,7 +210,7 @@ const routes = {
       if (i >= 0) start = Math.max(0, Math.min(i - 3, n - 60));
     }
     const end = Math.min(n, start + 60);
-    return { id: c.id, title: c.title, model: c.model, auto: !!c.auto, pinned: !!c.pinned, taskId: c.scheduleId || '', messages: c.messages.slice(start, end).map(message), earlier: start, later: n - end };
+    return { id: c.id, title: c.title, model: c.model, auto: !!c.auto, pinned: !!c.pinned, updated: c.updated, taskId: c.scheduleId || '', messages: c.messages.slice(start, end).map(message), earlier: start, later: n - end };
   },
   // rename, pin, delete and the model, from the phone
   chatDelete: async ({ id }) => { chatOf(id); if (deps.runningIds().includes(id)) throw new Refused(409, 'Wait for the reply to finish, or press Stop first.'); await deps.call('chats:delete', { id }); return true; },
@@ -222,25 +252,25 @@ const routes = {
     const pick = (l) => (l || []).map((p) => ({ id: p.id, label: clip(p.label, 40) }));
     return { enabled: !!s && s.enabled !== false, running: !!s?.running, installed: !!s?.installed, image: pick(s?.presets?.image), video: pick(s?.presets?.video), edit: pick(s?.presets?.edit), upscale: pick(s?.presets?.upscale), animate: pick(s?.presets?.animate), continue: pick(s?.presets?.continue) };
   },
-  make: async ({ chatId, prompt, kind, shape, preset, count }) => {
+  make: async ({ chatId, prompt, kind, shape, preset, count, cast }) => {
     const t = String(prompt || '').trim();
     if (!t) throw new Refused(400, 'Describe what to make first.');
     const dims = { square: [1024, 1024], tall: [832, 1216], wide: [1216, 832] }[shape];
     let id = chatId;
     if (id) { chatOf(id); if (deps.runningIds().includes(id)) throw new Refused(409, 'This chat is still busy. Let it finish, or press Stop.'); }
     else { const s = deps.settings(); id = (await deps.call('chats:create', { model: s.defaultModel || s.recentModels?.[0] || '' })).id; }
-    await deps.call('image:generate', { chatId: id, prompt: t, kind: kind === 'video' ? 'video' : 'image', ...(dims && kind !== 'video' ? { width: dims[0], height: dims[1] } : {}), ...(count === 4 ? { count: 4 } : {}), ...(preset ? { preset: String(preset).slice(0, 200) } : {}) });
+    await deps.call('image:generate', { chatId: id, prompt: t, kind: kind === 'video' ? 'video' : 'image', ...(dims && kind !== 'video' ? { width: dims[0], height: dims[1] } : {}), ...(count === 4 ? { count: 4 } : {}), ...(preset ? { preset: String(preset).slice(0, 200) } : {}), ...only(cast) });
     phoneRuns.set(id, Date.now()); deps.external(id);
     return { chatId: id };
   },
   // work on a picture that exists: one the models made, or a photo from this phone
   photoAdd: async ({ image }) => { const [b] = pictures([image]); if (!b) throw new Refused(400, 'Send a JPEG or PNG picture.'); return deps.call('image:import', { data: b }); },
-  edit: async ({ chatId, file, op, prompt, preset, paint }) => {
+  edit: async ({ chatId, file, op, prompt, preset, paint, cast }) => {
     if (!['edit', 'upscale', 'animate', 'continue'].includes(op)) throw new Refused(400, 'Unknown kind of change.');
     if (op !== 'edit') paint = null; try { paint = mask.check(paint); } catch (e) { throw new Refused(400, e.message); }
     if (op === 'edit' && !paint && !String(prompt || '').trim()) throw new Refused(400, 'Say what to change first.');
     if (chatId) { chatOf(chatId); if (deps.runningIds().includes(chatId)) throw new Refused(409, 'This chat is still busy. Let it finish, or press Stop.'); }
-    const r = await deps.call('image:edit', { chatId: chatId || '', file: need(file, 'The picture'), op, prompt: clip(prompt, 2000), ...(paint ? { paint } : {}), ...(preset ? { preset: String(preset).slice(0, 200) } : {}) });
+    const r = await deps.call('image:edit', { chatId: chatId || '', file: need(file, 'The picture'), op, prompt: clip(prompt, 2000), ...(paint ? { paint } : {}), ...(preset ? { preset: String(preset).slice(0, 200) } : {}), ...only(cast) });
     phoneRuns.set(r.chatId, Date.now()); deps.external(r.chatId);
     return r;
   },
@@ -249,9 +279,11 @@ const routes = {
   clipInfo: async ({ part }) => { const { url, ...i } = await deps.call('clips:info', { part: clipPart(part) }); return i; },
   clipStrip: async ({ part }) => deps.call('clips:strip', { part: clipPart(part) }),
   clipHear: async ({ part }) => deps.call('clips:hear', { part: clipPart(part) }),
+  clipFollow: async ({ part, shape }) => deps.call('clips:follow', { part: clipPart(part), shape: String(shape || '') }),
+  clipBatch: async ({ part, count, caps, follow, fit }) => { const r = await deps.call('clips:batch', { part: clipPart(part), count: Number(count) || 4, caps: caps ? capsLook(caps) : false, follow: follow !== false, fit: fit === 'blur' ? 'blur' : 'fill' }); batchFromPhone = true; return r; },
   clipMake: async ({ spec }) => {
     const parts = (Array.isArray(spec?.parts) ? spec.parts : []).slice(0, 30).map(clipPart), m = spec?.music;
-    const r = await deps.call('clips:make', { spec: { parts, shape: spec?.shape, fit: spec?.fit, caps: spec?.caps && typeof spec.caps === 'object' ? { look: spec.caps.look, place: spec.caps.place, size: spec.caps.size } : {}, sound: spec?.sound, name: clip(spec?.name, 200), music: m?.upload ? { path: sentSound(m.upload), volume: m.volume, from: m.from } : null, voice: spec?.voice?.id ? { id: String(spec.voice.id), at: spec.voice.at, volume: spec.voice.volume, captions: spec.voice.captions !== false } : null } });
+    const r = await deps.call('clips:make', { spec: { parts, shape: spec?.shape, fit: spec?.fit, caps: capsLook(spec?.caps), sound: spec?.sound, name: clip(spec?.name, 200), music: m?.song ? { song: String(m.song), volume: m.volume, from: m.from } : m?.upload ? { path: sentSound(m.upload), volume: m.volume, from: m.from } : null, voice: spec?.voice?.id ? { id: String(spec.voice.id), at: spec.voice.at, volume: spec.voice.volume, captions: spec.voice.captions !== false } : null } });
     clipFromPhone = true;
     return r;
   },
@@ -264,7 +296,7 @@ const routes = {
   momentsFind: async ({ part }) => { const r = await deps.call('moments:find', { part: clipPart(part) }); momentsFromPhone = true; return r; },
   // ---- a topic becomes a short. The phone never names a file on the PC: music is one it sent, a picture one in the Gallery ----
   shortState: async () => deps.call('shorts:state'),
-  shortSave: async ({ patch }) => { const p = patch && typeof patch === 'object' ? { ...patch } : {}, m = p.music; delete p.music; if (m === null) p.music = null; else if (m?.upload) p.music = { path: sentSound(m.upload), name: clip(m.name, 120) }; return deps.call('shorts:save', { patch: p }); },
+  shortSave: async ({ patch }) => { const p = patch && typeof patch === 'object' ? { ...patch } : {}, m = p.music; delete p.music; if (m === null) p.music = null; else if (m?.song) p.music = { song: String(m.song) }; else if (m?.upload) p.music = { path: sentSound(m.upload), name: clip(m.name, 120) }; return deps.call('shorts:save', { patch: p }); },
   shortNew: async () => deps.call('shorts:new'),
   shortPic: async ({ id, file }) => deps.call('shorts:pic', { id: String(id || ''), file: path.basename(need(file, 'The picture')) }),
   shortWrite: async () => { const r = await deps.call('shorts:write', {}); shortFromPhone = true; return r; },
@@ -272,6 +304,20 @@ const routes = {
   shortListen: async ({ id }) => deps.call('shorts:listen', { id: String(id || '') }),
   shortMake: async () => { const r = await deps.call('shorts:make', {}); shortFromPhone = true; return r; },
   shortStop: async () => deps.call('shorts:stop'),
+  // ---- your own music. The phone names a piece by its number ----
+  // your own characters: the phone names them by their number, and a picture by its plain name in the Gallery
+  cast: async () => deps.call('cast:list'),
+  castAdd: async ({ file, box, name, what, look }) => deps.call('cast:add', { file: need(file, 'The picture'), box: cut(box), name: clip(name, 60), what: clip(what, 60), look: clip(look, 300) }),
+  castLook: async ({ id, file, box }) => deps.call('cast:look', id ? { id: String(id) } : { file: need(file, 'The picture'), box: cut(box) }),
+  castEdit: async ({ id, name, what, look }) => deps.call('cast:edit', { id: need(id, 'The character'), name: clip(name, 60), what: clip(what, 60), look: clip(look, 300) }),
+  castDrop: async ({ id }) => deps.call('cast:delete', { id: need(id, 'The character') }),
+  castPic: async ({ id }) => ({ data: await deps.call('cast:pic', { id: need(id, 'The character') }) }),
+  music: async () => deps.call('music:state'),
+  musicMake: async ({ about, words, secs, name }) => { const r = await deps.call('music:make', { about: clip(about, 400), words: clip(words, 6000), secs: Number(secs) || 60, name: clip(name, 60) }); musicFromPhone = true; return r; },
+  musicAgain: async ({ id }) => { const r = await deps.call('music:again', { id: need(id, 'The music') }); musicFromPhone = true; return r; },
+  musicStop: async () => deps.call('music:stop'),
+  musicName: async ({ id, name }) => deps.call('music:name', { id: need(id, 'The music'), name: clip(name, 80) }),
+  musicDrop: async ({ id }) => deps.call('music:delete', { id: need(id, 'The music') }),
   clipLast: async ({ file }) => ({ data: await deps.call('clips:last', { file: need(file, 'The video') }) }),
   doctorCheck: async ({ chatId }) => { chatOf(chatId); return deps.call('doctor:check', { chatId }); },
   doctorFix: async ({ chatId, ids }) => { chatOf(chatId); const r = await deps.call('doctor:fix', { chatId, ids: Array.isArray(ids) ? ids : [] }); deps.external(chatId); return r; },
@@ -282,26 +328,12 @@ const routes = {
   },
   // the PC's own choice of model first, as a new chat there would have
   newChat: async ({ model }) => { const s = deps.settings(); return { id: (await deps.call('chats:create', { model: s.defaultModel || s.recentModels?.[0] || String(model || '') })).id }; },
-  send: async ({ chatId, text, images, model, fileIds }) => {
-    chatOf(chatId);
-    const t = String(text || ''), pics = pictures(images);
-    const ids = (Array.isArray(fileIds) ? fileIds : []).slice(0, 4).map((x) => sentFile(x));
-    if (!t.trim() && !pics.length && !ids.length) throw new Refused(400, 'Write something first.');
-    // “/image a red fox”, and anything said to a video model, is for ComfyUI, as on the PC
-    const videoModel = String(model || chatOf(chatId).model).startsWith('comfy::'), im = !pics.length && !ids.length && (t.trim().match(/^\/(image|video)\s+([\s\S]+)$/i) || (videoModel && !/^\s*\//.test(t) && ['', 'video', t]));
-    if (im) {
-      if (deps.runningIds().includes(chatId)) throw new Refused(409, 'This chat is still busy. Let it finish, or press Stop.');
-      const kind = im[1].toLowerCase();
-      await deps.call('image:generate', { chatId, prompt: im[2].trim(), kind, ...(kind === 'video' && videoModel ? { preset: String(model || chatOf(chatId).model).slice(7) } : {}) });
-      phoneRuns.set(chatId, Date.now()); deps.external(chatId);
-      return true;
-    }
-    const read = ids.length ? await deps.call('files:read', { paths: ids }) : { files: [] };
-    await deps.call('chat:send', { chatId, text: t, images: pics, files: read.files, model: model ? String(model) : undefined, without: without() });
-    for (const f of ids) fs.rmSync(f, { force: true });
-    phoneRuns.set(chatId, Date.now());
-    deps.external(chatId);
-    return true;
+  // A phone that got no answer sends the message again later, under the same id; it is then sent once all the same
+  send: async (b) => {
+    const id = UUID.test(b.msgId) ? b.msgId : undefined;
+    if (!id) return sendNow(b);
+    if (!sending.has(id)) sending.set(id, sendNow(b, id).finally(() => sending.delete(id)));
+    return sending.get(id);
   },
   // get the answer that did not come: a reply goes on where it stopped, a picture or video is asked for again
   regenerate: async ({ chatId }) => {
@@ -312,11 +344,12 @@ const routes = {
     phoneRuns.set(chatId, Date.now()); deps.external(chatId); return ok;
   },
   stop: async ({ chatId }) => { await deps.call('chat:stop', { chatId: need(chatId, 'The chat') }); return true; },
-  answer: async ({ id, decision }) => {
+  answer: async ({ id, decision, from }) => {
     const a = approvals().find((x) => x.id === id);
     if (!a) throw new Refused(404, 'That request has already been answered.');
     if (!['once', 'always', 'deny'].includes(decision)) throw new Refused(400, 'Unknown answer.');
     if (a.blocked && decision !== 'deny') throw new Refused(403, 'Shell commands can only be approved on the PC.');
+    if (from === 'alert' && (decision === 'always' || (decision === 'once' && (a.why || a.safe)))) throw new Refused(403, 'Open the page to look at this one first.');
     await deps.call('tool:answer', { id, decision });
     return true;
   },
@@ -375,9 +408,11 @@ const routes = {
   toggleTask: async ({ id, enabled }) => { await deps.call('schedules:toggle', { id: need(id, 'The task'), enabled: !!enabled }); return true; },
   queue: async () => ({
     paused: (await deps.call('pause:get')).queue, until: (await deps.call('pause:get')).until,
-    items: (await deps.call('queue:list')).map((it) => ({ id: it.id, name: path.basename(it.path), when: it.when, targets: it.targets.map((t) => ({ label: t.label, platform: t.platform, status: t.status, result: t.result, title: t.fields?.title || t.fields?.caption || '', check: t.check ? { state: t.check.state, note: t.check.note || '' } : null, stats: t.platform === 'youtube' && t.status === 'posted' && /Video id/i.test(t.result || '') })) })),
+    items: (await deps.call('queue:list')).map((it) => ({ id: it.id, name: it.name || path.basename(it.path), when: it.when, targets: it.targets.map((t) => ({ label: t.label, platform: t.platform, status: t.status, result: t.result, title: t.fields?.title || t.fields?.caption || '', check: t.check ? { state: t.check.state, note: t.check.note || '' } : null, stats: t.platform === 'youtube' && t.status === 'posted' && /Video id/i.test(t.result || '') })) })),
     accounts: (await deps.call('social:status')).accounts.map((a) => ({ id: a.id, platform: a.platform, label: a.label })),
+    drafts: await deps.call('queue:drafts'),
   }),
+  queueDropDraft: async ({ id }) => deps.call('queue:dropDraft', { id: need(id, 'The clip') }),
   queueAdd: async ({ uploadId, file: made, when, targets }) => {
     const kept = made ? deps.mediaPath(path.basename(String(made))) : '';
     if (made && (!VIDEO.test(kept) || !fs.existsSync(kept))) throw new Refused(400, 'That video is no longer in the Gallery.');
@@ -536,8 +571,8 @@ const wants = (kind) => devices().filter((d) => d.push && wantsKind(d.push.prefs
 function alert(kind, title, body, data = {}, urgency = 'normal') {
   if (!server || !deps) return 0;
   if (quietMod.decide(deps.settings().quietHours, kind, data) === 'hold') { quietMod.hold(kind, title, body); return 0; }
-  let sent = 0;
-  for (const d of devices()) if (d.push && wantsKind(d.push.prefs, kind)) { sent++; deliver(d, { title: clip(title, 80), body: clip(body, 120), tag: kind + (data.chatId || ''), data: { kind, ...data } }, urgency).catch(() => {}); }
+  let sent = 0; const { ask, ...rest } = data;
+  for (const d of devices()) if (d.push && wantsKind(d.push.prefs, kind)) { sent++; deliver(d, { title: clip(title, 80), body: clip(body, 120), tag: kind + (data.chatId || ''), data: { kind, ...rest, ...(ask && prefsOf(d.push.prefs).buttons ? { ask } : {}) } }, urgency).catch(() => {}); }
   return sent;
 }
 
@@ -555,12 +590,18 @@ function event(channel, p) {
     out = { type: 'clip', ...p };
     if (!p.busy && p.kind === 'make' && clipFromPhone) { clipFromPhone = false; if (!p.result?.stopped) alert('replies', p.result?.ok ? 'Your clip is ready' : 'Your clip could not be made', p.result?.ok ? 'It is in the Gallery.' : 'Open the clip editor to see why.', { kind: 'clips', chatId: '' }); }
     if (!p.busy && p.kind === 'moments' && momentsFromPhone) { momentsFromPhone = false; if (!p.result?.stopped) alert('replies', p.result?.ok ? 'The best moments are ready' : 'The best moments could not be found', 'Open the clip editor to see them.', { kind: 'clips', chatId: '' }); }
+    if (!p.busy && p.kind === 'batch' && batchFromPhone) { batchFromPhone = false; const n = p.result?.made?.length || 0; if (!p.result?.stopped) alert('replies', p.result?.ok ? `${n} clip${n === 1 ? ' is' : 's are'} ready` : 'Your clips could not be made', p.result?.ok ? 'They wait in the Post queue for your OK.' : 'Open the clip editor to see why.', { kind: p.result?.ok ? 'drafts' : 'clips', chatId: '' }); }
   }
   if (channel === 'shorts:event') {
     out = { type: 'short', ...p };
     if (!p.busy && shortFromPhone && p.kind !== 'speak') { shortFromPhone = false; const done = { write: 'The script is ready', draw: 'The pictures are ready', make: 'Your short is ready' }[p.kind]; if (!p.result?.stopped) alert('replies', p.result?.ok ? done : 'Your short needs a look', p.result?.ok ? 'Tap to open it.' : 'Something went wrong. Tap to see what.', { kind: 'shorts', chatId: '' }); }
   }
-  if (channel === 'tool:request') alert('approvals', p.safe ? 'Safe mode: needs your OK' : 'Needs your OK', `${p.connector}: ${p.tool}`, { chatId: p.chatId }, 'high');
+  if (channel === 'cast:event') out = { type: 'cast', list: p.list };
+  if (channel === 'music:event') {
+    out = { type: 'music', ...p };
+    if (p.done && musicFromPhone) { musicFromPhone = false; if (!p.done.stopped) alert('replies', p.done.ok ? 'Your music is ready' : 'Your music could not be made', p.done.ok ? 'Tap to listen.' : 'Tap to see why.', { kind: 'music', chatId: '' }); }
+  }
+  if (channel === 'tool:request') alert('approvals', p.safe ? 'Safe mode: needs your OK' : 'Needs your OK', `${p.connector}: ${p.tool}`, { chatId: p.chatId, ask: p.id }, 'high'); // the phone asks this PC what exactly it is about (phone/sw.js)
   if (channel === 'chat:event') {
     const id = p.chatId;
     if (p.type === 'start') live.set(id, { content: '', thinking: '', status: '', notices: [] });
@@ -584,8 +625,18 @@ function event(channel, p) {
 // ---------------- http ----------------
 const PAGES = {
   '/': ['phone/index.html', 'text/html'], '/app.js': ['phone/app.js', 'text/javascript'], '/style.css': ['phone/style.css', 'text/css'],
-  '/util.js': ['renderer/util.js', 'text/javascript'], '/native.js': ['phone/native.js', 'text/javascript'], '/talk.js': ['phone/talk.js', 'text/javascript'], '/share.js': ['phone/share.js', 'text/javascript'], '/clipedit.js': ['renderer/clipedit.js', 'text/javascript'], '/shortmaker.js': ['renderer/shortmaker.js', 'text/javascript'], '/change.js': ['renderer/change.js', 'text/javascript'], '/paint.js': ['renderer/paint.js', 'text/javascript'], '/create.css': ['renderer/create.css', 'text/css'], '/sw.js': ['phone/sw.js', 'text/javascript'],
+  '/util.js': ['renderer/util.js', 'text/javascript'], '/kept.js': ['phone/kept.js', 'text/javascript'], '/away.js': ['phone/away.js', 'text/javascript'], '/native.js': ['phone/native.js', 'text/javascript'], '/talk.js': ['phone/talk.js', 'text/javascript'], '/share.js': ['phone/share.js', 'text/javascript'], '/clipedit.js': ['renderer/clipedit.js', 'text/javascript'], '/shortmaker.js': ['renderer/shortmaker.js', 'text/javascript'], '/songs.js': ['renderer/songs.js', 'text/javascript'], '/castname.js': ['renderer/castname.js', 'text/javascript'], '/cast.js': ['renderer/cast.js', 'text/javascript'], '/change.js': ['renderer/change.js', 'text/javascript'], '/paint.js': ['renderer/paint.js', 'text/javascript'], '/create.css': ['renderer/create.css', 'text/css'], '/sw.js': ['phone/sw.js', 'text/javascript'],
 };
+// All files of the page carry one edition number, and its worker (phone/sw.js) keeps that set on the phone: so the page also opens
+// while this PC is off, and never with files of two versions mixed.
+let made = '';
+const edition = () => { if (!made) { const h = crypto.createHash('sha256'); for (const [f] of Object.values(PAGES)) h.update(fs.readFileSync(path.join(__dirname, f))); made = h.digest('hex').slice(0, 12); } return made; };
+const parts = () => ['/', ...Object.keys(PAGES).filter((p) => p !== '/' && p !== '/sw.js').map((p) => `${p}?v=${edition()}`), '/manifest.json', '/icon-192.png'];
+function page(p) {
+  const b = fs.readFileSync(path.join(__dirname, PAGES[p][0]));
+  if (p === '/') return b.toString('utf8').replaceAll('%EDITION%', edition()).replace(/(src|href)="([\w-]+\.(?:js|css))"/g, `$1="$2?v=${edition()}"`);
+  return p === '/sw.js' ? b.toString('utf8').replace('%EDITION%', edition()).replace('%PARTS%', parts().join(' ')) : b;
+}
 const HEADERS = {
   'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY', 'cache-control': 'no-store',
   'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'",
@@ -641,10 +692,10 @@ function tidy(queued) {
 
 // a picture or video the model made, shown in the phone's chat; only files in the images folder, by plain name
 const MEDIA = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.mp4': 'video/mp4', '.webm': 'video/webm' };
-async function sendMedia(res, { file, thumb, upload }) {
-  const sent = upload ? uploaded(upload) : '', name = path.basename(sent || need(file, 'The file')), type = MEDIA[path.extname(name).toLowerCase()] || (sent ? 'video/mp4' : '');
+async function sendMedia(res, { file, thumb, upload, song }) {
+  const sent = upload ? uploaded(upload) : song ? deps.song(String(song)) : '', name = path.basename(sent || need(file, 'The file')), type = MEDIA[path.extname(name).toLowerCase()] || (song ? 'audio/mp4' : sent ? 'video/mp4' : '');
   if (!type) throw new Refused(400, 'That is not a picture or video.');
-  if (thumb && !sent && deps.thumb) { const b = await deps.thumb(name); if (b) { res.writeHead(200, { ...HEADERS, 'content-type': 'image/jpeg', 'content-length': b.length, 'cache-control': 'private, max-age=3600' }); return res.end(b); } if (type.startsWith('video/')) throw new Refused(404, 'There is no small picture of that video.'); }
+  if (thumb && !sent && deps.thumb) { const b = await deps.thumb(name, thumb === 'kept' ? 480 : 240); if (b) { res.writeHead(200, { ...HEADERS, 'content-type': 'image/jpeg', 'content-length': b.length, 'cache-control': 'private, max-age=3600' }); return res.end(b); } if (type.startsWith('video/')) throw new Refused(404, 'There is no small picture of that video.'); }
   const f = sent || deps.mediaPath(name);
   let st; try { st = fs.statSync(f); } catch {}
   if (!st || !st.isFile()) throw new Refused(404, 'That file is no longer on the PC.');
@@ -658,7 +709,7 @@ async function handle(req, res) {
     checkHost(req);
     const url = new URL(req.url, 'http://x');
     if (req.method === 'GET') {
-      if (PAGES[url.pathname]) return answer(res, 200, PAGES[url.pathname][1], fs.readFileSync(path.join(__dirname, PAGES[url.pathname][0])));
+      if (PAGES[url.pathname]) return answer(res, 200, PAGES[url.pathname][1], page(url.pathname));
       if (url.pathname === '/manifest.json') return json(res, 200, { name: 'A. I. Studio', short_name: 'A. I. Studio', start_url: '/', display: 'standalone', background_color: '#000000', theme_color: '#000000', id: '/',
         // Android shows the app in its Share menu. What is shared stays on the phone: the page's own worker takes it (phone/sw.js)
         share_target: { action: '/share', method: 'POST', enctype: 'multipart/form-data', params: { title: 'title', text: 'text', url: 'url', files: [{ name: 'files', accept: ['image/*', 'video/*'] }] } }, icons: [192, 512].map((s) => ({ src: `/icon-${s}.png`, sizes: `${s}x${s}`, type: 'image/png' })) });
@@ -696,7 +747,7 @@ async function handle(req, res) {
 function init(d) { deps = d; push.init(d.userData); }
 async function start(port) {
   await stop();
-  lastError = '';
+  lastError = ''; made = '';
   const s = http.createServer(handle);
   s.requestTimeout = 30 * 60000; // a long video over a phone connection
   try { await new Promise((res, rej) => { s.once('error', rej); s.listen(port, '127.0.0.1', res); }); server = s; }

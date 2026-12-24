@@ -14,7 +14,7 @@ const made = () => { const m = store.readJSON(F(), {}).made; return m && typeof 
 const note = (file, info) => { store.writeJSON(F(), { ...store.readJSON(F(), {}), made: { ...made(), [plain(file)]: info } }); metaAt = 0; };
 const plain = (f) => path.basename(String(f || ''));
 // how a picture or video was asked for, in the shape the rest of this file uses
-const asked = (g) => ({ prompt: String(g.prompt || ''), w: g.width, h: g.height, secs: g.secs, label: String(g.label || g.checkpoint || '').replace(/\.(safetensors|ckpt)$/i, ''), preset: g.preset, negative: g.negative, op: g.op, source: g.source, paint: g.paint });
+const asked = (g) => ({ prompt: String(g.prompt || ''), w: g.width, h: g.height, secs: g.secs, label: String(g.label || g.checkpoint || '').replace(/\.(safetensors|ckpt)$/i, ''), preset: g.preset, negative: g.negative, op: g.op, source: g.source, paint: g.paint, cast: g.cast });
 // a chat is about to be deleted: its pictures stay in the Gallery, so what they were made from is written down here
 function keep(chat) {
   const add = {};

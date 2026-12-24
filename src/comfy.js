@@ -7,7 +7,7 @@ const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const store = require('./store');
 const ollama = require('./ollama');
-const edits = require('./edits'), mask = require('./mask');
+const edits = require('./edits'), mask = require('./mask'), characters = require('./characters');
 
 const cfg = () => {
   const s = store.getSettings();
@@ -27,7 +27,7 @@ async function api(p, opts = {}, ms = 8000) {
 // A ComfyUI that is closed refuses the connection; one that is only busy answers late. Each needs its own words.
 const netCode = (e) => String(e?.cause?.code || e?.cause?.errors?.[0]?.code || '');
 const refused = (e) => netCode(e) === 'ECONNREFUSED';
-const gone = (kind) => Object.assign(new Error(`ComfyUI closed while it was making this ${kind === 'video' ? 'video' : 'picture'}. It may have run out of memory. ${launcherIn(cfg().dir) ? 'Try again: it starts by itself.' : 'Start it, then try again.'}`), { comfyGone: true });
+const gone = (kind) => Object.assign(new Error(`ComfyUI closed while it was making this ${{ video: 'video', music: 'music' }[kind] || 'picture'}. It may have run out of memory. ${launcherIn(cfg().dir) ? 'Try again: it starts by itself.' : 'Start it, then try again.'}`), { comfyGone: true });
 const getJson = async (p, ms) => { const r = await api(p, {}, ms); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); };
 
 // ---------- install detection & lifecycle ----------
@@ -287,7 +287,7 @@ async function hand(name, buf) {
 
 const jobFor = (ask, chatId) => {
   const kind = ['animate', 'continue'].includes(ask.op) ? 'video' : ask.kind || 'image', prompt = String(ask.prompt || '').slice(0, 200);
-  const about = ask.op === 'upscale' ? 'Making a picture larger' : (ask.op === 'continue' ? 'Continuing a clip' : ask.op === 'edit' ? 'Changing a picture' : kind === 'video' ? 'Making a video' : 'Making a picture') + (prompt ? ': ' + prompt : '');
+  const about = ask.op === 'upscale' ? 'Making a picture larger' : (ask.op === 'continue' ? 'Continuing a clip' : ask.op === 'edit' ? 'Changing a picture' : kind === 'video' ? 'Making a video' : kind === 'music' ? 'Making music' : 'Making a picture') + (prompt ? ': ' + prompt : '');
   return { kind, op: ask.op || '', prompt, about: ask.about || about, pct: 0, eta: 0, stage: 'Getting ready', since: Date.now(), chatId: chatId || '' };
 };
 // said before the graphics card is freed and ComfyUI is started, so the wait shows as work; call the result when it is over
@@ -314,7 +314,7 @@ async function repaint(pr, v, { prompt, seed, src, paint }) {
   const field = await hand(`aistudio-paint-${crypto.randomUUID()}.png`, mask.png(mask.raster(paint, src.width, src.height, box, width, height, box.painted * mask.room(remove)), width, height));
   return pr.paint({ prompt: remove ? edits.REMOVE : prompt, seed, image: src.image, mask: field, box, width, height, remove, grow: 24 }, v);
 }
-async function make({ kind = 'image', op = '', source = '', prompt, negative = '', width, height, steps, seed, preset, frames, secs, still, paint }, { signal, onStatus, keep, tell } = {}) {
+async function make({ kind = 'image', op = '', source = '', prompt, negative = '', width, height, steps, seed, preset, frames, secs, still, paint, cast: only }, { signal, onStatus, keep, tell } = {}) {
   const c = cfg();
   if (!c.enabled) throw new Error('ComfyUI is turned off in Settings.');
   prompt = String(prompt || '').trim();
@@ -327,7 +327,18 @@ async function make({ kind = 'image', op = '', source = '', prompt, negative = '
   const t0 = Date.now();
   if (!(await status()).running) await start(onStatus, signal);
   const { v, all, ed } = await available();
-  const pool = op ? ed.filter((x) => x.op === op) : all.filter((x) => x.kind === (isVideo ? 'video' : 'image'));
+  // your own characters: named in the description, and drawn by a model that can go by their pictures
+  const named = op === 'upscale' ? [] : characters.everyone(prompt, only), cast = named.slice(0, characters.MOST), more = named.slice(characters.MOST), text = more.length ? characters.plain(prompt, more) : prompt, spare = op === 'edit' ? 1 : 0, by = cast.length && !paint && op !== 'animate' ? ed.filter((x) => x.cast && x.most >= cast.length + spare).sort((a, b) => (b.id === preset) - (a.id === preset))[0] : null, who = characters.names(cast);
+  characters.fine(prompt, named); if (more.length) onStatus?.(`At most ${characters.MOST} characters fit into one picture, so ${characters.names(more)} ${more.length > 1 ? 'are' : 'is'} drawn from the description.`); const bare = (t) => characters.told(t, cast, (c) => 'the ' + characters.who(c)); // a model that moves or paints has no use for a name
+  // for a video they are drawn first, and that picture starts to move
+  if (isVideo && !op && by && ed.some((x) => x.op === 'animate')) {
+    const share = (from, to, first) => (p) => tell?.({ ...p, ...(p.pct === undefined ? {} : { pct: Math.round(from + (p.pct / 100) * (to - from)) }), ...(first ? { eta: 0, ...(p.stage ? { stage: p.stage.replace(/^Drawing$/, `Drawing ${who} first`) } : {}) } : {}) });
+    const [vw, vh] = [width || 1024, height || 1024], pic = await make({ prompt, width: vw, height: vh, seed, cast: only }, { signal, onStatus, keep: true, tell: share(0, 20, true) });
+    require('./gallery').note(pic.file, { prompt, w: pic.width, h: pic.height, label: pic.label, preset: pic.preset });
+    const clip = await make({ op: 'animate', source: pic.file, prompt: bare(text), seed, frames, secs, cast: [] }, { signal, onStatus, keep, tell: share(20, 100) });
+    return { ...clip, prompt, label: `${clip.label}, with ${who}`, ms: Date.now() - t0, cast: undefined, ...(Array.isArray(only) ? { cast: only } : {}) };
+  }
+  const pool = by && !isVideo ? [by] : op ? ed.filter((x) => x.op === op) : all.filter((x) => x.kind === (isVideo ? 'video' : 'image'));
   if (!pool.length) throw new Error(op ? edits.MISSING[op] : isVideo
     ? 'This ComfyUI has no video model set up that A. I. Studio knows (Wan 2.2 5B or 14B, LTX-Video 13B), or the VideoHelperSuite node is missing.'
     : 'ComfyUI has no image models A. I. Studio can use. Put a checkpoint in models/checkpoints, or install Z-Image Turbo.');
@@ -338,15 +349,27 @@ async function make({ kind = 'image', op = '', source = '', prompt, negative = '
   if (!op) { w = round8(width || (isVideo ? pr.size[0] : c.size)); h = round8(height || (isVideo ? pr.size[1] : c.size)); }
   const nFrames = isVideo ? (() => { const f = Math.max(9, Math.min(161, Math.round(((frames || (secs > 0 && secs * pr.fps) || pr.frames) - 1) / 4) * 4 + 1)); return f; })() : 1;
   seed = Number.isFinite(+seed) && seed !== undefined && seed !== null && seed !== '' ? Math.floor(+seed) : crypto.randomInt(0, 2 ** 31);
+  if (by && !isVideo) { w = Math.round(w / 16) * 16; h = Math.round(h / 16) * 16; } else if (cast.length && !isVideo) onStatus?.(`${paint ? 'A painted part cannot go by a picture' : `This ComfyUI has no model that can go by ${cast.length + spare > 1 ? cast.length + spare + ' pictures' : 'a picture'}`}, so ${who} ${cast.length > 1 ? 'are' : 'is'} drawn from the description.`);
   if (c.free) await freeLlmMemory(onStatus);
   const src = op ? await lend(asked === 'continue' ? still : source) : null;
   if (op) ({ width: w, height: h } = edits.fit(op, src, pr));
-  const wf = paint ? await repaint(pr, v, { prompt, seed, src, paint }) : pr.build({ prompt, negative, width: w, height: h, steps, seed, frames: nFrames, image: src?.image }, v);
-  const clientId = 'ai-studio-' + crypto.randomUUID();
-  onStatus?.(op === 'upscale' ? `Making it larger (${w}×${h})…` : op === 'edit' ? `Changing ${paint ? 'the painted part' : 'the picture'} with ${pr.label}…` : isVideo
+  // with a character, a change is told like this: the picture to change comes first, theirs after it
+  const shown = async () => [...(op ? [src.image] : []), ...(await Promise.all(cast.map(async (x) => (await lend(characters.get(x.id).file)).image)))], said = () => (op ? `${characters.told(text, cast, (c, i) => `the ${characters.who(c)} from picture ${i + 2}`).replace(/[.\s]*$/, '.')} Everything else stays as it is in picture 1.` : characters.told(text, cast));
+  const wf = paint ? await repaint(pr, v, { prompt: cast.length ? characters.plain(text, cast) : prompt, seed, src, paint }) : pr === by ? by.cast({ prompt: said(), width: w, height: h, seed, images: await shown() }, v) : pr.build({ prompt: !cast.length ? prompt : isVideo ? bare(text) : characters.plain(text, cast), negative, width: w, height: h, steps, seed, frames: nFrames, image: src?.image }, v);
+  onStatus?.(op === 'upscale' ? `Making it larger (${w}×${h})…` : op === 'edit' ? `Changing ${paint ? 'the painted part' : 'the picture'} with ${pr.label}${by ? ` and ${who}` : ''}…` : isVideo
     ? `Making a ${(nFrames / pr.fps).toFixed(1)}s video with ${pr.label} (${w}×${h})… this can take 10–30 minutes on a graphics card with limited memory. You can keep using A. I. Studio meanwhile.`
-    : `Generating with ${pr.label} (${w}×${h})… the first image also loads the model, which can take a while.`);
-  const unfollow = follow(wf, clientId, tell);
+    : `${pr === by ? `Drawing ${who}` : 'Generating'} with ${pr.label} (${w}×${h})… the first image also loads the model, which can take a while.`);
+  const outs = await carryOut(wf, { signal, tell, what: isVideo ? 'video' : 'image', minutes: isVideo ? 90 : 25, every: isVideo ? 2500 : 900 });
+  const im = isVideo ? outs.flatMap((o) => o.gifs || o.videos || [])[0] : outs.flatMap((o) => o.images || [])[0];
+  if (!im) throw new Error('ComfyUI finished but returned no ' + (isVideo ? 'video' : 'image') + '.');
+  const file = crypto.randomUUID() + (isVideo ? '.mp4' : '.png');
+  fs.writeFileSync(path.join(imgDir(), file), await fetchOut(im));
+  if (c.free && !keep) freeModels().catch(() => {}); // a warm session keeps the model for the next picture
+  return { file, kind: isVideo ? 'video' : 'image', prompt, negative, width: w, height: h, seed, preset: pr.id, label: pr.label + (!cast.length || op === 'animate' ? '' : by || isVideo ? `, with ${who}` : `, ${who} only from the description`), checkpoint: pr.ckpt || pr.label, frames: isVideo ? nFrames : undefined, secs: isVideo ? +(nFrames / pr.fps).toFixed(1) : undefined, ms: Date.now() - t0, ...(op ? { op: asked, source: path.basename(source) } : {}), ...(paint ? { paint, width: src.width, height: src.height } : {}), ...(Array.isArray(only) ? { cast: only } : {}) };
+}
+// hands a workflow to ComfyUI, follows it, and waits for what it made
+async function carryOut(wf, { signal, tell, what = 'image', minutes = 25, every = 900 }) {
+  const clientId = 'ai-studio-' + crypto.randomUUID(), unfollow = follow(wf, clientId, tell);
   try {
   const r = await api('/prompt', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: wf, client_id: clientId }), signal }, 30000);
   if (!r.ok) {
@@ -355,10 +378,10 @@ async function make({ kind = 'image', op = '', source = '', prompt, negative = '
   }
   const { prompt_id } = await r.json();
   let entry = null, no = 0, lost = 0, round = 0;
-  const deadline = Date.now() + (isVideo ? 90 : 25) * 60 * 1000;
+  const deadline = Date.now() + minutes * 60 * 1000;
   while (Date.now() < deadline) {
     if (signal?.aborted) { api('/interrupt', { method: 'POST' }, 3000).catch(() => {}); throw Object.assign(new Error('Stopped'), { name: 'AbortError' }); }
-    await sleep(isVideo ? 2500 : 900);
+    await sleep(every);
     try {
       const hh = await getJson('/history/' + prompt_id, 8000); no = 0;
       if (hh[prompt_id]) {
@@ -375,19 +398,59 @@ async function make({ kind = 'image', op = '', source = '', prompt, negative = '
         if (Array.isArray(q.queue_running)) lost = [...q.queue_running, ...(q.queue_pending || [])].some((x) => x?.[1] === prompt_id) ? 0 : lost + 1;
         if (lost >= 2) throw Object.assign(new Error('ComfyUI no longer has this job. It may have been restarted in between. Try again.'), { lost: true });
       }
-    } catch (e) { if (e.lost || /ComfyUI failed/.test(e.message)) throw e; if (refused(e) && ++no >= 3) throw gone(isVideo ? 'video' : 'image'); }
+    } catch (e) { if (e.lost || /ComfyUI failed/.test(e.message)) throw e; if (refused(e) && ++no >= 3) throw gone(what); }
   }
   if (!entry) throw new Error('ComfyUI took too long to finish.');
-  const outs = Object.values(entry.outputs);
-  const im = isVideo ? outs.flatMap((o) => o.gifs || o.videos || [])[0] : outs.flatMap((o) => o.images || [])[0];
-  if (!im) throw new Error('ComfyUI finished but returned no ' + (isVideo ? 'video' : 'image') + '.');
-  const vr = await api(`/view?filename=${encodeURIComponent(im.filename)}&subfolder=${encodeURIComponent(im.subfolder || '')}&type=${encodeURIComponent(im.type || 'temp')}`, {}, 120000);
-  if (!vr.ok) throw new Error('Could not download the result from ComfyUI (HTTP ' + vr.status + ').');
-  const file = crypto.randomUUID() + (isVideo ? '.mp4' : '.png');
-  fs.writeFileSync(path.join(imgDir(), file), Buffer.from(await vr.arrayBuffer()));
-  if (c.free && !keep) freeModels().catch(() => {}); // a warm session keeps the model for the next picture
-  return { file, kind: isVideo ? 'video' : 'image', prompt, negative, width: w, height: h, seed, preset: pr.id, label: pr.label, checkpoint: pr.ckpt || pr.label, frames: isVideo ? nFrames : undefined, secs: isVideo ? +(nFrames / pr.fps).toFixed(1) : undefined, ms: Date.now() - t0, ...(op ? { op: asked, source: path.basename(source) } : {}), ...(paint ? { paint, width: src.width, height: src.height } : {}) };
+  return Object.values(entry.outputs);
   } finally { unfollow(); }
+}
+async function fetchOut(o) {
+  const r = await api(`/view?filename=${encodeURIComponent(o.filename)}&subfolder=${encodeURIComponent(o.subfolder || '')}&type=${encodeURIComponent(o.type || 'temp')}`, {}, 120000);
+  if (!r.ok) throw new Error('Could not download the result from ComfyUI (HTTP ' + r.status + ').');
+  return Buffer.from(await r.arrayBuffer());
+}
+
+// ---------- music: a few words become a song, with ACE-Step 1.5 ----------
+const NO_MUSIC = 'This ComfyUI has no music model that A. I. Studio knows. It needs ACE-Step 1.5 (turbo): the model, its two text encoders and its VAE, or the one-file version in models/checkpoints.';
+async function musicModel() {
+  const [unet, vae, two, one, words, room, out] = await Promise.all(['UNETLoader', 'VAELoader', 'DualCLIPLoader', 'CheckpointLoaderSimple', 'TextEncodeAceStepAudio1.5', 'EmptyAceStep1.5LatentAudio', 'PreviewAudio'].map(nodeInfo));
+  if (!words || !room || !out) return null;
+  const find = (info, field, re) => listOf(info, field).find((n) => re.test(n)), small = find(two, 'clip_name1', /qwen_?0\.6b_ace15/i), big = find(two, 'clip_name2', /qwen_?1\.7b_ace15/i) || find(two, 'clip_name2', /qwen_?4b_ace15/i);
+  const m = { unet: find(unet, 'unet_name', /ace.?step.*1\.5.*turbo/i), vae: find(vae, 'vae_name', /ace.*1\.5.*vae/i), small, big };
+  if (Object.values(m).every(Boolean)) return m;
+  const ckpt = find(one, 'ckpt_name', /ace.?step.*1\.5.*turbo/i); return ckpt ? { ckpt } : null;
+}
+function songPlan(m, { style, words, secs, bpm, key, seed }) {
+  const [model, clip, vae] = m.ckpt ? [['1', 0], ['1', 1], ['1', 2]] : [['1', 0], ['2', 0], ['3', 0]];
+  return {
+    ...(m.ckpt ? { 1: { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: m.ckpt } } } : {
+      1: { class_type: 'UNETLoader', inputs: { unet_name: m.unet, weight_dtype: 'default' } },
+      2: { class_type: 'DualCLIPLoader', inputs: { clip_name1: m.small, clip_name2: m.big, type: 'ace', device: 'default' } },
+      3: { class_type: 'VAELoader', inputs: { vae_name: m.vae } },
+    }),
+    4: { class_type: 'ModelSamplingAuraFlow', inputs: { model, shift: 3 } },
+    5: { class_type: 'TextEncodeAceStepAudio1.5', inputs: { clip, tags: style, lyrics: words || '[Instrumental]', seed, bpm, duration: secs, timesignature: '4', language: 'en', keyscale: key, generate_audio_codes: true, cfg_scale: 2, temperature: 0.85, top_p: 0.9, top_k: 0, min_p: 0 } },
+    6: { class_type: 'ConditioningZeroOut', inputs: { conditioning: ['5', 0] } },
+    7: { class_type: 'EmptyAceStep1.5LatentAudio', inputs: { seconds: secs, batch_size: 1 } },
+    8: { class_type: 'KSampler', inputs: { model: ['4', 0], positive: ['5', 0], negative: ['6', 0], latent_image: ['7', 0], seed, steps: 8, cfg: 1, sampler_name: 'euler', scheduler: 'simple', denoise: 1 } },
+    9: { class_type: 'VAEDecodeAudio', inputs: { samples: ['8', 0], vae } },
+    10: { class_type: 'PreviewAudio', inputs: { audio: ['9', 0] } },
+  };
+}
+// gives back the sound itself; src/music.js keeps it
+async function song(ask, { signal, onStatus, keep, chatId, onProgress } = {}) {
+  const c = cfg(); if (!c.enabled) throw new Error('ComfyUI is turned off in Settings.');
+  const mine = (job = asks.find((a) => a.chatId && a.chatId === chatId) || jobFor({ ...ask, kind: 'music' }, chatId)), tell = (p) => { Object.assign(mine, p); try { onProgress?.(p); } catch {} };
+  if (mine.stage !== 'Getting ready') tell({ pct: 0, eta: 0, stage: 'Getting ready' });
+  try {
+    if (!(await status()).running) await start(onStatus, signal);
+    const m = await musicModel(); if (!m) throw new Error(NO_MUSIC);
+    if (c.free) await freeLlmMemory(onStatus);
+    const outs = await carryOut(songPlan(m, ask), { signal, tell: (p) => tell({ ...p, ...(p.stage === 'Drawing' ? { stage: 'Making the music' } : {}) }), what: 'music' }), o = outs.flatMap((x) => x.audio || [])[0];
+    if (!o) throw new Error('ComfyUI finished but returned no sound.');
+    const sound = await fetchOut(o); if (c.free && !keep) freeModels().catch(() => {});
+    return { sound, ext: path.extname(o.filename) || '.flac' };
+  } catch (e) { throw refused(e) || /ECONNRESET|UND_ERR_SOCKET/.test(netCode(e)) ? gone('music') : e; } finally { if (job === mine) job = null; }
 }
 
 function dataUrl(file) {
@@ -397,4 +460,4 @@ function dataUrl(file) {
 }
 const filePath = (file) => path.join(imgDir(), path.basename(String(file)));
 
-module.exports = { announce, current, waiting, progressOf, videoModels, freeModels, status, start, stop, find, generate, dataUrl, filePath, launcherIn, checkpoints, presets };
+module.exports = { song, songPlan, announce, current, waiting, progressOf, videoModels, freeModels, status, start, stop, find, generate, dataUrl, filePath, launcherIn, checkpoints, presets };

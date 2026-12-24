@@ -8,7 +8,7 @@ const { Readable } = require('stream');
 
 const store = require('./store');
 const ollama = require('./ollama');
-const agent = require('./agent'), automodel = require('./automodel');
+const agent = require('./agent'), automodel = require('./automodel'), screenask = require('./screenask');
 const tools = require('./tools');
 const mcp = require('./mcp');
 const skills = require('./skills');
@@ -111,21 +111,22 @@ function createWindow() {
   if (process.argv.includes('--dev')) win.webContents.openDevTools({ mode: 'detach' });
 }
 
+const trayMenu = () => [
+  { label: 'Open A. I. Studio', click: showWin },
+  ...(store.getSettings().screenAsk === false ? [] : [{ label: 'Ask about your screen', click: () => setTimeout(askScreen, 300) }]), // once the menu is gone
+  { label: `${scheduler.activeCount()} active schedule(s)${store.getSettings().tasksPaused ? ' (paused)' : ''}`, enabled: false },
+  { label: `${postqueue.pending()} video(s) waiting to post${store.getSettings().queuePaused ? ' (paused)' : ''}`, enabled: false },
+  { label: remote.on() ? 'Phone access is on' : 'Phone access is off', enabled: false },
+  { type: 'separator' },
+  { label: 'Quit', click: () => { quitting = true; app.quit(); } },
+];
 function createTray() {
   tray = new Tray(nativeImage.createFromBuffer(icon.png(32)));
   tray.setToolTip('A. I. Studio');
-  const menu = () => Menu.buildFromTemplate([
-    { label: 'Open A. I. Studio', click: showWin },
-    { label: `${scheduler.activeCount()} active schedule(s)${store.getSettings().tasksPaused ? ' (paused)' : ''}`, enabled: false },
-    { label: `${postqueue.pending()} video(s) waiting to post${store.getSettings().queuePaused ? ' (paused)' : ''}`, enabled: false },
-    { label: remote.on() ? 'Phone access is on' : 'Phone access is off', enabled: false },
-    { type: 'separator' },
-    { label: 'Quit', click: () => { quitting = true; app.quit(); } },
-  ]);
   tray.on('click', showWin);
-  tray.on('right-click', () => tray.popUpContextMenu(menu()));
+  tray.on('right-click', () => tray.popUpContextMenu(Menu.buildFromTemplate(trayMenu())));
 }
-function showWin() { if (!win || win.isDestroyed()) createWindow(); else { win.show(); win.focus(); } }
+function showWin() { if (!win || win.isDestroyed()) createWindow(); else { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } }
 
 // ---------- chat runs ----------
 // "Auto": choose the model for this message, then answer as usual
@@ -326,7 +327,7 @@ function buildBackup(keys) {
   const connectors = store.connectors().map((c) => keys ? c : { ...c, env: blank(c.env), headers: blank(c.headers) });
   const settings = { ...store.getSettings() };
   if (!keys) settings.colibriKey = '';
-  return { app: 'local-studio', version: 1, created: new Date().toISOString(), keysIncluded: !!keys, settings, chats, connectors, schedules: store.schedules(), memory: notes.memory.list(), prompts: notes.prompts.list(), skills: skillDirs };
+  return { app: 'local-studio', version: 1, created: new Date().toISOString(), keysIncluded: !!keys, settings, chats, connectors, schedules: store.schedules(), memory: notes.memory.list(), prompts: notes.prompts.list(), skills: skillDirs, characters: characters.pack() };
 }
 handle('backup:export', async () => {
   const r = await dialog.showSaveDialog(win, { defaultPath: `local-studio-backup-${new Date().toISOString().slice(0, 10)}.json`, filters: [{ name: 'A. I. Studio backup', extensions: ['json'] }] });
@@ -496,7 +497,7 @@ handle('backup:import', async ({ withSettings }) => {
   if (r.canceled || !r.filePaths.length) return null;
   let b; try { b = JSON.parse(fs.readFileSync(r.filePaths[0], 'utf8')); } catch { throw new Error('That file is not a valid backup.'); }
   if (b.app !== 'local-studio' || !Array.isArray(b.chats)) throw new Error('That file is not an A. I. Studio backup.');
-  const out = { chats: 0, connectors: 0, schedules: 0, memory: 0, prompts: 0, skills: 0, settings: false };
+  const out = { chats: 0, connectors: 0, schedules: 0, memory: 0, prompts: 0, skills: 0, characters: characters.unpack(b.characters), settings: false };
   const have = new Set(store.listChats().map((c) => c.id));
   for (const c of b.chats) { if (c && c.id && !have.has(c.id)) { store.importChat(c); out.chats++; } }
   const cons = store.connectors(); const cids = new Set(cons.map((c) => c.id));
@@ -602,7 +603,7 @@ async function drawAll({ asks, chat, chatId, label, signal, notice, onProgress, 
     }
   });
 }
-handle('image:generate', ({ chatId, prompt, negative, width, height, seed, kind, preset, frames, op, source, retry, paint, count }) => {
+handle('image:generate', ({ chatId, msgId, prompt, negative, width, height, seed, kind, preset, frames, op, source, retry, paint, count, cast }) => {
   const chat = store.getChat(chatId);
   if (!chat) throw new Error('Chat not found');
   if (runs.has(chatId)) throw new Error('This chat is already generating.');
@@ -610,12 +611,13 @@ handle('image:generate', ({ chatId, prompt, negative, width, height, seed, kind,
   if (op) { source = galleryMod.plain(source); kind = ['animate', 'continue'].includes(op) ? 'video' : 'image'; checkSource(op, source); if (op === 'edit' && !prompt && !paint) throw new Error('Say what to change.'); }
   else if (!prompt) throw new Error('Describe what you want after /image or /video.');
   count = !op && kind !== 'video' && Number(count) === 4 ? 4 : undefined; // four versions to choose from
+  cast = Array.isArray(cast) ? cast.slice(0, 100).map(String) : undefined; // only these of your characters; without it, everybody who is named
   const said = op === 'continue' ? 'Continue this clip' + (prompt ? ': ' + prompt : '') : op === 'upscale' ? 'Make this picture larger' : op === 'animate' ? 'Turn this picture into a video' + (prompt ? ': ' + prompt : '') : paint ? (prompt ? 'Change the painted part: ' + prompt : 'Remove the painted part') : prompt;
   const emit = (e) => send('chat:event', { chatId, ...e });
   // everything needed to ask again, for a request that was stopped; asking again does not repeat the message
-  const ask = JSON.parse(JSON.stringify({ prompt, negative, width, height, kind, preset, frames, op, source, paint, count })), at = retry ? chat.messages.findIndex((m) => m.id === retry) : -1;
+  const ask = JSON.parse(JSON.stringify({ prompt, negative, width, height, kind, preset, frames, op, source, paint, count, cast })), at = retry ? chat.messages.findIndex((m) => m.id === retry) : -1;
   if (at >= 0 && chat.messages[at].imageRequest && chat.messages.slice(at + 1).every((m) => m.role === 'error')) chat.messages.length = at + 1;
-  else chat.messages.push({ id: store.uid(), role: 'user', content: said, imageRequest: true, ...(kind === 'video' ? { videoRequest: true } : {}), ...(op ? { source } : {}), ask, ts: Date.now() });
+  else chat.messages.push({ id: msgId || store.uid(), role: 'user', content: said, imageRequest: true, ...(kind === 'video' ? { videoRequest: true } : {}), ...(op ? { source } : {}), ask, ts: Date.now() });
   if (!chat.title || chat.title === 'New chat') chat.title = said.length > 52 ? said.slice(0, 50).trimEnd() + '…' : said;
   store.saveChat(chat);
   const ac = new AbortController();
@@ -629,7 +631,7 @@ handle('image:generate', ({ chatId, prompt, negative, width, height, seed, kind,
       const notice = (text) => emit({ type: 'notice', text });
       if (op === 'continue') { still = path.join(os.tmpdir(), `ls-still-${store.uid()}.png`); await clips.canGoOn(source); await clips.lastFrame(comfy.filePath(source), still); prompt ||= galleryMod.about(source)?.prompt || ''; }
       // free the graphics card first (Colibri, Ollama), start ComfyUI if needed, and keep it warm for the next one
-      await drawAll({ asks: Array.from({ length: count || 1 }, (_, i) => ({ kind, prompt, negative, width, height, seed: count && Number.isFinite(seed) ? seed + i : seed, preset, frames, op, source, still, paint })), chat, chatId, label: kind === 'video' ? 'a video job' : count ? 'four pictures' : 'a picture job', signal: ac.signal, notice, onProgress, onEach: (img) => made.push(img) });
+      await drawAll({ asks: Array.from({ length: count || 1 }, (_, i) => ({ kind, prompt, negative, width, height, seed: count && Number.isFinite(seed) ? seed + i : seed, preset, frames, op, source, still, paint, cast })), chat, chatId, label: kind === 'video' ? 'a video job' : count ? 'four pictures' : 'a picture job', signal: ac.signal, notice, onProgress, onEach: (img) => made.push(img) });
       const img = made[0]; let note = '';
       if (op === 'continue') {
         onProgress({ pct: 98, eta: 0, stage: 'Joining the two' });
@@ -815,7 +817,7 @@ handle('models:pullCancel', ({ name }) => pulls.get(name)?.abort());
 // chats
 handle('chats:list', () => store.listChats());
 handle('chats:get', ({ id }) => store.getChat(id));
-handle('chats:create', ({ model }) => { const c = store.createChat({ model }); send('chats:changed'); return c; });
+handle('chats:create', ({ model, id }) => { const c = store.createChat({ model, ...(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) && !store.getChat(id) ? { id } : {}) }); send('chats:changed'); return c; });
 handle('chats:branch', ({ id, msgId }) => {
   const src = store.getChat(id);
   if (!src) throw new Error('Chat not found');
@@ -887,15 +889,16 @@ handle('digest:summarize', () => {
 handle('logs:get', () => { try { return fs.readFileSync(path.join(store.dataDir(), 'app.log'), 'utf8').split('\n').filter(Boolean).slice(-400).join('\n'); } catch { return ''; } });
 handle('logs:clear', () => { try { fs.writeFileSync(path.join(store.dataDir(), 'app.log'), ''); } catch {} return true; });
 handle('logs:add', ({ level, msg }) => { log(level === 'warn' ? 'WARN' : 'ERROR', 'ui: ' + String(msg).slice(0, 600)); return true; });
-// ---- quick ask: a small always-on-top box on a global hotkey ----
-let quickWin = null;
-function showQuick() {
-  if (quickWin && !quickWin.isDestroyed()) { quickWin.show(); quickWin.focus(); quickWin.webContents.send('quick:event', { type: 'show' }); return; }
-  const { screen } = require('electron');
-  const d = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+// ---- quick ask: a small always-on-top box on a global hotkey; with a second one you first draw a box around something on your screen ----
+let quickWin = null, quickPic = null, quickBad = '', quickKeys = { ok: true, screen: { ok: true } }; // quickPic: what is asked about now: { id, data, type, small, chatId, at }
+let takeKey = process.env.LS_TEST ? () => true : (key, run) => globalShortcut.register(key, run); // a test copy never takes a key away from the real one
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+function showQuick(fresh) {
+  const { screen } = require('electron'), open = quickWin && !quickWin.isDestroyed(); if (!fresh && quickPic && Date.now() - quickPic.at > 10 * 60000) quickPic = null; // an old picture does not come back with the next plain question
+  const spot = () => screenask.beside(fresh?.work || screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea, fresh?.box);
+  if (open) { if (fresh) quickWin.setBounds(spot()); quickWin.show(); quickWin.focus(); quickWin.webContents.send('quick:event', { type: 'show' }); return; }
   quickWin = new BrowserWindow({
-    width: 680, height: 420, x: Math.round(d.x + (d.width - 680) / 2), y: Math.round(d.y + d.height * 0.18),
-    frame: false, transparent: true, resizable: false, skipTaskbar: true, alwaysOnTop: true, show: false, hasShadow: false,
+    ...spot(), frame: false, transparent: true, resizable: false, skipTaskbar: true, alwaysOnTop: true, show: false, hasShadow: false,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   quickWin.loadFile(path.join(__dirname, 'renderer', 'quick.html'));
@@ -903,30 +906,68 @@ function showQuick() {
   quickWin.on('blur', () => { if (quickWin && !quickWin.isDestroyed() && !quickWin.webContents.isDevToolsOpened()) quickWin.hide(); });
   quickWin.on('closed', () => { quickWin = null; });
 }
+// The screen is looked at only here and for the chat box below: after the shortcut or a click, never by itself and never for a model
+async function askScreen({ aside } = {}) {
+  const away = aside ? await stepAside() : null; let got = null;
+  if (quickWin && !quickWin.isDestroyed() && quickWin.isVisible()) { quickWin.hide(); await wait(180); } // or it would be in the picture
+  try { got = await screenask.pick(); if (!got) { away?.(); return false; } quickPic = { ...got, id: store.uid(), at: Date.now() }; quickBad = ''; }
+  catch (e) { const why = String(e.message || e); log('WARN', 'screen: ' + why); quickPic = null; quickBad = 'Your screen could not be shown. ' + why; }
+  showQuick(got || undefined); return !!got;
+}
+// the main window makes room, so that what is behind it can be chosen
+async function stepAside() {
+  if (!win || win.isDestroyed() || !win.isVisible() || win.isMinimized()) return () => {};
+  win.minimize(); await wait(420); return () => { if (win && !win.isDestroyed()) { win.restore(); win.focus(); } };
+}
 function bindQuick() {
-  globalShortcut.unregisterAll();
-  const s = store.getSettings();
-  if (s.quickEnabled === false) return { ok: true, off: true };
-  try { return { ok: globalShortcut.register(s.quickHotkey || 'Control+Shift+Space', showQuick) }; } catch (e) { log('WARN', 'hotkey: ' + e.message); return { ok: false }; }
+  globalShortcut.unregisterAll(); const s = store.getSettings();
+  const take = (on, key, run, what) => { if (on === false) return { ok: true, off: true }; let ok = false; try { ok = !!takeKey(key.replace(/\b(win|windows)\b/i, 'Super').replace(/\s+/g, ''), () => run()); } catch (e) { log('WARN', `${what}: ${e.message}`); } if (!ok) log('WARN', `${what}: ${key} could not be used`); return { ok }; };
+  return (quickKeys = { ...take(s.quickEnabled, s.quickHotkey || 'Control+Shift+Space', showQuick, 'hotkey'), screen: take(s.screenAsk, s.screenHotkey || 'Super+Shift+Q', askScreen, 'screen shortcut') });
+}
+// Who looks at the picture: your default model if it can see and is quick to start, otherwise the one that Auto takes for pictures
+async function seer() {
+  const facts = await autoFacts(), own = facts.models.find((m) => m.name === facts.settings.defaultModel);
+  const m = own?.vision && !own.provider ? own : (() => { const n = automodel.choose({ messages: [{ role: 'user', content: 'What is this?', images: ['x'] }] }, facts).name; return facts.models.find((x) => x.name === n); })();
+  return m?.vision ? { name: m.name, display: m.display || m.name, cloud: !!m.cloud } : { blind: true };
 }
 handle('quick:rebind', () => bindQuick());
+handle('quick:keys', () => quickKeys);
 handle('quick:hide', () => { if (quickWin && !quickWin.isDestroyed()) quickWin.hide(); return true; });
 handle('quick:open', ({ chatId }) => { if (quickWin && !quickWin.isDestroyed()) quickWin.hide(); showWin(); send('navigate', { chat: chatId }); return true; });
-handle('quick:ask', ({ text }) => {
-  const st = store.getSettings();
-  const model = st.defaultModel || (st.recentModels || [])[0];
-  if (!model) throw new Error('Choose a default model in A. I. Studio → Settings first.');
-  const q = String(text || '').trim();
+handle('quick:pic', ({ drop }) => { if (drop) quickPic = null; const error = quickBad; quickBad = ''; return error ? { error } : quickPic && { id: quickPic.id, small: quickPic.small }; });
+handle('quick:who', seer);
+handle('quick:snip', askScreen);
+handle('snip:get', () => screenask.url());
+handle('snip:ready', () => screenask.ready());
+handle('snip:take', ({ box }) => screenask.take(box));
+handle('snip:cancel', () => screenask.cancel());
+handle('snip:chat', async () => { const back = await stepAside(); try { const got = await screenask.pick(); return got && { data: got.data, type: got.type }; } finally { back(); } });
+// a chat that began with one of the ready questions is named after what the answer says, or the list would be full of the same name
+const gist = (s) => { const l = String(s || '').replace(/```[\s\S]*?(```|$)/g, ' ').split('\n').map((x) => x.replace(/[#*_`>|]+/g, '').replace(/^\s*(-|\d+[.)])\s+/, '').trim()).find((x) => /[\p{L}\p{N}]/u.test(x)) || '', a = l.replace(/([.!?:])\s[\s\S]*$/, '$1').replace(/[.:]$/, ''); return a.length > 46 ? a.slice(0, 44).replace(/\s+\S*$/, '') + '…' : a; };
+handle('quick:ask', async ({ text, name, pic, key }) => {
+  const st = store.getSettings(), q = String(text || '').trim(), about = pic ? quickPic : null;
   if (!q) throw new Error('Type a question.');
-  const chat = store.createChat({ model, title: 'Quick · ' + (q.length > 44 ? q.slice(0, 42) + '…' : q) });
-  chat.messages.push({ id: store.uid(), role: 'user', content: q, ts: Date.now() });
+  if (pic && about?.id !== pic) throw new Error('That picture is gone. Draw the box again.');
+  let chat = about?.chatId ? store.getChat(about.chatId) : null; const first = !chat;
+  if (chat && runs.has(chat.id)) throw new Error('Wait until it has answered, or press Stop.');
+  if (first) {
+    const who = about ? await seer() : { name: st.defaultModel || (st.recentModels || [])[0] }; if (who.blind) throw new Error('None of your models can see pictures. Get one on the Models page, for example gemma4.');
+    if (!who.name) throw new Error('Choose a default model in A. I. Studio → Settings first.');
+    chat = store.createChat({ model: who.name, title: (about ? 'Screen · ' : 'Quick · ') + (name ? String(name).slice(0, 40) : q.length > 44 ? q.slice(0, 42) + '…' : q) }); if (about) about.chatId = chat.id;
+  }
+  if (about) about.at = Date.now();
+  chat.messages.push({ id: store.uid(), role: 'user', content: q, ...(about && first ? { images: [about.data] } : {}), ts: Date.now() });
   store.saveChat(chat);
   send('chats:changed');
   const ac = new AbortController();
   runs.set(chat.id, { ac });
-  const to = (e) => { if (quickWin && !quickWin.isDestroyed()) quickWin.webContents.send('quick:event', e); };
+  const to = (e) => { if (quickWin && !quickWin.isDestroyed()) quickWin.webContents.send('quick:event', { ...e, key }); };
   runAgent({ chat, signal: ac.signal, unattended: true, allowActions: false, useTools: false, emit: (e) => { if (e.type === 'error') log('ERROR', 'quick ask: ' + e.message); to(e); send('chat:event', { chatId: chat.id, ...e }); }, approve: async () => 'deny' })
-    .finally(() => { runs.delete(chat.id); send('chats:changed'); });
+    .finally(() => {
+      runs.delete(chat.id);
+      if (first && name) { const c = store.getChat(chat.id), says = gist(c?.messages.find((m) => m.role === 'assistant' && m.content)?.content); if (says && c.title === chat.title) { c.title = 'Screen · ' + says; store.saveChat(c); } }
+      send('chats:changed');
+    });
   return chat.id;
 });
 handle('chats:editMessage', ({ chatId, msgId, content }) => {
@@ -1024,13 +1065,13 @@ handle('files:read', async ({ paths }) => {
 
 // 'auto' is kept as a mark on the chat; its model stays the one that answered last
 function useModel(chat, model) { if (model === automodel.NAME) { chat.auto = true; if (String(chat.model).startsWith('comfy::')) chat.model = ''; } else { chat.model = model; delete chat.auto; delete chat.autoKind; delete chat.autoWhy; } }
-handle('chat:send', ({ chatId, text, images, files, model, skills: sk, without }) => {
+handle('chat:send', ({ chatId, msgId, text, images, files, model, skills: sk, without }) => {
   const chat = store.getChat(chatId);
   if (!chat) throw new Error('Chat not found');
   if (runs.has(chatId)) throw new Error('This chat is already generating.');
   if (model) useModel(chat, model);
   if (!chat.model && !chat.auto) throw new Error('Pick a model first.');
-  chat.messages.push({ id: store.uid(), role: 'user', content: text || '', images: images?.length ? images : undefined, files: files?.length ? files : undefined, skills: sk?.length ? sk : undefined, ts: Date.now() });
+  chat.messages.push({ id: msgId || store.uid(), role: 'user', content: text || '', images: images?.length ? images : undefined, files: files?.length ? files : undefined, skills: sk?.length ? sk : undefined, ts: Date.now() });
   store.saveChat(chat);
   if (!chat.auto) { const r = store.getSettings().recentModels.filter((m) => m !== chat.model); store.setSettings({ recentModels: [chat.model, ...r].slice(0, 8) }); }
   startRun(chat, without);
@@ -1302,6 +1343,8 @@ handle('schedules:run', ({ id }) => { scheduler.execute(id, true); return true; 
 
 // ---------- post queue ----------
 handle('queue:list', () => postqueue.list());
+handle('queue:drafts', () => postqueue.drafts());
+handle('queue:dropDraft', ({ id }) => postqueue.dropDraft(String(id || '')));
 handle('queue:add', ({ post }) => { const it = postqueue.add(post); log('INFO', `post queue: added ${path.basename(it.path)} for ${it.targets.map((t) => t.label).join(', ')}`); return it; });
 handle('queue:remove', ({ id }) => postqueue.remove(id));
 handle('queue:run', ({ id }) => postqueue.runNow(id));
@@ -1441,7 +1484,12 @@ handle('review:toQueue', ({ id, file }) => reviewMod.forQueue(jobRaw(id), file))
 
 // ---- clip editor: cut, join, reshape, caption and add music; the result lands in the Gallery ----
 const clips = require('./clips');
-clips.init({ tell: (e) => { send('clips:event', e); if (e.result?.ok) { if (e.kind === 'make') activity.add('task', `Clip editor: made “${String(e.result.name).slice(0, 60)}”`); } else if (e.result && !e.result.stopped) log('ERROR', 'clip editor: ' + e.result.error); } });
+// something that took minutes is worth a word when you are doing something else
+function tellPc(title, body, view) {
+  if (process.env.LS_TEST || !Notification.isSupported() || (win && !win.isDestroyed() && win.isVisible() && win.isFocused()) || quietHeld('tasks', title, body)) return;
+  try { const n = new Notification({ title, body, icon: appIcon() }); n.on('click', () => { showWin(); send('navigate', { view }); }); n.show(); } catch {}
+}
+clips.init({ tell: (e) => { send('clips:event', e); if (e.kind === 'batch' && e.result && !e.result.stopped) { const n = e.result.made?.length || 0; e.result.ok ? tellPc(`${n} clip${n === 1 ? ' is' : 's are'} ready`, 'They wait in the Post queue for your OK.', 'queue') : tellPc('Your clips could not be made', e.result.error, 'clips'); } if (e.result?.ok) { if (e.kind === 'make') activity.add('task', `Clip editor: made “${String(e.result.name).slice(0, 60)}”`); else if (e.kind === 'batch') activity.add('task', `Clip editor: made ${e.result.made.length} clip${e.result.made.length === 1 ? '' : 's'} from one video. They wait in the Post queue for your OK`); } else if (e.result && !e.result.stopped) log('ERROR', 'clip editor: ' + e.result.error); } });
 // videos are shown to this window by a number, never by a path the page made up
 const shown = new Map();
 const showAs = (file) => { for (const [k, f] of shown) if (f === file) return 'aistudio://video/' + k; const k = crypto.randomUUID(); shown.set(k, file); if (shown.size > 300) shown.delete(shown.keys().next().value); return 'aistudio://video/' + k; };
@@ -1451,7 +1499,7 @@ app.whenReady().then(() => protocol.handle('aistudio', async (q) => {
   if (!st) return new Response('', { status: 404 });
   const m = /^bytes=(\d*)-(\d*)$/.exec(q.headers.get('range') || ''), from = m && m[1] ? Number(m[1]) : m && m[2] ? Math.max(0, st.size - Number(m[2])) : 0, to = m && m[1] && m[2] ? Math.min(st.size - 1, Number(m[2])) : st.size - 1;
   if (from > to) return new Response('', { status: 416, headers: { 'content-range': 'bytes */' + st.size } });
-  const type = { '.webm': 'video/webm', '.mkv': 'video/x-matroska', '.mov': 'video/quicktime' }[path.extname(f).toLowerCase()] || 'video/mp4';
+  const type = { '.webm': 'video/webm', '.mkv': 'video/x-matroska', '.mov': 'video/quicktime', '.m4a': 'audio/mp4' }[path.extname(f).toLowerCase()] || 'video/mp4';
   return new Response(Readable.toWeb(fs.createReadStream(f, { start: from, end: to })), { status: m ? 206 : 200, headers: { 'content-type': type, 'content-length': String(to - from + 1), 'accept-ranges': 'bytes', ...(m ? { 'content-range': `bytes ${from}-${to}/${st.size}` } : {}) } });
 }));
 handle('clips:ready', async () => ({ ...(await clips.ready()), ...clips.state() }));
@@ -1501,15 +1549,19 @@ async function askModel(prompt, { model = 'auto', schema, images = [], signal, n
 const moments = require('./moments');
 const publicMoments = (m) => m && { secs: m.secs, clipped: m.clipped, silent: m.silent, failed: m.failed, spoken: m.spoken, list: m.list };
 handle('moments:known', ({ part }) => publicMoments(moments.known(part)));
-handle('moments:find', async ({ part }) => {
+const momentHelp = async () => {
   const model = await require('./video').audioModel(), voice = require('./voice');
-  const { done, ...r } = await moments.find(part, {
+  return {
     ready: async (signal) => { await gpu.clearColibri({ signal, usedByChat: colibriInUse }).catch((e) => { if (signal.aborted) throw e; }); },
     listen: (wav) => voice.transcribe({ wav, engine: model || 'windows' }),
     choose: (q, schema, signal) => askModel(q, { model: model || 'auto', schema, signal, temperature: 0.3 }),
-  });
-  return r;
-});
+  };
+};
+handle('moments:find', async ({ part }) => { const { done, ...r } = await moments.find(part, await momentHelp()); return r; });
+// ---- finished clips in one go: the best moments, upright, with captions, following the speaker ----
+const roomForVideo = () => { if (((disk.space(app.getPath('userData')) || {}).free ?? Infinity) < 1024 ** 3) throw new Error('There is less than 1 GB free on this drive. Free some space first.'); };
+handle('clips:batch', async (ask) => { roomForVideo(); const { done, ...r } = await require('./batch').start(ask, await momentHelp()); return r; });
+handle('clips:follow', ({ part, shape }) => clips.follow(part, shape));
 // ---- a topic becomes a short ----
 const shorts = require('./shorts');
 shorts.init({
@@ -1526,23 +1578,60 @@ handle('shorts:save', ({ patch }) => shorts.save(patch));
 handle('shorts:new', () => shorts.fresh());
 handle('shorts:pic', ({ id, file }) => shorts.setPic(id, file));
 for (const k of ['write', 'draw', 'listen', 'make']) handle('shorts:' + k, ({ id } = {}) => {
-  if (k === 'make' && ((disk.space(app.getPath('userData')) || {}).free ?? Infinity) < 1024 ** 3) throw new Error('There is less than 1 GB free on this drive. Free some space first.');
+  if (k === 'make') roomForVideo();
   const { done, ...r } = shorts[k](id); return r;
 });
 handle('shorts:stop', () => shorts.stop());
 handle('clips:make', async ({ spec }) => {
-  if (((disk.space(app.getPath('userData')) || {}).free ?? Infinity) < 1024 ** 3) throw new Error('There is less than 1 GB free on this drive. Free some space first.');
+  roomForVideo();
   const { done, ...r } = await clips.make(spec);
   return r;
 });
 handle('clips:stop', () => clips.stop());
+// ---- your own characters: saved from a picture under a name, and drawn again wherever the name is ----
+const characters = require('./characters');
+characters.init({ tell: (l) => send('cast:event', { list: l }), ask: (q, o) => askModel(q, o) });
+const fromGallery = (file) => { const n = galleryMod.plain(file), f = path.join(galleryMod.dir(), n); if (galleryMod.KIND(n) !== 'image' || !fs.existsSync(f)) throw new Error('That picture is no longer on the PC.'); return f; };
+handle('cast:list', () => characters.list());
+handle('cast:add', async ({ file, box, name, what, look }) => { const c = await characters.add({ file: fromGallery(file), box, name, what, look }); activity.add('task', `Characters: saved ${c.name}`); return c; });
+handle('cast:look', ({ id, file, box }) => characters.describe(id ? { file: characters.get(id).file } : { file: fromGallery(file), box }));
+handle('cast:edit', ({ id, name, what, look }) => characters.edit(id, { name, what, look }));
+handle('cast:delete', async ({ id }) => { const { name } = characters.get(id), l = await characters.remove(id, (f) => shell.trashItem(f)); activity.add('task', `Characters: moved ${name} to the Recycle Bin`); return l; });
+handle('cast:pic', ({ id }) => 'data:image/jpeg;base64,' + fs.readFileSync(characters.get(id).file).toString('base64'));
+// ---- your own music: a few words become a piece, made by ComfyUI ----
+const music = require('./music');
+music.init({
+  tell: (s, r) => {
+    send('music:event', r ? { ...s, done: r } : s);
+    if (r?.ok) { activity.add('task', `Music: made “${r.name}”`); tellPc('Your music is ready', r.name, 'music'); } else if (r && !r.stopped) { log('ERROR', 'music: ' + r.error); tellPc('Your music could not be made', r.error, 'music'); }
+  },
+  // a quick model is enough to say what suits a text. The feeling comes first, and there is no example to copy: without that everything became sad, even a puppy in the snow
+  mood: async (words, { signal, notice }) => (await askModel(`Choose background music for a video with these words.\n\nThe words of the video:\n${words}\n\nFirst say in a few words how somebody who watches it feels: amused, curious, encouraged, thrilled, touched, sad, afraid? Go by what really happens in it. A tip, a funny story or something from everyday life is light, even when something goes wrong in it. Sad is only what is about loss or grief, and dark only what is about fear or danger.\nThen describe music with that same feeling, in English in 8 to 20 words: the mood, the style, two or three instruments, and whether it is slow, medium or fast. No singing. Do not name any artist, band, song or film.\n\nAnswer only with JSON like this: {"feeling": "…", "music": "…"}`,
+    { model: automodel.choose({ messages: [{ role: 'user', content: 'Hello' }] }, await autoFacts()).name, schema: { type: 'object', required: ['feeling', 'music'], properties: { feeling: { type: 'string' }, music: { type: 'string' } } }, signal, notice, temperature: 0.6 })).music,
+  play: async (ask, { signal, notice, onProgress }) => {
+    if (store.getSettings().comfyEnabled === false) throw new Error('Music is made with ComfyUI, which is turned off in Settings.');
+    const over = comfy.announce({ kind: 'music', about: 'Making music: ' + ask.title }, { chatId: 'music' });
+    try { return await gpu.withGpu({ notice, signal, needComfy: true, label: 'music', keep: true }, (d) => comfy.song(ask, { signal, onStatus: notice, keep: d.kept, chatId: 'music', onProgress })); } finally { over(); }
+  },
+});
+handle('music:state', () => music.state());
+handle('music:make', async (ask) => { roomForVideo(); const { done, ...r } = await music.make(ask); return r; });
+handle('music:again', async ({ id }) => { roomForVideo(); const { done, ...r } = await music.again(id); return r; });
+handle('music:stop', () => music.stop());
+handle('music:name', ({ id, name }) => music.rename(id, name));
+handle('music:delete', async ({ id }) => { const { name } = music.get(id), l = await music.remove(id, (f) => shell.trashItem(f)); activity.add('task', `Music: moved “${name}” to the Recycle Bin`); return l; });
+handle('music:sound', ({ id }) => showAs(music.get(id).file));
+handle('music:save', async ({ id }) => {
+  const m = music.get(id), r = await dialog.showSaveDialog(win, { defaultPath: `${m.name.replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'music'}.m4a`, filters: [{ name: 'Sound', extensions: ['m4a'] }] });
+  if (r.canceled || !r.filePath) return null; fs.copyFileSync(m.file, r.filePath); return r.filePath;
+});
 handle('clips:state', () => clips.state());
 handle('clips:last', async ({ file }) => { const b = await clips.ending(galleryMod.plain(file)); return b ? 'data:image/jpeg;base64,' + b.toString('base64') : ''; });
 
 // ---- gallery: every picture and video the models made ----
 const chatFor = (chatId) => { if (chatId && store.getChat(chatId)) return chatId; const s = store.getSettings(), id = store.createChat({ model: s.defaultModel || s.recentModels?.[0] || '' }).id; send('chats:changed'); return id; };
 // change, enlarge or animate a picture from the images folder; the result lands in the given chat or a new one
-handle('image:edit', async ({ chatId, file, op, prompt, preset, paint }) => {
+handle('image:edit', async ({ chatId, file, op, prompt, preset, paint, cast }) => {
   if (!editsMod.CHANGES.includes(op)) throw new Error('Unknown kind of change.');
   const n = galleryMod.plain(file);
   checkSource(op, n); if (op === 'continue') await clips.canGoOn(n);
@@ -1550,7 +1639,7 @@ handle('image:edit', async ({ chatId, file, op, prompt, preset, paint }) => {
   if (op === 'edit' && !paint && !String(prompt || '').trim()) throw new Error('Say what to change.');
   if (store.getSettings().comfyEnabled === false) throw new Error('ComfyUI is turned off in Settings.');
   const id = chatFor(chatId);
-  await handlers.get('image:generate')({ chatId: id, prompt, op, source: n, preset, paint });
+  await handlers.get('image:generate')({ chatId: id, prompt, op, source: n, preset, paint, cast });
   return { chatId: id };
 });
 // a photo of your own, copied into the images folder so it can be worked on
@@ -1575,10 +1664,10 @@ handle('gallery:open', ({ file }) => { const n = galleryMod.plain(file); if (!ga
 // "Make another": the same request again with a new random seed, in a given chat or a new one
 handle('gallery:again', async ({ file, chatId, count }) => {
   const info = galleryMod.meta(true).get(galleryMod.plain(file));
-  if (info?.op) return handlers.get('image:edit')({ chatId, file: info.source, op: info.op, prompt: info.prompt, preset: info.preset, paint: info.paint });
+  if (info?.op) return handlers.get('image:edit')({ chatId, file: info.source, op: info.op, prompt: info.prompt, preset: info.preset, paint: info.paint, cast: info.cast });
   if (!info || !info.prompt) throw new Error('The request for this file is not saved, so it cannot be repeated.');
   const id = chatFor(chatId);
-  await handlers.get('image:generate')({ chatId: id, prompt: info.prompt, negative: info.negative, width: info.w, height: info.h, kind: galleryMod.KIND(file) === 'video' ? 'video' : 'image', preset: info.preset, count });
+  await handlers.get('image:generate')({ chatId: id, prompt: info.prompt, negative: info.negative, width: info.w, height: info.h, kind: galleryMod.KIND(file) === 'video' ? 'video' : 'image', preset: info.preset, count, cast: info.cast });
   return { chatId: id };
 });
 
@@ -1910,7 +1999,7 @@ function startPhoneAccess() {
     runningIds: () => [...runs.keys()], approvals: () => [...pending.values()].map((p) => p.req),
     changed: () => send('remote:changed'),
     fetch: (u, o) => net.fetch(u, o), // not the plain one: antivirus that inspects HTTPS breaks that one
-    mediaPath: (f) => comfy.filePath(f), thumb: (f) => smallPic(f, 240),
+    mediaPath: (f) => comfy.filePath(f), song: (id) => music.get(id).file, thumb: (f, w) => smallPic(f, w),
     external: (chatId) => send('chat:external', { chatId }), // the window reloads a chat the phone wrote in
   });
   if (store.getSettings().remoteEnabled) phoneSwitch(true).catch((e) => log('ERROR', 'phone access: ' + e.message));
@@ -1960,7 +2049,7 @@ app.whenReady().then(() => {
   });
   startPhoneAccess();
   if (!process.env.LS_TEST) { setTimeout(backupCheck, 60000); setInterval(backupCheck, 3600000); setTimeout(backupWatch, 120000); setInterval(backupWatch, 3600000); setInterval(summaryCheck, 60000); setInterval(morningCheck, 60000); setTimeout(diskCheck, 30000); setInterval(diskCheck, 10 * 60000); setTimeout(tsCheck, 45000); setInterval(tsCheck, 30 * 60000); setTimeout(pauseCheck, 5000); setInterval(pauseCheck, 30000); }
-  if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs, allowed, backupNow, backupCheck, summaryCheck, morningCheck, diskCheck, diskState, tsCheck, pauseCheck, backupWatch, backupHealth, watchTick, guardCheck, setGuardControl: (f) => { guardControl = f; }, safety, safetyTest: T_SAFE, offerRollback, diagBuild });
+  if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs, allowed, backupNow, backupCheck, summaryCheck, morningCheck, diskCheck, diskState, tsCheck, pauseCheck, backupWatch, backupHealth, watchTick, guardCheck, setGuardControl: (f) => { guardControl = f; }, setTakeKey: (f) => { takeKey = f; }, askScreen, trayMenu, safety, safetyTest: T_SAFE, offerRollback, diagBuild });
 });
 app.on('before-quit', () => { quitting = true; try { for (const p of jobs.pausedList()) if (p.pid) guardMod.controlSync('resume', p.pid); } catch {} try { safety.bootHealthy(); } catch {} activity.flush(); scheduler.stop(); postqueue.stop(); mcp.closeAll(); for (const r of runs.values()) r.ac.abort(); gpu.quit(); });
 app.on('window-all-closed', () => { if (quitting || (scheduler.activeCount() === 0 && postqueue.pending() === 0 && !remote.on()) || !store.getSettings().trayMode) app.quit(); });

@@ -15,6 +15,10 @@ const even = (n) => Math.max(2, Math.round(n / 2) * 2);
 const num = (v, lo, hi, def) => { const n = Number(v); return v === '' || v === null || v === undefined || !Number.isFinite(n) ? def : Math.max(lo, Math.min(hi, n)); };
 
 // one run of ffmpeg or ffprobe; onTime hears how many seconds are done
+// where to begin reading. Not from the beginning: jumping to it can lose sound that comes before the first picture
+const skip = (from) => (from > 0.0005 ? ['-ss', from.toFixed(3)] : []);
+// the sound at its true times: where a recording has none, or begins later, there is silence. Otherwise all that follows would come too early
+const placed = (rate, secs) => `aresample=${rate}:async=1:first_pts=0${secs ? `,atrim=end=${secs.toFixed(3)}` : ''}`;
 function tool(cmd, args, { signal, cwd, onTime, binary } = {}) {
   return new Promise((resolve, reject) => {
     const p = spawn(cmd, args, { cwd, windowsHide: true, signal }), out = [];
@@ -44,7 +48,7 @@ async function probe(file) {
   const rate = (s) => { const [x, y] = String(s || '').split('/').map(Number); return x && y ? x / y : 0; };
   const turn = Math.abs(Number(v.side_data_list?.find((s) => s.rotation !== undefined)?.rotation ?? v.tags?.rotate ?? 0)) % 180 === 90;
   const par = rate(String(v.sample_aspect_ratio || '1:1').replace(':', '/')) || 1, w = Math.round(v.width * par);
-  const r = { secs: Number(j.format?.duration) || Number(v.duration) || 0, w: turn ? v.height : w, h: turn ? w : v.height, fps: rate(v.avg_frame_rate) || rate(v.r_frame_rate) || 30, audio: !!a, video: v.index, sound: a?.index, hdr: /^(arib-std-b67|smpte2084)$/.test(v.color_transfer || '') };
+  const r = { par, secs: Number(j.format?.duration) || Number(v.duration) || 0, w: turn ? v.height : w, h: turn ? w : v.height, fps: rate(v.avg_frame_rate) || rate(v.r_frame_rate) || 30, audio: !!a, video: v.index, sound: a?.index, hdr: /^(arib-std-b67|smpte2084)$/.test(v.color_transfer || '') };
   if (!(r.secs > 0)) throw new Error(`“${path.basename(file)}” does not say how long it is, so it cannot be cut.`);
   if (probes.size > 200) probes.clear();
   probes.set(key, r);
@@ -80,22 +84,23 @@ function plan(parts, spec = {}) {
   const inputs = [], graph = [], lines = [], sound = num(spec.sound, 0, 200, 100) / 100;
   let at = 0;
   parts.forEach((p, i) => {
-    const len = p.len || p.to - p.from, pos = num(p.pos, 0, 1, 0.5);
+    const len = p.len || p.to - p.from, pos = p.moves?.length ? `clip(${require('./faces').formula(p.moves, fps)},0,1)` : num(p.pos, 0, 1, 0.5);
     if (p.still) {
       inputs.push('-i', p.path);
       graph.push(`[${i}:v]scale=${W * 2}:${H * 2}:force_original_aspect_ratio=increase:flags=lanczos,crop=${W * 2}:${H * 2},setsar=1,${glide(p.move || MOVES[i % MOVES.length], Math.ceil(len * fps))}:s=${W}x${H}:fps=${fps},trim=0:${len.toFixed(3)},setpts=PTS-STARTPTS,setsar=1,format=yuv420p[v${i}]`, `anullsrc=r=48000:cl=stereo,aformat=sample_fmts=fltp,atrim=0:${len.toFixed(3)}[s${i}]`);
       at += len; return;
     }
     // a part that must last longer than it is plays slower, and what is still missing is its last picture
-    const slow = p.len ? Math.min(1.7, Math.max(1, p.len / (p.to - p.from))) : 1, hold = p.len ? `tpad=stop_mode=clone:stop_duration=${len.toFixed(3)},trim=0:${len.toFixed(3)},setpts=PTS-STARTPTS,` : '';
-    inputs.push('-ss', p.from.toFixed(3), '-t', (p.to - p.from).toFixed(3), '-i', p.path);
+    const slow = p.len ? Math.min(1.7, Math.max(1, p.len / (p.to - p.from))) : 1, hold = p.len ? `tpad=stop_mode=clone:stop_duration=${len.toFixed(3)},trim=0:${len.toFixed(3)},setpts=PTS-STARTPTS,` : `trim=end=${len.toFixed(3)},`;
+    inputs.push(...skip(p.from), '-t', (p.to - p.from).toFixed(3), '-i', p.path);
     const hdr = p.hdr ? 'zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable,zscale=t=bt709:m=bt709:r=tv,' : '';
-    const start = `[${i}:${p.video}]setpts=${slow === 1 ? '' : slow.toFixed(4) + '*'}(PTS-STARTPTS),${hdr}fps=${fps},${hold}`, end = `,setsar=1,format=yuv420p[v${i}]`;
-    const fill = `scale=${W}:${H}:force_original_aspect_ratio=increase:flags=lanczos,crop=${W}:${H}:(iw-${W})*${pos}:(ih-${H})*${pos}`;
+    const square = p.par && Math.abs(p.par - 1) > 0.01 ? `scale=${even(p.w)}:${even(p.h)},setsar=1,` : ''; // points that are not square, as on DVDs
+    const start = `[${i}:${p.video}]${slow === 1 ? '' : `setpts=${slow.toFixed(4)}*PTS,`}${hdr}fps=${fps}:start_time=0,${square}${hold}`, end = `,setsar=1,format=yuv420p[v${i}]`;
+    const fill = `scale=${W}:${H}:force_original_aspect_ratio=increase:flags=lanczos,crop=${W}:${H}:'(iw-${W})*${pos}':'(ih-${H})*${pos}'`;
     const whole = `scale=${W}:${H}:force_original_aspect_ratio=decrease:flags=lanczos:force_divisible_by=2`;
     if (blur) graph.push(`${start}split[a${i}][b${i}]`, `[a${i}]${fill},scale=${even(W / 8)}:${even(H / 8)},gblur=sigma=6,scale=${W}:${H},eq=brightness=-0.08[c${i}]`, `[b${i}]${whole}[d${i}]`, `[c${i}][d${i}]overlay=(W-w)/2:(H-h)/2${end}`);
     else graph.push(`${start}${fill}${end}`);
-    graph.push(p.audio && sound > 0 ? `[${i}:${p.sound}]asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=${sound},apad,atrim=0:${len.toFixed(3)}[s${i}]` : `anullsrc=r=48000:cl=stereo,aformat=sample_fmts=fltp,atrim=0:${len.toFixed(3)}[s${i}]`);
+    graph.push(p.audio && sound > 0 ? `[${i}:${p.sound}]${placed(48000)},aformat=sample_fmts=fltp:channel_layouts=stereo,volume=${sound},apad,atrim=0:${len.toFixed(3)}[s${i}]` : `anullsrc=r=48000:cl=stereo,aformat=sample_fmts=fltp,atrim=0:${len.toFixed(3)}[s${i}]`);
     // captions are kept with the part they belong to, so cutting or moving a part takes them along
     for (const c of p.caps || []) { const a = Math.max(c.from, p.from), b = Math.min(c.to, p.to); if (b - a > 0.05 && String(c.text || '').trim()) lines.push({ from: at + a - p.from, to: at + b - p.from, text: String(c.text).trim() }); }
     at += len;
@@ -134,9 +139,9 @@ async function check(spec) {
   for (const p of asked) {
     const file = source(p), i = await probe(file), from = num(p.from, 0, i.secs, 0), to = num(p.to, 0, i.secs, i.secs);
     if (to - from < 0.1) throw new Error(`The piece of “${p.name || path.basename(file)}” is too short.`);
-    parts.push({ ...i, path: file, from, to, pos: p.pos, caps: (Array.isArray(p.caps) ? p.caps : []).slice(0, MAX_LINES).map((c) => ({ from: num(c.from, 0, i.secs, 0), to: num(c.to, 0, i.secs, 0), text: String(c.text || '').slice(0, 300) })) });
+    parts.push({ ...i, path: file, from, to, pos: p.pos, follow: !!p.follow, caps: (Array.isArray(p.caps) ? p.caps : []).slice(0, MAX_LINES).map((c) => ({ from: num(c.from, 0, i.secs, 0), to: num(c.to, 0, i.secs, 0), text: String(c.text || '').slice(0, 300) })) });
   }
-  let music = null;
+  let music = null; if (spec.music?.song) spec = { ...spec, music: { ...spec.music, path: require('./music').get(spec.music.song).file } }; // one made here
   if (spec.music?.path) { if (!SOUND.test(spec.music.path) || !fs.existsSync(spec.music.path)) throw new Error('That music file is no longer there. Choose it again.'); music = { path: spec.music.path, volume: spec.music.volume, from: spec.music.from }; }
   let said = {};
   if (spec.voice?.id) {
@@ -158,7 +163,7 @@ let job = null, last = null, tell = () => {};
 const init = (o) => { tell = o.tell || tell; };
 const state = () => ({ busy: !!job, kind: job?.kind || '', pct: job?.pct || 0, stage: job?.stage || '', last });
 const stop = () => { if (!job) return false; job.ac.abort(); return true; };
-const BUSY = { hear: 'The app is still writing captions.', moments: 'The app is still looking for the best moments.', speak: 'The narrator is still speaking.', write: 'A model is still writing the text.' };
+const BUSY = { hear: 'The app is still writing captions.', moments: 'The app is still looking for the best moments.', follow: 'The app is still looking for the speaker.', batch: 'The app is still making your clips.', speak: 'The narrator is still speaking.', write: 'A model is still writing the text.' };
 const free = () => { if (job) throw new Error((BUSY[job.kind] || 'A clip is being made already.') + ' Let it finish, or press Stop.'); };
 async function work(kind, stage, fn) {
   free();
@@ -169,12 +174,19 @@ async function work(kind, stage, fn) {
   try { return await fn(step, me.ac.signal); } finally { job = null; if (['speak', 'write'].includes(kind)) tell({ busy: false, kind, pct: 0 }); }
 }
 
+// a long plan does not fit on a command line: then ffmpeg reads it from a file. The option for that has two names, the new one since ffmpeg 7
+async function asFile(args, tmp) {
+  const i = args.indexOf('-filter_complex'); if (i < 0 || args[i + 1].length < 9000) return args;
+  fs.writeFileSync(path.join(tmp, 'plan.txt'), args[i + 1]);
+  const v = String(await tool('ffmpeg', ['-version'])).match(/version n?(\d+)\./), old = v && Number(v[1]) < 7;
+  return [...args.slice(0, i), old ? '-filter_complex_script' : '-/filter_complex', 'plan.txt', ...args.slice(i + 2)];
+}
 // run a plan; the finished video lands in the Gallery's folder
 async function render(pl, { signal, onTime } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ls-clip-')), file = crypto.randomUUID() + '.mp4', dest = path.join(gallery.dir(), file);
   try {
     if (pl.captions) fs.writeFileSync(path.join(tmp, 'captions.ass'), pl.captions);
-    await tool('ffmpeg', ['-v', 'error', '-y', ...pl.args, ...(onTime ? ['-progress', 'pipe:1', '-nostats'] : []), 'clip.mp4'], { cwd: tmp, signal, onTime });
+    await tool('ffmpeg', ['-v', 'error', '-y', ...(await asFile(pl.args, tmp)), ...(onTime ? ['-progress', 'pipe:1', '-nostats'] : []), 'clip.mp4'], { cwd: tmp, signal, onTime });
     fs.mkdirSync(gallery.dir(), { recursive: true });
     fs.copyFileSync(path.join(tmp, 'clip.mp4'), dest + '.part'); fs.renameSync(dest + '.part', dest);
     return file;
@@ -183,19 +195,35 @@ async function render(pl, { signal, onTime } = {}) {
 // the answer is not waited for: the screen follows along and the result is announced
 function announce(kind, done) {
   last = null;
-  done.then((r) => { last = { ok: true, kind, ...r }; }, (e) => { last = { ok: false, kind, stopped: e.name === 'AbortError', error: e.name === 'AbortError' ? 'Stopped.' : e.message }; }).then(() => tell({ busy: false, kind, pct: last.ok ? 100 : 0, result: last }));
+  done.then((r) => { last = { ok: true, kind, ...r }; }, (e) => { last = { ok: false, kind, stopped: e.name === 'AbortError', error: e.name === 'AbortError' ? 'Stopped.' : e.message, ...(e.made ? { made: e.made } : {}) }; }).then(() => tell({ busy: false, kind, pct: last.ok ? 100 : 0, result: last }));
 }
 function background(kind, stage, fn) { free(); const done = work(kind, stage, fn); announce(kind, done); return { started: true, done }; }
 async function make(spec) {
-  const c = await check(spec), pl = plan(c.parts, c.spec), name = String(spec.name || '').trim().slice(0, 200);
+  const c = await check(spec), first = plan(c.parts, c.spec), name = String(spec.name || '').trim().slice(0, 200);
   free();
   const done = work('make', 'Making the clip', async (step, signal) => {
-    const file = await render(pl, { signal, onTime: (s) => step((s / pl.total) * 100) });
+    const f = await aim(c.parts, c.spec, (x) => step(x * 0.3, 'Looking for the speaker'), signal), pl = f.asked ? plan(c.parts, c.spec) : first, share = f.asked ? 0.3 : 0;
+    const file = await render(pl, { signal, onTime: (s) => step((share + (s / pl.total) * (1 - share)) * 100, 'Making the clip') });
     gallery.note(file, { prompt: name || 'Edited clip', w: pl.W, h: pl.H, secs: Math.round(pl.total * 10) / 10, op: 'clip', label: 'Clip editor' });
-    return { file, w: pl.W, h: pl.H, secs: Math.round(pl.total * 10) / 10, name: name || 'Edited clip' };
+    return { file, w: pl.W, h: pl.H, secs: Math.round(pl.total * 10) / 10, name: name || 'Edited clip', note: f.note };
   });
   announce('make', done);
-  return { started: true, secs: pl.total, w: pl.W, h: pl.H, done };
+  return { started: true, secs: first.total, w: first.W, h: first.H, done };
+}
+// the pieces that follow the speaker get their path. Where that is not possible the cut stays where it is, and that is said
+async function aim(parts, spec, onPct, signal) {
+  const list = spec.fit === 'blur' || !SHAPES[spec.shape] ? [] : parts.filter((p) => p.follow); let note = '', none = 0;
+  for (const [k, p] of list.entries()) {
+    try { const r = await require('./faces').track(p, SHAPES[spec.shape], (x) => onPct?.(((k + x / 100) / list.length) * 100), signal); p.moves = r.moves; if (!r.none && !r.faces) none++; }
+    catch (e) { if (signal?.aborted) throw e; note = e.message + ' The cut stays in one place.'; }
+  }
+  return { asked: list.length > 0, note: note || (none ? (none === list.length ? 'No face was found, so the cut stays in one place.' : 'In some pieces no face was found, so there the cut stays in one place.') : '') };
+}
+// where the speaker is in one piece, for the preview
+async function follow(p, shape) {
+  if (!SHAPES[shape]) throw new Error('Choose Upright, Square or Wide first.');
+  const { parts: [part] } = await check({ parts: [p] });
+  return work('follow', 'Looking for the speaker', async (step, signal) => { const r = await require('./faces').track(part, SHAPES[shape], (x) => step(x), signal); return { from: part.from, to: part.to, shape, moves: r.moves, faces: r.faces, people: r.people, none: !!r.none }; }).finally(() => tell({ busy: false, kind: 'follow', pct: 0 }));
 }
 
 // ---- stills ----
@@ -277,20 +305,22 @@ async function hear(p, listen) {
   const file = source(p), i = await probe(file), from = num(p.from, 0, i.secs, 0), to = num(p.to, 0, i.secs, i.secs);
   if (!i.audio) throw new Error('This video has no sound.');
   if (to - from > MAX_HEAR + 0.5) throw new Error('Captions can be written for up to 5 minutes at a time. Choose a shorter piece first.');
-  return work('hear', 'Listening', async (step, signal) => {
-    const raw = await tool('ffmpeg', ['-v', 'error', '-ss', from.toFixed(3), '-t', (to - from).toFixed(3), '-i', file, '-map', `0:${i.sound}`, '-ac', '1', '-ar', '16000', '-f', 's16le', 'pipe:1'], { binary: true, signal });
-    const pcm = new Int16Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + (raw.length & ~1))), list = spans(pcm), out = [];
-    let failed = null;
-    for (const [k, s] of list.entries()) {
-      if (signal.aborted) throw Object.assign(new Error('Stopped'), { name: 'AbortError' });
-      step((k / list.length) * 100, `Writing line ${k + 1} of ${list.length}`);
-      // a little silence on both sides: very short sounds are otherwise refused
-      const cut = pcm.subarray(Math.round(s.from * 16000), Math.round(s.to * 16000)), room = new Int16Array(cut.length + 9600); room.set(cut, 4800);
-      try { const t = spoken(await listen(wav(room).toString('base64'), signal)); if (t) out.push({ from: Math.round((from + s.from) * 100) / 100, to: Math.round((from + s.to) * 100) / 100, text: t }); } catch (e) { if (signal.aborted) throw e; failed = e; if (!out.length && k >= 2) throw e; }
-    }
-    if (!out.length && failed) throw failed;
-    return out;
-  }).finally(() => tell({ busy: false, kind: 'hear', pct: 0 }));
+  return work('hear', 'Listening', (step, signal) => written(file, i, from, to, listen, step, signal)).finally(() => tell({ busy: false, kind: 'hear', pct: 0 }));
+}
+// what is said between two moments, in lines with their times
+async function written(file, i, from, to, listen, step, signal) {
+  const raw = await tool('ffmpeg', ['-v', 'error', ...skip(from), '-t', (to - from).toFixed(3), '-i', file, '-map', `0:${i.sound}`, '-af', placed(16000, to - from), '-ac', '1', '-f', 's16le', 'pipe:1'], { binary: true, signal });
+  const pcm = new Int16Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + (raw.length & ~1))), list = spans(pcm), out = [];
+  let failed = null;
+  for (const [k, s] of list.entries()) {
+    if (signal.aborted) throw Object.assign(new Error('Stopped'), { name: 'AbortError' });
+    step((k / list.length) * 100, `Writing line ${k + 1} of ${list.length}`);
+    // a little silence on both sides: very short sounds are otherwise refused
+    const cut = pcm.subarray(Math.round(s.from * 16000), Math.round(s.to * 16000)), room = new Int16Array(cut.length + 9600); room.set(cut, 4800);
+    try { const t = spoken(await listen(wav(room).toString('base64'), signal)); if (t) out.push({ from: Math.round((from + s.from) * 100) / 100, to: Math.round((from + s.to) * 100) / 100, text: t }); } catch (e) { if (signal.aborted) throw e; failed = e; if (!out.length && k >= 2) throw e; }
+  }
+  if (!out.length && failed) throw failed;
+  return out;
 }
 
-module.exports = { work, background, tool, wav, render, MOVES, VIDEO, SOUND, SHAPES, ready, probe, plan, check, source, make, hear, spans, spoken, strip, poster, lastFrame, canGoOn, goOn, ending, still, state, stop, init, ass };
+module.exports = { skip, placed, aim, follow, written, work, background, tool, wav, render, MOVES, VIDEO, SOUND, SHAPES, ready, probe, plan, check, source, make, hear, spans, spoken, strip, poster, lastFrame, canGoOn, goOn, ending, still, state, stop, init, ass };
