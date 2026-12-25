@@ -820,6 +820,7 @@ function genImages(list, regen) {
         h('span', { class: 'brk' }),
         h('button', { class: 'mini', onclick: async () => { const f = await api('image:save', { file: g.file }); if (f) toast('Saved ' + f); } }, 'Save'),
         ...(vid ? videoButtons(g, { chatId: S.chat?.id, cls: 'mini' }) : [...editButtons(g.file, { chatId: S.chat?.id, cls: 'mini' }), castButton(g.file, 'mini')]),
+        regen ? toldButton(g, (full) => { if (S.running.has(S.chat.id)) throw new Error('This chat is still busy. Let it finish first.'); return regen({ ...g, full }); }, 'mini') : null,
         regen && g.op !== 'upscale' ? h('button', { class: 'mini', disabled: S.running.has(S.chat.id), title: 'Make another with a new random seed', onclick: () => regen(g) }, 'Another') : null,
         regen && !vid && !g.op ? h('button', { class: 'mini', dataset: { four: '1' }, disabled: S.running.has(S.chat.id), title: 'Make four versions and choose the best', onclick: () => regen(g, 4) }, 'Four versions') : null));
   }));
@@ -827,7 +828,7 @@ function genImages(list, regen) {
 const regenImage = async (g, count) => {
   const said = g.paint ? (g.prompt ? 'Change the painted part: ' + g.prompt : 'Remove the painted part') : g.prompt, id = S.chat.id; // the same words the finished request gets
   begin(id, { content: said, imageRequest: true, videoRequest: g.kind === 'video' });
-  try { await api('image:generate', { chatId: id, prompt: g.prompt, negative: g.negative, width: g.width, height: g.height, kind: g.kind, preset: g.preset, op: g.op, source: g.source, paint: g.paint, count }); } catch (e) { await refused(e, id); }
+  try { await api('image:generate', { chatId: id, prompt: g.prompt, negative: g.negative, width: g.width, height: g.height, kind: g.kind, preset: g.preset, op: g.op, source: g.source, paint: g.paint, full: g.full, count }); } catch (e) { await refused(e, id); }
 };
 
 // a question without an answer: nothing came yet, or the model only got as far as thinking or using a tool
@@ -999,7 +1000,7 @@ function approvalCard(a) {
     h('div', { style: { fontWeight: 600 } }, `Allow “${Asking.title(a)}”?`),
     h('div', { class: 'muted', style: { fontSize: '12.5px' } }, `${a.connector} wants to ${a.risk === 'read' ? 'read data' : 'take an action'} on your behalf.`),
     a.why ? h('div', { class: 'notice', style: { margin: '6px 0' } }, a.safe ? a.why : 'This chat\'s shell limits want you to look at this one: ' + a.why) : null,
-    Asking.box(a.args),
+    Asking.box(a.args, a.picture),
     h('div', { class: 'row' }, btn('Allow once', 'once', 'primary'), btn('Allow for this chat', 'always'), btn('Deny', 'deny', 'danger')));
 }
 

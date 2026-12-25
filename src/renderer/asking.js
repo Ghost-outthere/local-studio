@@ -11,8 +11,10 @@ const Asking = (() => {
   // its details, whole and word for word: what it is about first, then the rest
   const FIRST = /^(?:path|file|folder|url|link|to|title|name|subject|query)$/i;
   const HOW = { append: 'added at the end of the file, which keeps what is in it', prepend: 'added at the beginning of the file, which keeps what is in it', replace: 'in place of all that is in the file now' };
-  const parts = (args) => Object.entries(args && typeof args === 'object' ? args : {}).map(([k, v]) => (k === 'mode' && 'path' in args && 'content' in args && Object.hasOwn(HOW, v) ? ['how', HOW[v]] : k === 'from_picture' && String(v) === 'true' ? ['starts from', 'the newest picture of this chat, or the one you counted'] : [seen(plain(k)), typeof v === 'string' ? v : JSON.stringify(v).length > 60 ? JSON.stringify(v, null, 2) : JSON.stringify(v)])).sort((a, b) => FIRST.test(b[0]) - FIRST.test(a[0]));
-  const box = (args) => h('div', { class: 'asks' }, parts(args).map(([k, v]) => [h('div', { class: 'muted' }, k), h('pre', {}, seen(v))]));
+  // picture: the one a picture or clip starts from, as the PC names and shows it
+  const START = { true: (p) => p?.words || 'the newest picture of this chat', false: () => 'these words alone, no picture' };
+  const parts = (args, picture) => Object.entries(args && typeof args === 'object' ? args : {}).map(([k, v]) => (k === 'mode' && 'path' in args && 'content' in args && Object.hasOwn(HOW, v) ? ['how', HOW[v]] : k === 'from_picture' && Object.hasOwn(START, String(v)) ? ['starts from', START[String(v)](picture)] : [seen(plain(k)), typeof v === 'string' ? v : JSON.stringify(v).length > 60 ? JSON.stringify(v, null, 2) : JSON.stringify(v)])).sort((a, b) => FIRST.test(b[0]) - FIRST.test(a[0]));
+  const box = (args, picture) => h('div', { class: 'asks' }, parts(args, picture).map(([k, v]) => [h('div', { class: 'muted' }, k), k === 'starts from' && picture?.thumb ? h('div', {}, h('pre', {}, seen(v)), h('img', { src: picture.thumb, alt: '' })) : h('pre', {}, seen(v))]));
   return { does, title, question, parts, box, HIDDEN };
 })();
 if (typeof module !== 'undefined') module.exports = Asking;

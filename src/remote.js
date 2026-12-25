@@ -85,13 +85,13 @@ function message(m) {
     auto: m.auto || undefined,
     made: m.gen?.map((g) => g.kind || 'picture'),
     source: m.source ? path.basename(String(m.source)) : undefined, making: m.imageRequest ? true : undefined, again: m.ask ? true : undefined,
-    media: m.gen?.filter((g) => g && g.file).slice(0, 8).map((g) => ({ file: path.basename(String(g.file)), kind: g.kind === 'video' ? 'video' : 'image', prompt: clip(g.prompt, 200), w: g.width, h: g.height })),
+    media: m.gen?.filter((g) => g && g.file).slice(0, 8).map((g) => ({ file: path.basename(String(g.file)), kind: g.kind === 'video' ? 'video' : 'image', prompt: clip(g.prompt, 200), w: g.width, h: g.height, ...(g.full ? { full: clip(g.full, 2000) } : {}) })),
   };
 }
 const shellBlocked = () => !deps.settings().remoteShell;
 const without = () => (shellBlocked() ? ['shell'] : []);
 function approvals() {
-  return deps.approvals().map((a) => ({ id: a.id, chatId: a.chatId, connector: a.connector, tool: a.tool, args: clip(JSON.stringify(a.args || {}, null, 2), 4000), risk: a.risk, why: a.why || '', safe: !!a.safe, blocked: shellBlocked() && String(a.name).startsWith('shell__') }));
+  return deps.approvals().map((a) => ({ id: a.id, chatId: a.chatId, connector: a.connector, tool: a.tool, args: clip(JSON.stringify(a.args || {}, null, 2), 4000), risk: a.risk, why: a.why || '', safe: !!a.safe, blocked: shellBlocked() && String(a.name).startsWith('shell__'), ...(a.picture ? { picture: a.picture } : {}) }));
 }
 const need = (v, what) => { if (typeof v !== 'string' || !v) throw new Refused(400, what + ' is missing.'); return v; };
 const chatOf = (id) => { const c = deps.chat(need(id, 'The chat')); if (!c) throw new Refused(404, 'That chat no longer exists.'); return c; };
@@ -242,13 +242,13 @@ const routes = {
   // ---- gallery, making pictures and videos, and the chat doctor ----
   galleryList: async ({ q, kind, fav, offset }) => {
     const r = await deps.call('gallery:list', { q: clip(q, 100), kind: kind === 'image' || kind === 'video' ? kind : '', fav: !!fav, offset: Math.max(0, Number(offset) || 0), limit: 30 });
-    return { total: r.total, favourites: r.favourites, items: r.items.map((g) => ({ file: g.file, kind: g.kind, prompt: clip(g.prompt, 300), w: g.w, h: g.h, secs: g.secs, fav: g.fav, when: g.when, chatId: g.chatId, op: g.op || '', again: g.again && g.op !== 'upscale' })) };
+    return { total: r.total, favourites: r.favourites, items: r.items.map((g) => ({ file: g.file, kind: g.kind, prompt: clip(g.prompt, 300), w: g.w, h: g.h, secs: g.secs, fav: g.fav, when: g.when, chatId: g.chatId, op: g.op || '', ...(g.full ? { full: clip(g.full, 2000) } : {}), again: g.again && g.op !== 'upscale' })) };
   },
   galleryFav: async ({ file, on }) => ({ fav: await deps.call('gallery:fav', { file: need(file, 'The file'), on: !!on }) }),
   galleryDelete: async ({ file }) => { await deps.call('gallery:delete', { file: need(file, 'The file') }); return true; },
-  galleryAgain: async ({ file, chatId, count }) => {
+  galleryAgain: async ({ file, chatId, count, full }) => {
     if (chatId) { chatOf(chatId); if (deps.runningIds().includes(chatId)) throw new Refused(409, 'This chat is already making something.'); }
-    const r = await deps.call('gallery:again', { file: need(file, 'The file'), chatId: chatId || '', ...(count === 4 ? { count: 4 } : {}) });
+    const r = await deps.call('gallery:again', { file: need(file, 'The file'), chatId: chatId || '', ...(count === 4 ? { count: 4 } : {}), ...(full ? { full: clip(full, 2000) } : {}) });
     phoneRuns.set(r.chatId, Date.now()); deps.external(r.chatId);
     return r;
   },

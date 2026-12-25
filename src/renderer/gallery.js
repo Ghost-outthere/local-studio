@@ -15,6 +15,7 @@ async function galleryViewer(g, cardEl, onGone) {
       h('button', { class: 'btn', onclick: async () => { try { const f = await api('image:save', { file: g.file }); if (f) toast('Saved ' + f); } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Save as…'),
       vid ? null : castButton(g.file),
       h('button', { class: 'btn', onclick: () => api('gallery:open', { file: g.file }).catch((e) => toast(cleanErr(e), 'err')) }, 'Show in folder'),
+      g.again ? toldButton(g, async (full) => { const from = S.moves, r = await api('gallery:again', { file: g.file, full }); $$('.backdrop').forEach((b) => b.remove()); await openMade(from, r.chatId, 'Making it again in a new chat.'); }) : null,
       g.again && g.op !== 'upscale' ? h('button', { class: 'btn', dataset: { galAgain: '1' }, onclick: again({ file: g.file }, 'Making another in a new chat.') }, 'Make another') : null,
       g.again && !vid && !g.op ? h('button', { class: 'btn', dataset: { galFour: '1' }, onclick: again({ file: g.file, count: 4 }, 'Making four versions in a new chat.') }, 'Four versions') : null,
       g.chatId ? h('button', { class: 'btn', onclick: () => { document.querySelector('.backdrop')?.remove(); openChat(g.chatId); } }, 'Open the chat') : null,

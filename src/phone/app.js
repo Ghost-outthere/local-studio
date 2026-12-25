@@ -366,7 +366,7 @@ function askCard(a, showChat) {
     h('b', {}, Asking.title(a)),
     h('div', { class: 'muted' }, `Wants to ${a.risk === 'read' ? 'read data' : 'take an action'} on your PC.`),
     a.why ? h('div', { class: 'pill warn', dataset: { askWhy: '1' } }, a.why) : null,
-    args ? Asking.box(args) : h('pre', {}, a.args),
+    args ? Asking.box(args, a.picture) : h('pre', {}, a.args),
     a.blocked ? h('div', { class: 'muted' }, 'Shell commands can only be approved on the PC.') : null,
     h('div', { class: 'row' },
       a.blocked ? null : h('button', { class: 'btn primary', onclick: () => reply('once') }, 'Allow once'),
@@ -761,23 +761,27 @@ async function openChat(id, keep, find) {
   if (!keep || fresh) P.toEnd = true;
   P.chatId = id; P.tab = 'chats';
   if (fresh) frame('Loading…', { back: () => go('chats') });
-  if (!P.models.length) await loadModels();
+  const list = P.models.length ? null : loadModels().then(() => true);
   let chat;
   try { chat = await chatFor(id, P.find || undefined); } catch (e) { if (late()) return; toast(e.message, 'err'); return go('chats'); }
+  // a busy PC can take ten seconds over the list of models: then the chat is drawn without it, and once more when it is there
+  const slow = !!list && !(await Promise.race([list, new Promise((r) => setTimeout(r, 300))]));
+  if (slow) list.then(() => { if (P.chatId === id && P.tab === 'chats' && P.models.length) attempt(() => openChat(id, true)); });
   const known = () => chat.auto || !chat.model || P.models.some((m) => m.name === chat.model);
-  if (!late() && !known() && !P.away && !P.sought.has(chat.model)) { P.sought.add(chat.model); await loadModels(); } // it came to the PC after this page was opened
+  if (!late() && !slow && !known() && !P.away && !P.sought.has(chat.model)) { P.sought.add(chat.model); await loadModels(); } // it came to the PC after this page was opened
   if (late()) return; chatDrawn = no; if (P.picked?.id === id && no <= P.picked.no) useModel(chat, P.picked.to); // asked for before the model was changed
   const stick = (P.toEnd || P.stuck || atBottom()) && !P.find; P.toEnd = false;
   P.chat = chat;
   const box = boxOf(id), typing = box && document.activeElement === box ? [box.selectionStart, box.selectionEnd] : null;
   if (box) P.draft[id] = box.value;
   const running = P.state.running.includes(id), off = !!(P.away || chat.fresh); // off: the chat is not on the PC now, or not yet
-  const sel = h('select', { style: { width: '42%' }, disabled: running || off }, h('option', { value: 'auto', selected: chat.auto }, 'Auto'), known() ? [] : h('option', { value: chat.model, selected: true }, `Missing: ${chat.model.split('::').pop()}`), P.models.map((m) => h('option', { value: m.name, selected: !chat.auto && m.name === chat.model }, m.display)));
+  const sel = h('select', { style: { width: '42%' }, disabled: running || off }, h('option', { value: 'auto', selected: chat.auto }, 'Auto'), known() ? [] : h('option', { value: chat.model, selected: true }, `${slow ? '' : 'Missing: '}${chat.model.split('::').pop()}`), P.models.map((m) => h('option', { value: m.name, selected: !chat.auto && m.name === chat.model }, m.display)));
   sel.addEventListener('change', () => attempt(async () => {
     const to = sel.value, was = chat.auto ? 'auto' : chat.model, mine = P.picked = { id, to, no: Infinity }; // no: up to which answer of the PC a chat may still have the model from before
     const show = (name) => { useModel(chat, name); if (P.chatId !== id) return; useModel(P.chat, name); const now = $('#bar select'); if (now) now.value = name; }; // it may be drawn anew in the meantime
     show(to); // at once: a message says which model it is for, so one that is sent now would bring back the old one
-    try { await call('chatModel', { id, model: to }); } catch (e) { if (P.picked === mine) { P.picked = null; show(was); } throw e; }
+    // one is sent after the other: the PC may take longer over the first of two quick ones, and the last one counts
+    try { await (P.switched = (P.switched || Promise.resolve()).catch(() => {}).then(() => call('chatModel', { id, model: to }))); } catch (e) { if (P.picked === mine) { P.picked = null; show(was); } throw e; }
     mine.no = chatAsked; if (P.picked === mine) { show(to); toast(chat.auto ? 'Auto picks a model for each message.' : `This chat now uses ${P.models.find((m) => m.name === to)?.display || to}.`); }
   }));
   const main = frame(chat.title, { back: () => go('chats'), action: chat.fresh ? null : sel });

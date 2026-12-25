@@ -177,12 +177,12 @@ const Wish = require('./renderer/wish.js');
 // A picture or video job can start from the picture the chat is about. Without this “turn this picture into a video” only gave one that was made up from words
 const FROM = {
   image: 'true: change the newest picture of this chat (one the user attached or one made here, or the one the user counts: “the first picture”) instead of drawing a new one. The prompt then says what to change.',
-  video: 'true: start from the newest picture of this chat (one the user attached or one made here, or the one the user counts: “the first picture”), and it comes to life. Always use this when the user wants a picture turned into a video. The prompt then says what moves, and how the camera moves; if you cannot see the picture, keep to what the user said.',
+  video: 'true: start from the newest picture of this chat (one the user attached or one made here, or the one the user counts: “the first picture”), and it comes to life. Always use this when the user wants a picture turned into a video. The prompt then says only what the user wants to happen.',
 };
+const request = (chat) => (chat?.messages || []).findLast((m) => m.role === 'user')?.content, NO_PICTURE = 'There is no such picture in this chat to start from. Leave out from_picture to make one from words only, or ask the user to attach a picture.';
 function startFrom(use, chat, op, prompt) {
   if (use !== true && use !== 'true') return {};
-  const asked = (chat?.messages || []).findLast((m) => m.role === 'user')?.content;
-  const p = require('./gallery').fromChat(chat, asked); if (!p) throw new Error('There is no such picture in this chat to start from. Leave out from_picture to make one from words only, or ask the user to attach a picture.');
+  const p = require('./gallery').fromChat(chat, request(chat)); if (!p) throw new Error(NO_PICTURE);
   require('./comfy').allowed({ op, source: p.file, prompt });
   return { op, source: p.file };
 }
@@ -195,6 +195,8 @@ const fromIt = (op) => (args, chat) => {
   const ago = Wish.since(chat), wish = Wish.pictureWish(text, !no && ago <= 3) || (!no && ago <= 1 ? Wish.follows(text) : null);
   return wish?.op === op && require('./gallery').meant(chat, text) ? { ...args, from_picture: true } : args;
 };
+// the card that asks for the user's OK shows the picture; when there is none, the model is told before anybody is asked
+const itsPicture = { shows: (args, chat) => (String(args.from_picture) === 'true' ? require('./gallery').card(chat, request(chat)) : null), check: (args, chat) => (String(args.from_picture) === 'true' && !require('./gallery').meant(chat, request(chat)) ? NO_PICTURE : '') };
 const BUILTIN = {
   time: {
     name: 'Time', icon: '🕒', description: 'Lets the model read the current date and time.',
@@ -246,7 +248,7 @@ const BUILTIN = {
   image: {
     name: 'Images (ComfyUI)', icon: '🎨', description: 'Lets the model make pictures with your local ComfyUI. Heavy on the GPU, so it asks first.',
     tools: [{
-      name: 'generate_image', risk: 'act', fill: fromIt('edit'),
+      name: 'generate_image', risk: 'act', fill: fromIt('edit'), ...itsPicture,
       description: 'Generate an image from a detailed text description using the local ComfyUI. The image is shown to the user automatically; do not try to display it yourself. Write a vivid prompt: subject, style, lighting, composition. It can also change the newest picture of this chat, see from_picture.',
       parameters: { type: 'object', properties: { prompt: { type: 'string', description: 'What to draw, in detail' }, from_picture: { type: 'boolean', description: FROM.image }, negative_prompt: { type: 'string', description: 'What to avoid (optional)' }, width: { type: 'number', description: 'Pixels, multiple of 8 (optional)' }, height: { type: 'number', description: 'Pixels, multiple of 8 (optional)' } }, required: ['prompt'] },
       run: async ({ prompt, negative_prompt, width, height, from_picture }, { signal, chat, notice, progress }) => {
@@ -256,13 +258,16 @@ const BUILTIN = {
         return { text: `${start.op ? 'The picture was changed and the new one is' : 'Image generated and'} shown to the user (${img.width}x${img.height}, ${Math.round(img.ms / 1000)}s). Briefly say what you made, and nothing about memory, unloading or ComfyUI. If the user then wants it changed or turned into a video, use from_picture: true. ${gpu.summary(did)}`.trim(), gen: [img] };
       },
     }, {
-      name: 'generate_video', risk: 'act', fill: fromIt('animate'),
-      description: 'Generate a short video clip (a few seconds) using the local ComfyUI, from a text description or from the newest picture of this chat (from_picture). It is shown to the user automatically. A video is only made when you call this tool: never say that you made one, or that you cannot, without calling it. Describe the subject, action, camera and style.',
-      parameters: { type: 'object', properties: { prompt: { type: 'string', description: 'What happens in the clip, in detail' }, from_picture: { type: 'boolean', description: FROM.video }, negative_prompt: { type: 'string' } }, required: ['prompt'] },
+      name: 'generate_video', risk: 'act', fill: fromIt('animate'), ...itsPicture,
+      description: 'Generate a short video clip (a few seconds) using the local ComfyUI, from a text description or from the newest picture of this chat (from_picture). It is shown to the user automatically. A video is only made when you call this tool: never say that you made one, or that you cannot, without calling it.',
+      parameters: { type: 'object', properties: { prompt: { type: 'string', description: 'What happens in the clip, in detail: subject, action, place, camera and style. But with from_picture only what the user wants to happen, in the user’s own words (“the sun goes down”) and nothing else: it is written out in full for the video model afterwards.' }, from_picture: { type: 'boolean', description: FROM.video }, negative_prompt: { type: 'string' } }, required: ['prompt'] },
       run: async ({ prompt, negative_prompt, from_picture }, { signal, chat, notice, progress }) => {
         const gpu = require('./gpu'), start = startFrom(from_picture, chat, 'animate', prompt); let did = {};
-        const over = require('./comfy').announce({ kind: 'video', op: start.op, prompt }, { chatId: chat?.id, onProgress: progress });
-        const v = await gpu.withGpu({ chat, notice, signal, label: 'a video job', keep: !require('./backends').owns(chat?.model) }, (d) => { did = d; return require('./comfy').generate({ kind: 'video', prompt, negative: negative_prompt || '', ...start }, { signal, onStatus: notice, onProgress: progress, keep: d.kept, chatId: chat?.id }); }).finally(over);
+        const comfy = require('./comfy'), motion = require('./motion'), over = comfy.announce({ kind: 'video', op: start.op, prompt }, { chatId: chat?.id, onProgress: progress }); let v;
+        try {
+          const theirs = motion.quotes(prompt, request(chat)), full = start.op ? await motion.write({ ...start, prompt, at: comfy.filePath(start.source), by: chat?.model, always: !theirs, said: theirs ? '' : request(chat), signal, notice }) : '';
+          v = await gpu.withGpu({ chat, notice, signal, label: 'a video job', keep: !require('./backends').owns(chat?.model) }, (d) => { did = d; return comfy.generate({ kind: 'video', prompt, full, negative: negative_prompt || '', ...start }, { signal, onStatus: notice, onProgress: progress, keep: d.kept, chatId: chat?.id }); });
+        } finally { over(); }
         return { text: `${start.op ? 'The picture was turned into a video, which is' : 'Video generated and'} shown to the user (${v.secs}s, ${v.width}x${v.height}). Briefly say what you made, and nothing about memory, unloading or ComfyUI. ${gpu.summary(did)}`.trim(), gen: [v] };
       },
     }],
@@ -545,7 +550,7 @@ async function build({ chat, warn = () => {}, only, without = [] }) {
       for (const t of BUILTIN[c.id].tools) {
         if (t.when && !asked.has(t.when)) asked.set(t.when, await t.when(chat));
         if (t.when && !asked.get(t.when)) continue;
-        add(`${c.id}__${t.name}`, t, { connectorId: c.id, connectorName: c.name, tool: t.name, risk: t.risk, approval: c.approval, run: t.run, fill: t.fill, check: t.check });
+        add(`${c.id}__${t.name}`, t, { connectorId: c.id, connectorName: c.name, tool: t.name, risk: t.risk, approval: c.approval, run: t.run, fill: t.fill, check: t.check, shows: t.shows });
       }
     } else {
       for (const t of c._tools || []) {

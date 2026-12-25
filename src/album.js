@@ -48,6 +48,12 @@ function current(chat, there, text = '', waiting = false) {
   return null;
 }
 
+// Which of them that is, in words, for the card that asks for the user's OK. p: what current() gave
+function called(chat, p) {
+  const all = pictures(chat).filter((x) => !x.frames), i = all.findLastIndex((x) => (p.file ? x.file === p.file : x.b64 === p.b64)), whose = p.file ? 'made here' : 'you attached';
+  return all.length > 1 && i >= 0 ? `picture ${i + 1} of ${all.length}, ${p.file ? '' : 'which '}${whose}` : `the picture ${whose}`;
+}
+
 const KIND = '(?:pictures?|images?|photos?|photographs?|screenshots?|drawings?|paintings?|videos?|clips?)', NAMED = new RegExp(`\\b${KIND}\\b`, 'i');
 const SEEN = /\b(?:colou?rs?|left|right|middle|cent(?:er|re)|corner|background|foreground|behind|wearing|holding|how many|visible|see|seen|shows?|shown|showing|looks? like|looking|describe|depicts?|what[’']?s (?:in|on)|what is (?:in|on)|who is|where is|(?:is|are|was|were) there|compare|difference|same|in common)\b/i, WITHIN = new RegExp(`\\b(?:in|on|inside) (?:the|this|that|these|those|both|my|your|either|each)\\b(?: [\\w-]+){0,3} ${KIND}\\b`, 'i'); // “in the second picture”
 const SEVERAL = /\b(?:pictures|images|photos|photographs|screenshots|drawings|paintings|videos|clips|both|compare|difference)\b/i, ORDINAL = ['first', 'second', 'third', 'fourth', 'fifth'];
@@ -97,4 +103,4 @@ const tool = (chat) => ({
   },
 });
 
-module.exports = { pictures, current, putAway, bringBack, shownBy, notes, tool };
+module.exports = { pictures, current, called, putAway, bringBack, shownBy, notes, tool };

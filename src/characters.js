@@ -137,6 +137,9 @@ function told(prompt, chosen, say = (c, i) => `the ${who(c)} from picture ${i + 
 // for a ComfyUI without a model that can work from a picture: how they look, in words
 const plain = (prompt, chosen) => told(linked(prompt, chosen), chosen, (c, i, first) => (first ? c.look || (/^[aeiou]/i.test(who(c)) ? 'an ' : 'a ') + who(c) : 'the ' + who(c)));
 
+// a model that moves or paints has no use for a name
+const nameless = (prompt, chosen) => told(linked(prompt, chosen), chosen, (c) => 'the ' + who(c));
+
 // what a chat model that can draw has to know
 const hint = () => { const l = list().slice(0, 12); return l.length ? `The user has saved characters: ${l.map((c) => `${c.name} (${who(c)})`).join(', ')}. When a picture or video should show one of them, write the name in the prompt, exactly as here, and nothing about how they look: the app adds their picture by itself.` : ''; };
 
@@ -153,4 +156,4 @@ function unpack(all) {
   return n;
 }
 
-module.exports = { photo, init, list, get, add, edit, remove, describe, whole, everyone, inside, linked, drawn, brief, told, plain, who, names, named, hint, fine, pack, unpack, MOST };
+module.exports = { photo, init, list, get, add, edit, remove, describe, whole, everyone, inside, linked, drawn, brief, told, plain, nameless, who, names, named, hint, fine, pack, unpack, MOST };

@@ -110,7 +110,16 @@ const editRow = (g, chatId) => [['edit', 'Change…'], ['upscale', 'Upscale'], [
   if (op !== 'upscale') return editSheet(g, op, chatId);
   const b = e.currentTarget; attempt(async () => { b.disabled = true; try { await runEdit(g.file, 'upscale', '', '', chatId); } finally { b.disabled = false; } });
 } }, label));
-const videoRow = (g, chatId) => [h('button', { class: 'btn sm', dataset: { op: 'continue' }, onclick: () => editSheet(g, 'continue', chatId) }, 'Continue…'), h('button', { class: 'btn sm', dataset: { clipOpen: '1' }, onclick: () => attempt(() => openInClips(g)) }, 'Edit clip'), shareBtn(g)];
+const videoRow = (g, chatId) => [h('button', { class: 'btn sm', dataset: { op: 'continue' }, onclick: () => editSheet(g, 'continue', chatId) }, 'Continue…'), h('button', { class: 'btn sm', dataset: { clipOpen: '1' }, onclick: () => attempt(() => openInClips(g)) }, 'Edit clip'), ...(g.full ? [h('button', { class: 'btn sm', dataset: { toldOpen: '1' }, onclick: () => toldSheet(g, chatId) }, 'Words…')] : []), shareBtn(g)];
+function toldSheet(g, chatId) {
+  const back = overlay('toldSheet'), say = h('textarea', { rows: 9, dataset: { told: '1' } }); say.value = g.full;
+  const go = h('button', { class: 'btn primary', dataset: { toldGo: '1' }, onclick: () => attempt(async () => {
+    if (!say.value.trim()) throw new Error(TOLD.need); go.disabled = true; const from = P.moves;
+    try { const r = await call('galleryAgain', { file: g.file, chatId: chatId || '', full: say.value.trim() }); document.querySelectorAll('[role=dialog]').forEach((x) => (x._close ? x._close() : x.remove())); toast('Started. A clip takes several minutes, and your phone will tell you.'); await askState(); await openMade(from, r.chatId); } finally { go.disabled = false; }
+  }) }, TOLD.go);
+  put(back, h('div', { class: 'row' }, h('b', { class: 'grow' }, TOLD.title), h('button', { class: 'btn sm', onclick: () => back.remove() }, 'Cancel')), g.prompt ? h('div', {}, TOLD.wrote(g)) : null, say, h('div', { class: 'muted' }, TOLD.note), go);
+  document.body.append(back);
+}
 async function editSheet(g, op, chatId) {
   const info = await attempt(() => call('makeInfo')); if (!info) return;
   const list = info[op] || [], back = overlay('editSheet');

@@ -14,7 +14,7 @@ const made = () => { const m = store.readJSON(F(), {}).made; return m && typeof 
 const note = (file, info) => { store.writeJSON(F(), { ...store.readJSON(F(), {}), made: { ...made(), [plain(file)]: info } }); metaAt = 0; };
 const plain = (f) => path.basename(String(f || ''));
 // how a picture or video was asked for, in the shape the rest of this file uses
-const asked = (g) => ({ prompt: String(g.prompt || ''), w: g.width, h: g.height, secs: g.secs, label: String(g.label || g.checkpoint || '').replace(/\.(safetensors|ckpt)$/i, ''), preset: g.preset, negative: g.negative, op: g.op, source: g.source, paint: g.paint, cast: g.cast });
+const asked = (g) => ({ prompt: String(g.prompt || ''), w: g.width, h: g.height, secs: g.secs, label: String(g.label || g.checkpoint || '').replace(/\.(safetensors|ckpt)$/i, ''), preset: g.preset, negative: g.negative, op: g.op, source: g.source, full: g.full, paint: g.paint, cast: g.cast });
 // a chat is about to be deleted: its pictures stay in the Gallery, so what they were made from is written down here
 function keep(chat) {
   const add = {};
@@ -61,7 +61,7 @@ function list({ q = '', kind = '', fav = false, offset = 0, limit = 40 } = {}) {
     const info = m.get(n) || {};
     if (needle && !(String(info.prompt || '').toLowerCase().includes(needle) || n.toLowerCase().includes(needle))) continue;
     let st; try { st = fs.statSync(path.join(dir(), n)); } catch { continue; }
-    all.push({ file: n, kind: k, prompt: info.op === 'upscale' ? info.prompt || 'Made larger' : info.prompt || (info.paint ? 'Something removed' : '') || (/^photo-/.test(n) ? 'Your photo' : ''), op: info.op || '', again: info.op !== 'clip' && !!(info.prompt || info.op), w: info.w, h: info.h, secs: info.secs, chatId: info.chatId || '', chat: info.chat || '', label: info.label || '', preset: info.preset, negative: info.negative, fav: f.has(n), size: st.size, when: st.mtimeMs });
+    all.push({ file: n, kind: k, prompt: info.op === 'upscale' ? info.prompt || 'Made larger' : info.prompt || (info.paint ? 'Something removed' : '') || (/^photo-/.test(n) ? 'Your photo' : ''), op: info.op || '', full: info.full || '', again: info.op !== 'clip' && !!(info.prompt || info.op), w: info.w, h: info.h, secs: info.secs, chatId: info.chatId || '', chat: info.chat || '', label: info.label || '', preset: info.preset, negative: info.negative, fav: f.has(n), size: st.size, when: st.mtimeMs });
   }
   all.sort((a, b) => b.when - a.when);
   const o = Math.max(0, Number(offset) || 0), l = Math.max(1, Math.min(100, Number(limit) || 40));
@@ -96,6 +96,11 @@ function thumb(file, width = 240) {
   } catch { return null; }
 }
 
+// a copy small enough for a model to look at; at: the whole path
+function glance(at, most = 768) {
+  try { let img = require('electron').nativeImage.createFromPath(at); if (img.isEmpty()) return null; const s = img.getSize(); if (Math.max(s.width, s.height) > most) img = img.resize(s.width >= s.height ? { width: most, quality: 'good' } : { height: most, quality: 'good' }); return img.toJPEG(85); } catch { return null; }
+}
+
 async function remove(file, trash) {
   const n = plain(file), p = path.join(dir(), n);
   if (!KIND(n) || !fs.existsSync(p)) throw new Error('That file is no longer there.');
@@ -123,4 +128,12 @@ function own(data, name) {
 // the picture a chat is about now, or the one a request counts (“the first picture”); waiting: see album.js. fromChat: as a file in the images folder
 const meant = (chat, text, waiting) => require('./album').current(chat, (f) => KIND(plain(f)) === 'image' && fs.existsSync(path.join(dir(), plain(f))), text, waiting);
 function fromChat(chat, text, waiting) { const p = meant(chat, text, waiting); return p && { file: p.file ? plain(p.file) : own(p.b64).file }; }
-module.exports = { own, meant, fromChat, isReal, about, note, keep, list, setFav, thumb, remove, KIND, plain, meta, dir };
+// the same picture for the card that asks for the user's OK: which one it is, and a small copy to look at. Nothing is written into the images folder
+function card(chat, text) {
+  const p = meant(chat, text); if (!p) return null; const words = require('./album').called(chat, p);
+  try {
+    let buf = p.file ? thumb(p.file) : null; if (!p.file) { let img = require('electron').nativeImage.createFromBuffer(Buffer.from(p.b64, 'base64')); if (!img.isEmpty()) { if (img.getSize().width > 240) img = img.resize({ width: 240, quality: 'good' }); buf = img.toJPEG(78); } }
+    return { words, ...(buf ? { thumb: 'data:image/jpeg;base64,' + buf.toString('base64') } : {}) };
+  } catch { return { words }; }
+}
+module.exports = { own, meant, card, fromChat, isReal, about, note, keep, list, setFav, thumb, glance, remove, KIND, plain, meta, dir };

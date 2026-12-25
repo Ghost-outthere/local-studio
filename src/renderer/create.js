@@ -89,6 +89,12 @@ async function openInClips(g) { $$('.backdrop').forEach((b) => b.remove()); awai
 const videoButtons = (g, { chatId = '', cls = 'btn' } = {}) => [h('button', { class: cls, dataset: { op: 'continue' }, title: 'Make about 3 more seconds that go on from the last picture', onclick: () => { if (chatId && S.running.has(chatId)) return toast('This chat is still busy. Let it finish first.', 'err'); editModal(g.file, 'continue', { chatId }); } }, 'Continue…'),
   h('button', { class: cls, dataset: { clipOpen: '1' }, title: 'Cut it, join it with others, make it upright, add captions or music', onclick: () => openInClips(g) }, 'Edit clip…')];
 
+const toldButton = (g, go, cls = 'btn') => (g.full ? h('button', { class: cls, dataset: { toldOpen: '1' }, title: TOLD.hint, onclick: () => {
+  const say = h('textarea', { rows: 7, value: g.full, dataset: { told: '1' } });
+  modal({ title: TOLD.title, body: h('div', { style: { display: 'grid', gap: '10px' } }, g.prompt ? h('div', {}, TOLD.wrote(g)) : null, say, h('div', { class: 'faint', style: { fontSize: '12.5px' } }, TOLD.note)),
+    buttons: [{ label: 'Close' }, { label: TOLD.go, primary: true, onclick: async () => { try { if (!say.value.trim()) throw new Error(TOLD.need); await go(say.value.trim()); } catch (e) { toast(cleanErr(e), 'err'); return false; } } }] });
+} }, 'Words…') : null);
+
 // the same three buttons in the Gallery and under a picture in a chat
 function editButtons(file, { chatId = '', cls = 'btn' } = {}) {
   const busy = () => { if (chatId && S.running.has(chatId)) { toast('This chat is still busy. Let it finish first.', 'err'); return true; } return false; };

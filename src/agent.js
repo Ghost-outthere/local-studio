@@ -464,7 +464,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
           const no = decision !== 'deny' && t.check ? t.check(tc.args || {}, chat) : ''; // a call that would do harm goes back to the model before anybody is asked
           if (needsOk && !no) {
             if (unattended) decision = allowActions && !safe ? 'allow' : 'deny';
-            else decision = await approve({ callId: tc.id, name: tc.name, connector: t.connectorName, tool: t.tool, args: tc.args, risk: t.risk, key: `${t.connectorId}:${t.tool}`, why: safe && t.risk !== 'read' ? 'Safe mode is on, so every action asks first.' : pol.reason || '', safe: safe && t.risk !== 'read' });
+            else { let picture; try { picture = t.shows?.(tc.args || {}, chat) || undefined; } catch {} decision = await approve({ callId: tc.id, name: tc.name, connector: t.connectorName, tool: t.tool, args: tc.args, risk: t.risk, key: `${t.connectorId}:${t.tool}`, why: safe && t.risk !== 'read' ? 'Safe mode is on, so every action asks first.' : pol.reason || '', safe: safe && t.risk !== 'read', picture }); }
           }
           if (decision === 'deny') { result = policyNote ? 'Denied by this chat\'s shell limits: ' + policyNote : unattended ? (safe ? 'Denied: safe mode is on, so scheduled runs cannot take actions.' : 'Denied: this scheduled run is not allowed to take actions.') : 'The user denied this tool call.'; status = 'denied'; }
           else if (no) { result = 'Error: ' + no; status = 'error'; }
