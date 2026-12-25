@@ -7,6 +7,7 @@ async function galleryViewer(g, cardEl, onGone) {
   const big = vid ? h('video', { controls: true, loop: true, class: 'galbig' }) : h('img', { class: 'galbig', alt: g.prompt });
   api('image:get', { file: g.file }).then((u) => { big.src = u; }).catch((e) => toast(cleanErr(e), 'err'));
   const star = h('button', { class: 'btn' + (g.fav ? ' primary' : ''), onclick: async () => { try { g.fav = await api('gallery:fav', { file: g.file, on: !g.fav }); star.classList.toggle('primary', g.fav); cardEl?.querySelector('.galstar')?.classList.toggle('on', g.fav); } catch (e) { toast(cleanErr(e), 'err'); } } }, icon('star', 14), ' Favorite');
+  const again = (ask, said) => async (e) => { const from = S.moves, dlg = e.currentTarget.closest('.backdrop'); try { const r = await api('gallery:again', ask); dlg?.remove(); await openMade(from, r.chatId, said); } catch (er) { toast(cleanErr(er), 'err'); } };
   const body = h('div', { style: { display: 'grid', gap: '10px' } }, big,
     h('div', {}, g.prompt || h('span', { class: 'faint' }, 'The request for this file is not saved.')),
     h('div', { class: 'faint', style: { fontSize: '12px' } }, [g.w && g.h ? `${g.w}×${g.h}` : '', g.label, g.size ? fmtBytes(g.size) : '', new Date(g.when).toLocaleString()].filter(Boolean).join(' · ')),
@@ -14,8 +15,8 @@ async function galleryViewer(g, cardEl, onGone) {
       h('button', { class: 'btn', onclick: async () => { try { const f = await api('image:save', { file: g.file }); if (f) toast('Saved ' + f); } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Save as…'),
       vid ? null : castButton(g.file),
       h('button', { class: 'btn', onclick: () => api('gallery:open', { file: g.file }).catch((e) => toast(cleanErr(e), 'err')) }, 'Show in folder'),
-      g.again && g.op !== 'upscale' ? h('button', { class: 'btn', dataset: { galAgain: '1' }, onclick: async () => { try { const r = await api('gallery:again', { file: g.file }); document.querySelector('.backdrop')?.remove(); await refreshChats(); openChat(r.chatId); toast('Making another in a new chat.'); } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Make another') : null,
-      g.again && !vid && !g.op ? h('button', { class: 'btn', dataset: { galFour: '1' }, onclick: async () => { try { const r = await api('gallery:again', { file: g.file, count: 4 }); document.querySelector('.backdrop')?.remove(); await refreshChats(); openChat(r.chatId); toast('Making four versions in a new chat.'); } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Four versions') : null,
+      g.again && g.op !== 'upscale' ? h('button', { class: 'btn', dataset: { galAgain: '1' }, onclick: again({ file: g.file }, 'Making another in a new chat.') }, 'Make another') : null,
+      g.again && !vid && !g.op ? h('button', { class: 'btn', dataset: { galFour: '1' }, onclick: again({ file: g.file, count: 4 }, 'Making four versions in a new chat.') }, 'Four versions') : null,
       g.chatId ? h('button', { class: 'btn', onclick: () => { document.querySelector('.backdrop')?.remove(); openChat(g.chatId); } }, 'Open the chat') : null,
       h('span', { class: 'spacer' }),
       h('button', { class: 'btn danger', dataset: { galDelete: '1' }, onclick: async () => {

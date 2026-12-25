@@ -43,10 +43,9 @@ async function openShared(lost) {
   const act = (label, key, fn, main) => h('button', { class: 'btn wide' + (main ? ' primary' : ''), dataset: { [key]: '1' }, onclick: (e) => { const b = e.currentTarget; attempt(async () => { b.disabled = true; try { await fn(); } finally { b.disabled = false; } }); } }, label);
   const shut = () => back.remove(), many = pics.length > 1;
   const askAbout = async (images, text) => {
-    if (!P.models.length) await loadModels();
+    const from = P.moves; if (!P.models.length) await loadModels();
     const c = P.away ? { id: (P.fresh = newId()) } : await call('newChat', { model: P.models[0]?.name }); if (images.length && !P.away) await call('chatModel', { id: c.id, model: 'auto' }).catch(() => {});
-    if (text) P.draft[c.id] = text; shut(); P.tab = 'chats'; drawTabs(); await openChat(c.id);
-    if (images.length) { P.attach = images; await openChat(c.id, false); }
+    if (text) P.draft[c.id] = text; bagOf(c.id).pics = images; shut(); await openMade(from, c.id);
   };
   put(back, h('div', { class: 'row' }, h('b', { class: 'grow' }, 'Shared with A. I. Studio'), h('button', { class: 'btn sm', onclick: shut }, 'Cancel')),
     pics.length ? h('div', { class: 'thumbs', dataset: { sharedPics: String(pics.length) } }, pics.slice(0, 8).map((f) => h('img', { src: URL.createObjectURL(f), alt: f.name }))) : null,
@@ -54,8 +53,8 @@ async function openShared(lost) {
     s.text ? h('div', { class: 'card', style: { whiteSpace: 'pre-wrap', maxHeight: '30vh', overflow: 'auto' }, dataset: { sharedText: '1' } }, s.text) : null,
     pics.length ? act(many ? `Ask about ${pics.length > 4 ? 'the first four' : 'them'}` : 'Ask about it', 'sharedAsk', async () => { const l = []; for (const f of pics.slice(0, 4)) l.push(await smaller(f)); await askAbout(l, s.text); }, true) : null,
     pics.length && !P.away ? act(many ? 'Change, enlarge or animate the first one' : 'Change, enlarge or animate it', 'sharedPhoto', async () => { const d = await smaller(pics[0], 2048); shut(); await photoSheet(d); }) : null,
-    vids.length ? act('Open in the Clip editor', 'sharedClip', async () => { const l = await sendAll(vids, 'upload', 'video'); shut(); await clipAdd(clipIO, l); go('clips'); }, true) : null,
-    vids.length ? act('Put in the Post queue', 'sharedPost', async () => { const q = await call('queue'); if (!q.accounts.length) throw new Error('Connect social accounts on your PC first.'); const [v] = await sendAll(vids.slice(0, 1), 'upload', 'video'); shut(); P.tab = 'queue'; drawTabs(); await newPost(q.accounts, v); }) : null,
+    vids.length ? act('Open in the Clip editor', 'sharedClip', async () => { const l = await sendAll(vids, 'upload', 'video'); if (!back.isConnected) return; shut(); await clipAdd(clipIO, l); go('clips'); }, true) : null,
+    vids.length ? act('Put in the Post queue', 'sharedPost', async () => { const q = await call('queue'); if (!q.accounts.length) throw new Error('Connect social accounts on your PC first.'); const [v] = await sendAll(vids.slice(0, 1), 'upload', 'video'); if (!back.isConnected) return; shut(); P.moves++; P.tab = 'queue'; P.chatId = P.chat = null; drawTabs(); await newPost(q.accounts, v); }) : null,
     s.text && !s.files.length ? act('Ask a model about it', 'sharedAskText', () => askAbout([], s.text), true) : null,
     s.text && !s.files.length && !P.away ? act('Make a short from it', 'sharedShort', async () => { await call('shortSave', { patch: { topic: s.text, own: false } }); shut(); go('shorts'); }) : null,
     !pics.length && !vids.length && !s.text ? h('div', { class: 'err' }, 'Only pictures, videos and text can be used here.') : null);

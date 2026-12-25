@@ -18,6 +18,10 @@ const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // nothing that reads like 
 let deps = null, server = null, lastError = '', pairing = null;
 const streams = new Set(); // { res, device }
 const live = new Map(); // chatId -> what a reply in progress has said so far
+// The models a phone was told about last. Choosing one of them is saved at once: asking Ollama, Colibri and ComfyUI again can take seconds, and a
+// message sent in that time would still go to the model before
+const offered = new Set();
+let news = 0; // counts what the phones are told. Their questions and these news take different ways, so a phone can tell which of two things is the newer one
 const phoneRuns = new Map(); // chatId -> when a reply asked for from the phone began, so it can say when it is ready
 const sentAt = new Map(); // device id -> recent alert times, to keep a runaway from flooding a phone
 const activity_note = (text) => deps && deps.call('activity:add', { kind: 'stop', text }).catch(() => {});
@@ -74,7 +78,7 @@ function message(m) {
   return {
     id: m.id, role: m.role, ts: m.ts, model: m.model, name: m.name,
     content: m.role === 'tool' ? clip(m.content, 1500) : m.content || '',
-    thinking: m.thinking ? clip(m.thinking, 4000) : undefined, stopped: m.stopped || undefined,
+    thinking: m.thinking ? clip(m.thinking, 4000) : undefined, stopped: m.stopped || undefined, warning: m.warning || undefined,
     calls: m.tool_calls?.map((t) => t.name),
     pictures: m.images?.length || undefined,
     files: m.files?.map((f) => f.name),
@@ -182,7 +186,7 @@ async function updateInfo() {
   return { status: u.status, current: u.current, version: u.version, percent: u.percent || 0, checked: u.checked || 0, error: clip(u.error, 160), busy: { replies: deps.runningIds().length, uploading } };
 }
 const routes = {
-  state: async () => ({ version: deps.version, edition: edition(), running: deps.runningIds(), approvals: approvals(), live: Object.fromEntries(live), shell: !shellBlocked() }),
+  state: async () => ({ version: deps.version, edition: edition(), running: deps.runningIds(), approvals: approvals(), live: Object.fromEntries(live), shell: !shellBlocked(), n: news }),
   // what the PC is busy with, for the phone's status card
   status: async () => {
     const [col, ps, sched, queue] = await Promise.all([deps.call('colibri:status').catch(() => null), deps.call('models:ps').catch(() => []), deps.call('schedules:list').catch(() => []), deps.call('queue:list').catch(() => [])]);
@@ -228,10 +232,10 @@ const routes = {
   },
   chatPin: async ({ id, pinned }) => { chatOf(id); await deps.call('chats:update', { id, patch: { pinned: !!pinned } }); return { pinned: !!pinned }; },
   chatModel: async ({ id, model }) => {
-    chatOf(id);
+    const c = chatOf(id); if ((c.auto ? 'auto' : c.model) === model) return { model }; // a message for it was quicker
     if (deps.runningIds().includes(id)) throw new Refused(409, 'Wait for the reply to finish first.');
-    const name = String(model || ''), l = await deps.call('models:list');
-    if (name !== 'auto' && !l.models.some((m) => m.name === name && !m.embedding && m.chat !== false)) throw new Refused(400, 'That model is not available.');
+    const name = String(model || '');
+    if (name !== 'auto' && !offered.has(name) && !(await deps.call('models:list')).models.some((m) => m.name === name && !m.embedding && m.chat !== false)) throw new Refused(400, 'That model is not available.');
     await deps.call('chats:update', { id, patch: { model: name } });
     return { model: name };
   },
@@ -356,8 +360,8 @@ const routes = {
   },
   models: async () => {
     const [l, ps] = await Promise.all([deps.call('models:list'), deps.call('models:ps')]);
-    const loaded = new Set(ps.map((m) => m.name));
-    return l.models.filter((m) => !m.embedding && m.chat !== false).map((m) => ({ name: m.name, display: m.display, provider: m.provider || 'ollama', size: m.sizeLabel, vision: !!m.vision, loaded: loaded.has(m.name) || (m.provider === 'colibri' && !m.offline) }));
+    const loaded = new Set(ps.map((m) => m.name)), list = l.models.filter((m) => !m.embedding && m.chat !== false); offered.clear(); for (const m of list) offered.add(m.name);
+    return list.map((m) => ({ name: m.name, display: m.display, provider: m.provider || 'ollama', size: m.sizeLabel, vision: !!m.vision, loaded: loaded.has(m.name) || (m.provider === 'colibri' && !m.offline) }));
   },
   unload: async ({ name }) => { await deps.call('models:unload', { name: need(name, 'The model') }); return true; },
   colibri: async () => { const s = await deps.call('colibri:status'); return { enabled: s.enabled, installed: s.installed, running: s.running, loading: s.loading || '', models: s.models || [] }; },
@@ -607,18 +611,19 @@ function event(channel, p) {
     const id = p.chatId;
     if (p.type === 'start') live.set(id, { content: '', thinking: '', status: '', notices: [] });
     const l = live.get(id);
-    if (l && p.type === 'delta') { l.content += p.content || ''; l.thinking = clip(l.thinking + (p.thinking || ''), 4000); }
+    if (l && p.type === 'delta') { if (p.fresh) l.content = l.thinking = ''; l.content += p.content || ''; l.thinking = clip(l.thinking + (p.thinking || ''), 4000); }
     if (l && p.type === 'status') l.status = p.text;
     if (l && p.type === 'notice') l.notices.push(p.text);
     if (l && p.type === 'progress') { l.progress = { pct: p.pct, eta: p.eta, stage: p.stage }; if (p.about) l.about = clip(p.about, 120); }
     if (l && (p.type === 'assistant' || p.type === 'tool')) { l.content = ''; l.thinking = ''; l.status = ''; l.progress = null; }
     if (p.type === 'done' || p.type === 'stopped') live.delete(id);
-    out = { type: 'chat', chatId: id, kind: p.type, content: p.content, thinking: p.thinking, text: p.text, ...(p.type === 'progress' ? { progress: { pct: p.pct, eta: p.eta, stage: p.stage }, about: p.about ? clip(p.about, 120) : undefined } : {}), message: p.type === 'error' ? p.message : undefined };
+    out = { type: 'chat', chatId: id, kind: p.type, content: p.content, thinking: p.thinking, fresh: p.fresh, text: p.text, ...(p.type === 'progress' ? { progress: { pct: p.pct, eta: p.eta, stage: p.stage }, about: p.about ? clip(p.about, 120) : undefined } : {}), message: p.type === 'error' ? p.message : undefined };
   } else if (channel === 'tool:request' || channel === 'tool:done') out = { type: 'approvals' };
   else if (channel === 'chats:changed') out = { type: 'chats', deleted: p?.deleted };
   else if (channel === 'queue:changed') out = { type: 'queue' };
   else if (channel === 'schedules:changed') out = { type: 'tasks' };
-  if (!out || !streams.size) return;
+  if (!out) return;
+  out.n = ++news; if (!streams.size) return;
   const line = `data: ${JSON.stringify(out)}\n\n`;
   for (const s of streams) s.res.write(line);
 }

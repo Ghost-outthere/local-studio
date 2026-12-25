@@ -28,6 +28,9 @@ function rest(note = '') { Q.busy = false; el('stop').hidden = true; el('copy').
 function wipe() { Q.chatId = null; Q.key++; Q.text = ''; Q.at = Q.said = null; clear(el('out')); el('out').hidden = el('foot').hidden = true; rest(); }
 function bad(m) { el('out').hidden = false; if (Q.at && !Q.text) Q.at.remove(); el('out').append(h('div', { class: 'bad' }, m)); el('out').scrollTop = 1e6; }
 
+// The advice in a warning is written for the big window: here a plain question is always a chat of its own, and there are no tools and no pictures
+const here = (t) => t.replace('Write “go on”', Q.pic ? 'Write “go on”' : 'Open it in A. I. Studio and write “go on”').replace('Type /image', 'In A. I. Studio, type /image').replace(/Check the tool is .*$/, 'This window uses no tools: ask in A. I. Studio instead.');
+
 // what the window is about now; called whenever it is shown
 async function look() {
   const p = await api('quick:pic').catch(() => null);
@@ -41,10 +44,12 @@ async function look() {
 window.ls.on('quick:event', (e) => {
   if (e.type === 'show') return void look();
   if (e.key !== Q.key) return; // an answer to something asked before
-  if (e.type === 'delta' && e.content) { if (!Q.text) meta('Answering…'); Q.text += e.content; draw(); }
+  if (e.type === 'delta' && e.fresh) { Q.text = ''; draw(); }
+  else if (e.type === 'delta' && e.content) { if (!Q.text) meta('Answering…'); Q.text += e.content; draw(); }
   else if (e.type === 'delta' && e.thinking && !Q.text) meta('Thinking…');
   else if (e.type === 'notice') meta(e.text);
   else if (e.type === 'error') { bad(e.message); rest(); }
+  else if (e.type === 'assistant' && e.message?.warning) bad(here(e.message.warning)); // such as “no picture was made”, or that the answer is cut off
   else if (e.type === 'stopped') { if (Q.at && !Q.text) Q.at.remove(); rest('Stopped'); }
   else if (e.type === 'done' && Q.busy) { draw(); rest('Done'); }
 });

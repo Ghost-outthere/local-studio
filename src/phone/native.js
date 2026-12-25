@@ -31,7 +31,7 @@ window.addEventListener('popstate', () => {
     if (!on) return; on = false;
     if (d <= 100) { pull.style.height = 0; return; }
     pull.textContent = 'Refreshing…';
-    try { if (P.away) await tryNow(); else { P.state = await call('state'); drawTabs(); if (P.chatId) await openChat(P.chatId, true); else if (!P.editing && !$('#bar .icon-btn[title=Back]')) await go(P.tab); } } catch (e) { toast(e.message, 'err'); }
+    try { if (P.away) await tryNow(); else { await askState(); drawTabs(); if (P.chatId) await openChat(P.chatId, true); else if (!P.editing && !$('#bar .icon-btn[title=Back]')) await go(P.tab); } } catch (e) { toast(e.message, 'err'); }
     pull.style.height = 0; P.pulled = (P.pulled || 0) + 1;
   };
   main.addEventListener('touchend', end); main.addEventListener('touchcancel', () => { on = false; pull.style.height = 0; });
@@ -40,7 +40,7 @@ window.addEventListener('popstate', () => {
 // ---------------- swipe a chat: right pins, left deletes ----------------
 async function deleteChat(c) {
   if (!(await confirmBox('Delete this chat?', `“${c.title}” moves to Recently deleted. You can put it back for 30 days.`, 'Delete', true))) return false;
-  await attempt(async () => { P.deleting = c.id; try { await call('chatDelete', { id: c.id }); } finally { P.deleting = null; } delete P.draft[c.id]; toast('Chat deleted.'); await go('chats'); });
+  await attempt(async () => { P.deleting = c.id; try { await call('chatDelete', { id: c.id }); } finally { P.deleting = null; } delete P.draft[c.id]; delete P.bags[c.id]; toast('Chat deleted.'); if (P.chatId === c.id || (P.tab === 'chats' && !P.chatId)) await go('chats'); });
   return true;
 }
 // chats deleted in the last 30 days, on the PC or here
@@ -101,10 +101,10 @@ function sourcePic(file) {
   return im;
 }
 async function runEdit(file, op, prompt, preset, chatId, more) {
-  const r = await call('edit', { chatId: chatId || '', file, op, prompt, preset, ...more });
+  const from = P.moves, r = await call('edit', { chatId: chatId || '', file, op, prompt, preset, ...more });
   document.querySelectorAll('[role=dialog]').forEach((x) => x.remove());
   toast(['animate', 'continue'].includes(op) ? 'Started. A clip takes several minutes, and your phone will tell you.' : 'Started. It appears in the chat when it is ready.');
-  P.state = await call('state'); await openChat(r.chatId, false, '');
+  await askState(); await openMade(from, r.chatId);
 }
 const editRow = (g, chatId) => [['edit', 'Change…'], ['upscale', 'Upscale'], ['animate', 'Animate…']].map(([op, label]) => h('button', { class: 'btn sm', dataset: { op }, onclick: (e) => {
   if (op !== 'upscale') return editSheet(g, op, chatId);
@@ -162,8 +162,8 @@ function galleryViewer(g0, after, list) {
         h('button', { class: 'btn sm', dataset: { gvSave: '1' }, onclick: () => attempt(async () => { const a = h('a', { href: await mediaUrl(mine.file), download: mine.file }); document.body.append(a); a.click(); a.remove(); toast('Saving to your phone…'); }) }, 'Save to phone'),
         vid ? null : shareBtn(g),
         vid ? null : h('button', { class: 'btn sm', dataset: { castSave: '1' }, onclick: () => { back.remove(); document.removeEventListener('keydown', onKey); castSave(castIO, mine.file); } }, 'Save as character'),
-        g.again ? h('button', { class: 'btn sm', dataset: { gvAgain: '1' }, onclick: () => attempt(async () => { const r = await call('galleryAgain', { file: mine.file }); back.remove(); toast('Making another. It appears in the chat when ready.'); await openChat(r.chatId, false, ''); }) }, 'Make another') : null,
-        g.again && !vid && !g.op ? h('button', { class: 'btn sm', dataset: { gvFour: '1' }, onclick: () => attempt(async () => { const r = await call('galleryAgain', { file: mine.file, count: 4 }); back.remove(); toast('Making four versions. They appear in the chat when ready.'); await openChat(r.chatId, false, ''); }) }, 'Four versions') : null,
+        g.again ? h('button', { class: 'btn sm', dataset: { gvAgain: '1' }, onclick: () => attempt(async () => { const from = P.moves, r = await call('galleryAgain', { file: mine.file }); back.remove(); toast('Making another. It appears in the chat when ready.'); await openMade(from, r.chatId); }) }, 'Make another') : null,
+        g.again && !vid && !g.op ? h('button', { class: 'btn sm', dataset: { gvFour: '1' }, onclick: () => attempt(async () => { const from = P.moves, r = await call('galleryAgain', { file: mine.file, count: 4 }); back.remove(); toast('Making four versions. They appear in the chat when ready.'); await openMade(from, r.chatId); }) }, 'Four versions') : null,
         g.chatId ? h('button', { class: 'btn sm', onclick: () => { back.remove(); openChat(mine.chatId, false, ''); } }, 'Open chat') : null,
         g.fav === undefined ? null : h('button', { class: 'btn sm danger', dataset: { gvDelete: '1' }, onclick: () => attempt(async () => { if (!(await confirmBox('Delete this ' + (vid ? 'video' : 'picture') + '?', 'It moves to the PC’s Recycle Bin.', 'Delete', true))) return; await call('galleryDelete', { file: mine.file }); gone = true; toast('Moved to the PC’s Recycle Bin.'); close(); }) }, 'Delete')));
   }

@@ -45,4 +45,4 @@ const who = (name) => (/^python/i.test(name) ? 'a Python program (such as ComfyU
 const had = ({ other, name }) => (other > 1000 ? who(name) : 'another program');
 const why = ({ mb, other, name }) => `Colibri got only ${gb(mb)} of the graphics card, because ${other > 1000 ? `${who(name)} has ${gb(other)} of it` : 'another program was using it'}. Answers take several times longer than usual. As soon as there is room, it loads again by itself.`;
 
-module.exports = { look, read, little, enough, pushed, moved, hope, had, why, PS };
+module.exports = { look, read, little, enough, pushed, moved, hope, who, had, why, PS };

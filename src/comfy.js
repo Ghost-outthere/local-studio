@@ -314,6 +314,8 @@ async function repaint(pr, v, { prompt, seed, src, paint }) {
   const field = await hand(`aistudio-paint-${crypto.randomUUID()}.png`, mask.png(mask.raster(paint, src.width, src.height, box, width, height, box.painted * mask.room(remove)), width, height));
   return pr.paint({ prompt: remove ? edits.REMOVE : prompt, seed, image: src.image, mask: field, box, width, height, remove, grow: 24 }, v);
 }
+// said before anything is loaded: not everything is done with a photo that somebody real can be on
+const allowed = ({ op, source, prompt }) => { if (op && op !== 'upscale' && prompt && require('./gallery').isReal(source)) characters.photo(prompt); };
 async function make({ kind = 'image', op = '', source = '', prompt, negative = '', width, height, steps, seed, preset, frames, secs, still, paint, cast: only }, { signal, onStatus, keep, tell } = {}) {
   const c = cfg();
   if (!c.enabled) throw new Error('ComfyUI is turned off in Settings.');
@@ -323,6 +325,7 @@ async function make({ kind = 'image', op = '', source = '', prompt, negative = '
   if (!prompt && op === 'animate') prompt = 'Subtle, natural movement. The camera moves slowly.';
   paint = op === 'edit' ? mask.check(paint) : null;
   if (!prompt && op !== 'upscale' && !paint) throw new Error('Describe what you want.');
+  allowed({ op, source, prompt });
   const isVideo = op ? op === 'animate' : kind === 'video';
   const t0 = Date.now();
   if (!(await status()).running) await start(onStatus, signal);
@@ -460,4 +463,4 @@ function dataUrl(file) {
 }
 const filePath = (file) => path.join(imgDir(), path.basename(String(file)));
 
-module.exports = { song, songPlan, announce, current, waiting, progressOf, videoModels, freeModels, status, start, stop, find, generate, dataUrl, filePath, launcherIn, checkpoints, presets };
+module.exports = { allowed, song, songPlan, announce, current, waiting, progressOf, videoModels, freeModels, status, start, stop, find, generate, dataUrl, filePath, launcherIn, checkpoints, presets };

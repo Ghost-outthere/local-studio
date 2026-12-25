@@ -35,6 +35,8 @@ Run: double-click `A. I. Studio.vbs`, or `npm start`. Test: see `test/e2e.js`
 - **Models screen** shows Colibri's status with Start / Stop buttons (it uses the `coli` launcher that Colibri's setup installed).
 - **Settings → Colibri** sets the address, an optional API key (`COLI_API_KEY`) and an on/off switch.
 - Colibri serves one request at a time, so a second chat waits or gets a "busy" message.
+- Colibri reads every tool description before its first word, so its chats only get the connectors you ask for: "search the web for…", "which files are in my folder?", "draw me…", or a connector by name. They stay for the rest of the chat.
+- It goes on from what it has read of a chat. A picture stops that, so in long chats a picture is put away two questions later and comes back when a question is about it.
 - Colibri keeps the share of the graphics card that was free when it was loaded. If another program had the card then, the chat says so, and the app loads Colibri again as soon as there is room.
 
 ## Installer and auto-update
@@ -76,7 +78,7 @@ Options: an OV/EV code-signing certificate from a CA; Azure Trusted Signing; or 
 
 ## Newer features
 
-- **Images with ComfyUI** – type `/image a red fox in snow` in any chat (or turn on *Images (ComfyUI)* under Connectors so a model can call it). Settings → ComfyUI holds the address, the ComfyUI folder (so A. I. Studio can start it), the default model and image size. GPU memory is freed around each image.
+- **Images with ComfyUI** – type `/image a red fox in snow` in any chat (or turn on *Images (ComfyUI)* under Connectors so a model can call it). Settings → ComfyUI holds the address, the ComfyUI folder (so A. I. Studio can start it), the default model and image size. GPU memory is freed around each image. When a picture is in the chat (attached, or made there), just say what you want: “turn this picture into a video”, “make the sky darker”, “animate the second picture”. The app offers to do it with that picture, and models can do it with their tool, from the phone too.
 - **Change only a part of a picture** – under a picture, *Change…* → *Paint only a part*: brush over it or draw a line around it (with a finger on the phone), then say what should be there, or say nothing to remove it. Everything you did not paint stays exactly the same. Needs Flux 2 Klein 4B or Flux Kontext in ComfyUI.
 - **Continue a clip** – *Continue…* under a video makes the next few seconds from its last picture and joins the two.
 - **Four versions at once** – `/image x4 a red fox in snow`, or *Four to choose from* in *Make a picture* on the PC and the phone. Open the one you like to change, enlarge or save it; a model that can see can be asked which is best.

@@ -106,6 +106,7 @@ function md(src) {
   const inline = (raw) => {
     let t = esc(raw);
     t = t.replace(/`([^`\n]+)`/g, (m, c) => { inlines.push(`<code>${c}</code>`); return `\u0002${inlines.length - 1}\u0002`; });
+    t = t.replace(/!\[([^\]\n]*)\]\((https?:\/\/[^\s)]+)\)/g, (m, name, url) => `<a href="${url}" data-ext>${name.trim() || 'picture'}</a>`); // a picture from the internet is never loaded by itself
     t = t.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+|mailto:[^\s)]+)\)/g, '<a href="$2" data-ext>$1</a>');
     t = t.replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" data-ext>$2</a>');
     t = t.replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>').replace(/(^|[^\w])__([^_\n]+?)__(?!\w)/g, '$1<strong>$2</strong>');
@@ -212,7 +213,7 @@ const confirmBox = (title, text, okLabel = 'Delete', danger = true, noLabel = 'C
     modal({ title, body: h('p', { class: 'muted' }, text), buttons: [
       { label: noLabel, onclick: () => { done = true; res(false); } },
       { label: okLabel, primary: !danger, danger, onclick: () => { done = true; res(true); } },
-    ], onClose: () => { if (!done) res(false); } });
+    ], onClose: () => { if (!done) res(null); } }); // null: closed without an answer
   });
 
 let openPop = null;

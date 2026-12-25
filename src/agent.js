@@ -10,19 +10,45 @@ const gpu = require('./gpu');
 const shellpolicy = require('./shellpolicy');
 const notes = require('./notes');
 const automodel = require('./automodel');
+const { namesConnector, wantsConnector, asksPlace } = require('./named');
+const album = require('./album');
 
 const MAX_STEPS = 10;
 const estTokens = (s) => Math.ceil((s || '').length / 3.4);
 
-function systemPrompt(chat, settings, reg, canTools, sources) {
+// A model keeps what it has read of a chat, and the next step costs it only what is new. But it goes on from there only up to
+// the first difference: one changed word at the top, and the whole chat is read again. In a long Colibri chat that took over
+// a minute before every single step (measured: 14 s instead of 0.3 s for 9,000 tokens), because the time of day up there had
+// moved on. So the top stays as it is: the clock is set again after an hour or on a new day. A question that needs the time
+// gets it too. In a long Colibri chat the time stands beside the question instead, so that not even this one reads everything
+// again. Other models read quickly, and with two times in the chat gemma4 took the wrong one a quarter of the time.
+const ASKS_TIME = /\b(time is it|what(?:’|')?s? (?:is )?the (?:exact |current )?time|current time|time (?:right )?now|time ?stamp|remind me|how (?:long|many (?:hours?|minutes?|mins?|seconds?))\b.{0,60}?\b(?:until|till|til|before|left|since|ago)|(?:in|within) (?:an?|one|two|three|a few|half an?|\d+) ?(?:hours?|hrs?|h|minutes?|mins?)|(?:hours?|minutes?|mins?) from now|(?:until|till|by) \d{1,2} ?(?:am|pm|:\d\d)|too (?:late|early)|still open|wie sp(?:ä|ae)t|uhrzeit|qu(?:é|e) hora|quelle heure|che ora|que horas)\b|^(?:and |what about )*now\W*$/i;
+const LONG_CHAT = 5000, isLong = (chat) => (chat.messages.findLast((m) => m.stats)?.stats.promptTokens || 0) > LONG_CHAT; // tokens
+function setClock(chat, now = Date.now()) {
+  const was = chat.clock || 0, asked = [...chat.messages].reverse().find((m) => m.role === 'user') || {};
+  delete asked.at; // asked again, or edited
+  if (now >= was && now - was < 3600e3 && new Date(now).toDateString() === new Date(was).toDateString()) {
+    if (now - was < 60e3 || !ASKS_TIME.test(asked.content || '')) return false;
+    if (backends.owns(chat.model) && isLong(chat)) { asked.at = now; return false; }
+  }
+  chat.clock = now; return true;
+}
+const hour = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).replace(/\s/g, ' ');
+// “5:31 PM” and not “17:31:05”: with that gemma4 knew how long it is until 6 PM five times of five, before not once
+function clockText(t) {
+  const d = new Date(t), [, offset, zone] = d.toString().match(/(GMT[+-]\d+)(?: \((.*)\))?/) || [];
+  return `${d.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}, ${hour(t)} (${[zone, offset].filter(Boolean).join(', ')})`;
+}
+
+// proj: what the model is told about the project folder; it stays the same too (see tools.projectContext)
+function systemPrompt(chat, settings, reg, canTools, sources, proj) {
   const parts = [];
   if (settings.systemPrompt) parts.push(settings.systemPrompt);
   if (chat.system) parts.push(chat.system);
   const mem = notes.memory.prompt();
   if (mem) parts.push(mem);
-  const proj = tools.projectContext(chat);
   if (proj) parts.push(proj);
-  parts.push(`Current date and time: ${new Date().toString()}.`);
+  parts.push(`Current date and time: ${clockText(chat.clock || Date.now())}.`);
   const last = [...chat.messages].reverse().find((m) => m.role === 'user');
   const forced = new Set(last?.skills || []);
   const all = reg.skills || [];
@@ -51,11 +77,12 @@ function systemPrompt(chat, settings, reg, canTools, sources) {
 }
 
 // Attached files are shown to the model as fenced blocks after the user's own words.
-function userText(m) {
+// tools: some are offered. Then many models would look on the disk for a file that is right there, or have a picture they can see described by another model, so they are told
+function userText(m, tools = false) {
   const ok = (m.files || []).filter((f) => f.text);
   if (!ok.length) return m.content || '';
   const blocks = ok.map((f) => `--- File: ${f.name}${f.truncated ? ' (truncated)' : ''} ---\n${f.text}\n--- End of ${f.name} ---`).join('\n\n');
-  return (m.content ? m.content + '\n\n' : 'The user attached these files:\n\n') + blocks;
+  return (m.content ? m.content + '\n\n' : 'The user attached these files:\n\n') + (tools ? '(Note from A. I. Studio: the text of the attached files follows. No tool is needed to read them.)\n\n' : '') + blocks;
 }
 
 // Older versions described past pictures to models as this line, and some models copied it instead of making anything.
@@ -69,8 +96,34 @@ function fakeAction(text) {
   return '';
 }
 
+// The file that a call would have emptied (see tools.js) and that is still as it was: gemma4 often says “I have written it” all the same.
+// instead: another file was saved after that, so the model may have chosen that one on purpose
+function unsaved(chat) {
+  const since = chat.messages.slice(chat.messages.findLastIndex((m) => m.role === 'user') + 1), base = (p) => String(p || '').split(/[\\/]/).pop().toLowerCase(); let name = '', instead = false;
+  for (const m of since) {
+    if (m.role !== 'tool' || !/(?:write|edit)_file$/.test(m.name)) continue;
+    const kept = tools.KEPT.exec(m.content)?.[1]; if (kept) { name = kept; instead = false; continue; }
+    if (!name || m.status === 'error') continue;
+    if (m.status === 'done' && base(since.flatMap((x) => x.tool_calls || []).find((c) => c.id === m.callId)?.args?.path) !== name.toLowerCase()) instead = true; else name = '';
+  }
+  return name ? { name, instead } : null;
+}
+// Ends with a question about the task; “Is there anything else?” is none
+const asksBack = (text) => /\?\s*$/.test(String(text || '').trimEnd().replace(/[^.!?\n]*\b(?:(?:any|some)thing else|any (?:other|further|more)|further)\b[^.!?\n]*\?$/i, ''));
+
+// About one time in 25 Colibri told what is in a file of the user's without opening it, whatever its instructions said. So the app says it,
+// unless the model could know: from a tool or a file earlier in the chat, a project (its files are listed for the model) or a library
+function unopened(chat, reg, text) {
+  const q = chat.messages.findLast((m) => m.role === 'user'); if (!q || q.images?.length || chat.project || chat.library?.length || /\?\s*$/.test(text) || chat.messages.some((m) => m.role === 'tool' || m.files?.length)) return '';
+  return Object.values(reg.byName || {}).some((t) => t.connectorId === 'files') && asksPlace(q.content) ? 'Nothing was opened for this answer: the model did not look into your files, so it may be made up. Ask again.' : '';
+}
+
 // Only PNG and JPEG can be read. A picture saved earlier in another format would fail every later message in that chat.
 const readable = (b64) => /^(iVBORw0KGgo|\/9j\/)/.test(b64);
+
+// gemma4 now and then writes one of its own marks, such as <|tool_response>, and nothing else: that is no answer. While the text so
+// far can still become only that, it is not shown
+const MARKS = '(?:(?:<\\|[a-z_]+\\|?>|<[a-z_]+\\|>)\\s*)', ONLY_MARKS = new RegExp(`^\\s*${MARKS}+$`, 'i'), MAYBE_MARK = new RegExp(`^\\s*${MARKS}*(?:<\\|?[a-z_]*\\|?)?$`, 'i');
 
 const RECENT_TOOLS = 6, OLD_KEEP = 2500;
 const toolCap = () => Math.max(2000, Math.min(100000, Number(store.getSettings().toolResultCap) || 12000));
@@ -91,7 +144,8 @@ async function madePicture(chat) {
     return data.length ? { kind: 'image', data } : null;
   } catch { return null; }
 }
-function toWire(chat, canSee = true, blind = false, made = null) {
+// away: the messages whose pictures are put away (see album.js)
+function toWire(chat, canSee = true, blind = false, made = null, tools = false, away = null, draws = false) {
   const out = [];
   let note = '';
   // App notes travel with the user's side of the conversation, so a model never sees them as something it wrote.
@@ -103,9 +157,10 @@ function toWire(chat, canSee = true, blind = false, made = null) {
     note = '';
   };
   let frames = [], picNote = false;
-  // only the newest tool results go to the model in full; older ones are shortened and old pictures dropped
-  const toolMsgs = chat.messages.filter((x) => x.role === 'tool');
-  const old = new Set(toolMsgs.slice(0, Math.max(0, toolMsgs.length - RECENT_TOOLS)).filter((x) => String(x.content || '').length > OLD_KEEP || x.images?.length));
+  // Old tool results are shortened once room is needed, up to the one named in chat.short; not bit by bit, see setClock. Old pictures are dropped.
+  const toolMsgs = chat.messages.filter((x) => x.role === 'tool'), upTo = chat.short ? toolMsgs.findIndex((x) => x.id === chat.short) + 1 : 0;
+  const old = new Set(toolMsgs.slice(0, upTo)), faded = new Set(toolMsgs.slice(0, Math.max(0, toolMsgs.length - RECENT_TOOLS)));
+  const from = (o, m) => Object.defineProperty(o, 'of', { value: m.id, configurable: true }); // which message it came from; not sent
   const showFrames = () => {
     if (frames.length) out.push({ role: 'user', content: picNote ? '(Note from A. I. Studio: this is the picture the tool just opened.)' : '(Note from A. I. Studio: these are the still frames from the video the tool just fetched, in order.)', images: frames });
     frames = []; picNote = false;
@@ -113,18 +168,19 @@ function toWire(chat, canSee = true, blind = false, made = null) {
   for (const m of chat.messages) {
     if (m.role !== 'tool') showFrames();
     if (m.role === 'user') {
-      const all = m.images || [], images = blind ? [] : all.filter(readable);
-      const content = userText(m) + (blind && all.length ? '\n\n(Note from A. I. Studio: a picture was attached here, but this model cannot see pictures.)' : images.length < all.length ? '\n\n(Note from A. I. Studio: a picture attached here was in a format that cannot be read. To use it, attach it again.)' : '');
+      const hid = blind ? null : away?.get(m.id), all = hid ? [] : away ? album.shownBy(chat, m) : m.images || [], images = blind ? [] : all.filter(readable);
+      const many = images.length > 1, it = many ? 'them' : 'it', look = tools && canSee && images.length ? `\n\n(Note from A. I. Studio: you can see the ${many ? 'pictures that are' : 'picture that is'} attached here. No tool is needed to look at ${it} or to describe ${it}.)` : ''; // measured with gemma4: no needless tool call in 96 questions, 44 without these notes
+      const content = userText(m, tools) + (m.at > (chat.clock || 0) ? `\n\n(Time of this message: ${hour(m.at)})` : '') + (hid ? album.notes.away(hid) : away && m.look ? album.notes.back(chat, m) : '') + look + (m.away && away ? album.notes.remind(m.away) : '') + (blind && all.length ? '\n\n(Note from A. I. Studio: a picture was attached here, but this model cannot see pictures.)' : images.length < all.length ? '\n\n(Note from A. I. Studio: a picture attached here was in a format that cannot be read. To use it, attach it again.)' : '');
       const prev = out[out.length - 1];
       if (prev?.role === 'user' && prev.appNote) {
         prev.content += '\n\n' + content;
         if (images.length) prev.images = [...(prev.images || []), ...images];
-        delete prev.appNote;
-      } else out.push({ role: 'user', content, ...(images.length ? { images } : {}) });
+        delete prev.appNote; from(prev, m);
+      } else out.push(from({ role: 'user', content, ...(images.length ? { images } : {}) }, m));
     } else if (m.role === 'assistant') {
       if (m.gen?.length && !m.content && !m.tool_calls?.length) {
         const kind = m.gen[0].kind === 'video' ? 'video' : 'picture';
-        note = `(Note from A. I. Studio: its ${kind} generator, not you, made ${m.gen.length > 1 ? m.gen.length + ' versions of a ' + kind : 'a ' + kind} for the request above and showed ${m.gen.length > 1 ? 'them' : 'it'} to the user.)`;
+        note = `(Note from A. I. Studio: its ${kind} generator, not you, made ${m.gen.length > 1 ? m.gen.length + ' versions of a ' + kind : 'a ' + kind} for the request above and showed ${m.gen.length > 1 ? 'them' : 'it'} to the user.${draws && kind === 'picture' ? ' If the user wants it changed or turned into a video, call generate_image or generate_video with from_picture: true.' : ''})`;
         flush();
         if (out.length) out[out.length - 1].appNote = true;
         continue;
@@ -133,13 +189,15 @@ function toWire(chat, canSee = true, blind = false, made = null) {
       if (FAKE_IMAGE.test(content)) content = 'I did not actually make a picture or video there.';
       const o = { role: 'assistant', content };
       if (m.tool_calls?.length) o.tool_calls = m.tool_calls.map((t) => ({ function: { name: t.name, arguments: t.args || {} } }));
-      if (o.content || o.tool_calls) out.push(o);
+      if (o.content || o.tool_calls) out.push(from(o, m));
     } else if (m.role === 'tool') {
       let tc = String(m.content || '').replace(/\u0000/g, '');
       if (old.has(m)) tc = tc.slice(0, OLD_KEEP) + (tc.length > OLD_KEEP ? `\n…[older tool result shortened to save room: ${tc.length - OLD_KEEP} more characters not shown]` : '');
-      if (m.images?.length && !canSee) tc += '\n(This model cannot see pictures, so the picture was not shown to it. Tell the user to pick a model marked vision.)';
-      out.push({ role: 'tool', tool_name: m.name, content: tc });
-      if (m.images?.length && canSee && !old.has(m)) { frames.push(...m.images); if (m.pic) picNote = true; }
+      const seen = album.shownBy(chat, m), hid = canSee ? away?.get(m.id) : null;
+      if (hid) tc += album.notes.away(hid);
+      if (seen.length && !canSee) tc += '\n(This model cannot see pictures, so the picture was not shown to it. Tell the user to pick a model marked vision.)';
+      out.push(from({ role: 'tool', tool_name: m.name, content: tc }, m));
+      if (seen.length && canSee && !hid && !faded.has(m)) { frames.push(...seen); if (m.pic) picNote = true; }
     }
   }
   showFrames();
@@ -158,7 +216,6 @@ function toWire(chat, canSee = true, blind = false, made = null) {
   return out;
 }
 
-// Drop the oldest messages until the conversation fits the context window. Returns what was removed.
 // Tool descriptions are sent with every request and can be large (a connector like Metricool is about 16,000 tokens).
 // When they would not fit the window, grow it: enough for the tools, the instructions and some conversation.
 const MAX_GROWN_CTX = 32768;
@@ -190,49 +247,61 @@ function pickTools(reg, budget, userText) {
   return { defs: reg.defs.filter((d) => keep.has(d)), dropped };
 }
 
-// Whether the user's words name a connector: its whole name, the part in brackets, a long enough first word, or one of
-// its tools exactly (“use current_datetime”). Only tool names with an underscore count; “search” is also just a word.
-function namesConnector(name, text, toolNames = []) {
-  const n = String(name).toLowerCase();
-  const base = n.replace(/\(.*?\)/g, '').trim(), extra = (n.match(/\((.*?)\)/) || [])[1], first = base.split(/[^a-z0-9]+/)[0];
-  const said = String(text || '').toLowerCase();
-  return [base, extra, first.length >= 5 ? first : '', ...toolNames.filter((t) => /_/.test(t)).map((t) => t.toLowerCase())].filter(Boolean)
-    .some((w) => new RegExp(`(?<![a-z0-9])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9])`).test(said));
+const weigh = (m) => estTokens(m.content) + (m.images?.length || 0) * 600 + (m.tool_calls ? estTokens(JSON.stringify(m.tool_calls)) : 0);
+const weight = (wire) => wire.reduce((n, m) => n + weigh(m), 0);
+// Takes messages off the front until enough() says so. Never the question being answered, and never leaves a tool result without its request.
+function drop(wire, enough) {
+  const asked = [...wire].reverse().find((m) => m.role === 'user' && !String(m.content).startsWith('(Note from A. I. Studio')), out = [];
+  while (wire.length > 1 && wire[0] !== asked && !enough(out)) do out.push(wire.shift()); while (wire.length > 1 && wire[0].role === 'tool');
+  return out;
 }
-
-function fit(wire, sys, numCtx, reserve = 0) {
-  const budget = Math.floor(numCtx * 0.85) - reserve;
-  let total = estTokens(sys) + wire.reduce((n, m) => n + estTokens(m.content) + (m.images?.length || 0) * 600 + estTokens(JSON.stringify(m.tool_calls || '')), 0);
-  const removed = [];
-  const asked = [...wire].reverse().find((m) => m.role === 'user' && !String(m.content).startsWith('(Note from A. I. Studio'));
-  while (total > budget && wire.length > 1 && wire[0] !== asked) { // never drop the question being answered
-    const m = wire.shift();
-    total -= estTokens(m.content) + (m.images?.length || 0) * 600;
-    removed.push(m);
-    // never start with an orphan tool result
-    while (wire.length > 1 && wire[0].role === 'tool') { total -= estTokens(wire[0].content); removed.push(wire.shift()); }
-  }
-  return removed;
-}
-
-// Summarise the messages that no longer fit, so the model keeps the gist instead of losing it. Cached on the chat.
-async function summarize(chat, removed, signal) {
-  const prev = chat.summary && chat.summary.n <= removed.length ? chat.summary : null;
-  if (prev && prev.n === removed.length) return prev.text;
-  const fresh = removed.slice(prev ? prev.n : 0);
-  const transcript = fresh.map((m) => `${m.role.toUpperCase()}: ${(m.content || JSON.stringify(m.tool_calls || '')).slice(0, 2500)}`).join('\n\n').slice(-14000);
-  const body = {
-    model: chat.model, stream: false,
-    messages: [{ role: 'user', content: `${prev ? 'Existing summary of the earlier conversation:\n' + prev.text + '\n\nNew messages to fold in:\n' : 'Conversation to summarise:\n'}${transcript}\n\nWrite one compact summary (at most 200 words) as a plain list of facts. FIRST list every personal detail the user stated about themselves (name, preferences, situation) exactly as given, then their goals, decisions, names and file contents that matter, then open questions. Do not mention the assistant, do not describe what the assistant did, and do not invent anything. Output only the summary.` }],
-    options: { temperature: 0.2 }, keep_alive: store.getSettings().keepAlive || '10m',
+// Fits a chat into the room there is. What was left out before stays left out, so the top stays the same (see setClock). When more
+// has to go, much goes at once: down to 60 %, unless the room is small anyway. make() builds the messages, room is in tokens.
+// Returns the messages to send, those left out before and those left out now.
+const leaveOut = (make, n) => { const wire = make(); if (n) drop(wire, (out) => out.length >= n); return wire; };
+function fit(chat, make, room) {
+  const cut = chat.summary, low = Math.min(room, Math.max(8000, room * 0.6)), results = chat.messages.filter((m) => m.role === 'tool');
+  const shorten = (keep) => { // the tool results but the newest few; those that are short stay short
+    const at = results.length - keep - 1; if (at < 0 || at <= results.findIndex((m) => m.id === chat.short)) return false;
+    chat.short = results[at].id; return true;
   };
-  if (!backends.owns(chat.model) || backends.info(chat.model)?.thinking) body.think = false;
-  let text = '';
-  for await (const part of ollama.chat(body, signal)) { if (part.message?.content) text += part.message.content; }
-  text = text.trim();
-  if (!text) throw new Error('empty summary');
-  chat.summary = { n: removed.length, text };
-  store.saveChat(chat);
+  const before = () => {
+    const wire = make(); if (!cut || weight(wire) <= room * 0.8) return { wire, was: [] };
+    const at = cut.next ? wire.findIndex((m) => m.of === cut.next) : cut.n; // kept by an older version: only how many
+    return { wire, was: at > 0 && at < wire.length ? drop(wire, (out) => out.length >= at) : [] };
+  };
+  let { wire, was } = before(), now = [];
+  if (weight(wire) > room) {
+    if (shorten(RECENT_TOOLS)) ({ wire, was } = before());
+    let total = weight(wire), gone = 0;
+    if (total > Math.min(room, Math.max(8000, room * 0.8))) now = drop(wire, (out) => { while (gone < out.length) total -= weigh(out[gone++]); return total <= low; });
+    // one question with many long results: more of them have to be short, but never the newest
+    for (let keep = RECENT_TOOLS - 1; keep > 0 && weight(wire) > room; keep--) if (shorten(keep)) wire = leaveOut(make, was.length + now.length);
+  }
+  return { wire, was, now };
+}
+
+// Summarise the messages that no longer fit, so the model keeps the gist instead of losing it. known: the summary of those
+// left out before. A lot can go at once, so it is folded in in parts that fit the window. Kept on the chat with where it ends.
+async function summarize(chat, fresh, known, numCtx, signal) {
+  const most = Math.max(14000, Math.min(60000, Math.floor(numCtx * 1.2))), words = numCtx >= 32768 ? 400 : 200, parts = [];
+  for (const m of fresh) {
+    const t = `${m.role.toUpperCase()}: ${(m.content || JSON.stringify(m.tool_calls || '')).slice(0, 2500)}`;
+    if (!parts.length || parts.at(-1).length + t.length > most) parts.push(t); else parts[parts.length - 1] += '\n\n' + t;
+  }
+  let text = known || '';
+  for (const transcript of parts.slice(-4)) {
+    const body = {
+      model: chat.model, stream: false,
+      messages: [{ role: 'user', content: `${text ? 'Existing summary of the earlier conversation:\n' + text + '\n\nNew messages to fold in:\n' : 'Conversation to summarise:\n'}${transcript}\n\nWrite one compact summary (at most ${words} words) as a plain list of facts. FIRST list every personal detail the user stated about themselves (name, preferences, situation) exactly as given, then their goals, decisions, names and file contents that matter, then open questions. Do not mention the assistant, do not describe what the assistant did, and do not invent anything. Output only the summary.` }],
+      options: { temperature: 0.2, num_ctx: numCtx }, keep_alive: store.getSettings().keepAlive || '10m', // another window size would make Ollama load the model again, and once more for the chat
+    };
+    if (!backends.owns(chat.model) || backends.info(chat.model)?.thinking) body.think = false;
+    let out = '';
+    for await (const part of ollama.chat(body, signal)) { if (part.message?.content) out += part.message.content; }
+    if (!out.trim()) throw new Error('empty summary');
+    text = out.trim();
+  }
   return text;
 }
 
@@ -246,12 +315,16 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
   let reg = { defs: [], byName: {}, skills: [] };
   if (!started) emit({ type: 'start', model: chat.model });
 
-  // Colibri reads every tool description from disk before its first word, many minutes for a full set of connectors, so
-  // its chats only get the ones the user has named. Looking at every message keeps a named one for the follow-ups.
+  // Colibri reads every tool description before its first word, 15 seconds for a full set of connectors, so its chats
+  // only get the ones the user needs (see named.js). Looking at every message keeps them for the follow-ups.
+  let away = null; // pictures from further up are not in front of Colibri any more, see album.js
   const buildReg = async () => {
-    const said = chat.messages.filter((m) => m.role === 'user').map((m) => m.content).join('\n');
-    const only = backends.owns(chat.model) ? (c) => namesConnector(c.name, said, tools.toolNames(c)) : undefined;
+    const said = chat.messages.filter((m) => m.role === 'user');
+    const only = backends.owns(chat.model) ? (c) => wantsConnector(c, said, tools.toolNames(c)) : undefined;
     reg = await tools.build({ chat, warn: (text) => emit({ type: 'notice', text }), only, without });
+    away = backends.owns(chat.model) && info?.vision && canTools && isLong(chat) ? album.putAway(chat) : null;
+    if (away) album.bringBack(chat, away);
+    if (away?.size) { const t = album.tool(chat); reg.defs.push({ type: 'function', function: t.def }); reg.byName[t.def.name] = t.entry; }
   };
   let partial = null;
   let sources = [];
@@ -260,19 +333,20 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
     if (String(chat.model).startsWith('comfy::')) throw new Error('This chat uses a video model, which makes videos instead of text replies. Describe the video you want and send it, or pick a language model from the model menu to chat.');
     if (backends.owns(chat.model)) { await gpu.waitIdle({ signal, notice: (text) => emit({ type: 'notice', text }) }); await backends.ensureRunning((text) => emit({ type: 'notice', text }), signal); }
     await buildReg();
-    if (canTools && reg.left.length) emit({ type: 'notice', text: 'Connectors are left out of Colibri chats to keep them quick. To use one, name it in your message (for example “search the web”).' });
+    if (canTools && reg.left.length) emit({ type: 'notice', text: 'Connectors are left out of Colibri chats until you ask for what they do (for example “search the web” or “look in my folder”), to keep them quick.' });
     if (chat.library?.length) {
       const lastUser = [...chat.messages].reverse().find((m) => m.role === 'user');
       try { sources = await rag.search(chat.library, lastUser?.content || ''); }
       catch (e) { emit({ type: 'notice', text: 'Document search failed: ' + (e.message || e) }); }
       if (sources.length) emit({ type: 'sources', sources: sources.map((s) => ({ name: s.name, score: s.score })) });
     }
-    const made = info?.vision ? await madePicture(chat) : null;
+    const made = info?.vision ? await madePicture(chat) : null; let remind = '', held = null; // held: an answer that says a file was saved when it was not. It is shown only if nothing better comes
+    let proj = tools.projectContext(chat, setClock(chat)); // both stay the same during a reply
     for (let step = 0; step < MAX_STEPS; step++) {
       // a tool (a picture or video job) may have unloaded Colibri to free the graphics card: bring it back for this step
       if (step > 0 && backends.owns(chat.model)) { await gpu.waitIdle({ signal, notice: (text) => emit({ type: 'notice', text }) }); await backends.ensureRunning((text) => emit({ type: 'notice', text }), signal); }
-      let sys = systemPrompt(chat, settings, reg, canTools, sources);
-      const wire = toWire(chat, info ? !!info.vision : false, !!info && !info.vision, made);
+      let sys = systemPrompt(chat, settings, reg, canTools, sources, proj);
+      const make = () => { const w = toWire(chat, info ? !!info.vision : false, !!info && !info.vision, made, canTools && reg.defs.length > 0, canTools ? away : null, canTools && reg.defs.some((d) => /generate_image$/.test(d.function?.name))); if (remind) w.push({ role: 'user', content: remind }); return w; };
       let numCtx = backends.owns(chat.model) ? (info?.ctx || 8192) : Math.min(chat.numCtx || settings.numCtx || 8192, info?.ctx || 1e9);
       // video frames take room: give the model a bigger window rather than dropping the question that asked for them
       if (!backends.owns(chat.model) && chat.messages.some((m) => m.role === 'tool' && m.images?.length)) numCtx = Math.max(numCtx, Math.min(16384, info?.ctx || 16384));
@@ -289,15 +363,16 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
         if (step === 0 && numCtx > asked) emit({ type: 'notice', text: `The switched-on connectors need more room, so this reply uses a ${numCtx}-token context window instead of ${asked}. It may be slower; switching off connectors you don’t need avoids that.` });
       }
       if (step === 0 && toolTokens + estTokens(sys) > numCtx * 0.85) emit({ type: 'notice', text: `This model’s ${numCtx}-token window is too small for the switched-on connectors. Switch some off under Connectors, or pick a model with a larger context.` });
-      const removed = fit(wire, sys, numCtx, 400 + toolTokens);
-      if (removed.length) {
-        let sum = '';
-        try { sum = await summarize(chat, toWire(chat).slice(0, removed.length), signal); } catch (e) { if (signal.aborted) throw e; }
-        if (sum) {
-          sys += `\n\nEarlier in this conversation (summary of ${removed.length} older messages that no longer fit):\n${sum}`;
-          emit({ type: 'notice', text: `Long conversation: the ${removed.length} oldest message(s) were summarised to fit the ${numCtx}-token context window.` });
-        } else emit({ type: 'notice', text: `Conversation is longer than the ${numCtx}-token context window; ${removed.length} oldest message(s) were left out of this reply. Raise the context length in Settings if you need more.` });
+      let { wire, was, now } = fit(chat, make, Math.floor(numCtx * 0.85) - 400 - toolTokens - estTokens(sys)), gone = was.length + now.length;
+      let sum = was.length ? chat.summary.text : '', fresh = '';
+      if (now.length) {
+        emit({ type: 'status', text: 'Making room: the older part of this chat is being summarised…' });
+        try { fresh = await summarize(chat, now, sum, numCtx, signal); } catch (e) { if (signal.aborted) throw e; } finally { emit({ type: 'status', text: '' }); }
+        if (fresh) { sum = fresh; chat.summary = { n: gone, next: wire[0].of, text: sum }; store.saveChat(chat); }
+        emit({ type: 'notice', text: fresh ? `Long conversation: the ${gone} oldest message(s) were summarised to fit the ${numCtx}-token context window.` : `Conversation is longer than the ${numCtx}-token context window; ${gone} oldest message(s) were left out of this reply. Raise the context length in Settings if you need more.` });
+        chat.clock = Date.now(); proj = tools.projectContext(chat); sys = systemPrompt(chat, settings, reg, canTools, sources, proj); wire = leaveOut(make, gone); // it is all read again anyway
       }
+      if (sum) sys += `\n\nEarlier in this conversation (summary of ${gone} older messages that no longer fit):\n${sum}`;
       const body = {
         model: chat.model,
         messages: [{ role: 'system', content: sys }, ...wire],
@@ -317,7 +392,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
           if (m.thinking && !partial.tThink0) partial.tThink0 = Date.now();
           if (m.content && partial.tThink0 && !partial.tThink1) partial.tThink1 = Date.now();
           if (m.thinking) { partial.thinking += m.thinking; emit({ type: 'delta', thinking: m.thinking }); }
-          if (m.content) { partial.content += m.content; emit({ type: 'delta', content: m.content }); }
+          if (m.content) { partial.content += m.content; if (partial.shown || !MAYBE_MARK.test(partial.content)) { emit({ type: 'delta', content: partial.shown ? m.content : partial.content }); partial.shown = true; } }
           if (m.tool_calls?.length) partial.calls.push(...m.tool_calls);
           if (part.done) partial.final = part;
         }
@@ -336,20 +411,35 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
         unwatch?.();
       }
 
-      const f = partial.final || {};
+      const f = partial.final || {}; if (ONLY_MARKS.test(partial.content)) partial.content = '';
+      // Some models end without a word, above all after a tool has answered: gemma4 did so every time it had listed a folder. Asked again just so it stayed silent, with this reminder it always answered
+      const empty = !partial.content.trim() && !partial.calls.length;
+      if (empty && !held) {
+        const full = f.done_reason === 'length';
+        if (!remind && !full && step < MAX_STEPS - 1) { remind = `(Note from A. I. Studio: ${chat.messages.at(-1)?.role === 'tool' ? 'the tool has answered. Now answer my question with it.' : 'your answer was empty. Answer the message above.'})`; partial = null; continue; }
+        if (chat.messages.at(-1)?.gen?.length) { partial = null; break; } // a picture or video was made and shown: it needs no words
+        const name = info?.display || chat.model;
+        throw new Error(full && partial.thinking ? `${name} was still thinking when it reached its length limit, so there is no answer. Switch thinking off for this chat, or start a new chat.` : `${name} ended without an answer. Try again, or choose another model.`);
+      }
+      remind = '';
       const genMs = (f.eval_duration || 0) / 1e6;
-      const asst = {
+      const asst = empty ? held : {
         id: store.uid(), role: 'assistant', content: partial.content, thinking: partial.thinking || undefined,
         model: chat.model, ...(chat.auto && chat.autoWhy ? { auto: chat.autoWhy } : {}), ts: Date.now(),
         stats: {
           tokens: f.eval_count || 0, promptTokens: f.prompt_eval_count || 0,
-          tps: genMs > 0 ? +((f.eval_count || 0) / (genMs / 1000)).toFixed(1) : 0,
+          tps: genMs > 0 && f.eval_count > 1 ? +(f.eval_count / (genMs / 1000)).toFixed(1) : 0,
           totalMs: Date.now() - partial.t0, loadMs: Math.round((f.load_duration || 0) / 1e6), thinkMs: partial.tThink0 ? (partial.tThink1 || Date.now()) - partial.tThink0 : undefined,
         },
       };
       if (sources.length && asst.content) asst.sources = sources.map((s) => ({ name: s.name, file: s.file, score: s.score, text: s.text.slice(0, 600) }));
       if (partial.calls.length) asst.tool_calls = partial.calls.map((c) => ({ id: store.uid(), name: c.function?.name || '', args: c.function?.arguments || {} }));
-      if (!asst.tool_calls) asst.warning = fakeAction(asst.content) || undefined;
+      const kept = asst.tool_calls || asksBack(asst.content) ? null : unsaved(chat), claims = kept && (!kept.instead || asst.content.toLowerCase().includes(kept.name.toLowerCase()));
+      if (claims && !kept.instead && !held && step < MAX_STEPS - 1) {
+        held = asst; partial = null; emit({ type: 'delta', fresh: true });
+        remind = `(Note from A. I. Studio: “${kept.name}” is still as it was, your call was not carried out. Call write_file again now, with a mode as described above.)`; continue;
+      }
+      if (!asst.tool_calls) asst.warning = (claims && `“${kept.name}” is as it was, nothing was saved in it: its text would have been lost. Say whether to add to it or to replace all of it.`) || fakeAction(asst.content) || (canTools && unopened(chat, reg, asst.content)) || (f.done_reason === 'length' ? 'This answer is cut off: the model reached its length limit. Write “go on” to get the rest.' : undefined);
       chat.messages.push(asst);
       store.saveChat(chat);
       emit({ type: 'assistant', message: asst });
@@ -358,7 +448,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
 
       for (const tc of asst.tool_calls) {
         const t = reg.byName[tc.name];
-        let result, status = 'done', gen, undo, ugroup, ucount; let frames; let picFrames = false;
+        let result, status = 'done', gen, undo, ugroup, ucount; let frames, look, picFrames = false;
         let decision = 'allow', policyNote = '';
         if (!t) { result = `Error: no tool named "${tc.name}" is available.`; status = 'error'; }
         else {
@@ -370,19 +460,22 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
           if (pol.action === 'deny') { decision = 'deny'; needsOk = false; policyNote = pol.reason; }
           else if (pol.action === 'auto' && !unattended && !safe) { needsOk = false; decision = 'auto'; }
           if (pol.cwd && !(tc.args || {}).cwd) tc.args = { ...(tc.args || {}), cwd: pol.cwd };
-          if (needsOk) {
+          if (t.fill) tc.args = t.fill(tc.args, chat); // what the question says and the model left out
+          const no = decision !== 'deny' && t.check ? t.check(tc.args || {}, chat) : ''; // a call that would do harm goes back to the model before anybody is asked
+          if (needsOk && !no) {
             if (unattended) decision = allowActions && !safe ? 'allow' : 'deny';
             else decision = await approve({ callId: tc.id, name: tc.name, connector: t.connectorName, tool: t.tool, args: tc.args, risk: t.risk, key: `${t.connectorId}:${t.tool}`, why: safe && t.risk !== 'read' ? 'Safe mode is on, so every action asks first.' : pol.reason || '', safe: safe && t.risk !== 'read' });
           }
           if (decision === 'deny') { result = policyNote ? 'Denied by this chat\'s shell limits: ' + policyNote : unattended ? (safe ? 'Denied: safe mode is on, so scheduled runs cannot take actions.' : 'Denied: this scheduled run is not allowed to take actions.') : 'The user denied this tool call.'; status = 'denied'; }
+          else if (no) { result = 'Error: ' + no; status = 'error'; }
           else {
             emit({ type: 'toolRunning', callId: tc.id });
-            try { const rr = await t.run(tc.args || {}, { signal, chat, turn, notice: (text) => emit({ type: 'notice', text }), progress: (p) => emit({ type: 'progress', ...p }) }); if (rr && typeof rr === 'object' && 'text' in rr) { gen = rr.gen; undo = rr.undo; ugroup = rr.undoGroup; ucount = rr.undoCount; frames = rr.images?.length ? rr.images : undefined; result = tools.capResult(String(rr.text), toolCap()); picFrames = !!rr.pic; } else result = tools.capResult(String(rr), toolCap()); }
+            try { const rr = await t.run(tc.args || {}, { signal, chat, turn, numCtx, notice: (text) => emit({ type: 'notice', text }), progress: (p) => emit({ type: 'progress', ...p }) }); if (rr && typeof rr === 'object' && 'text' in rr) { gen = rr.gen; undo = rr.undo; ugroup = rr.undoGroup; ucount = rr.undoCount; frames = rr.images?.length ? rr.images : undefined; look = rr.look; result = tools.capResult(String(rr.text), toolCap()); picFrames = !!rr.pic; } else result = tools.capResult(String(rr), toolCap()); }
             catch (e) { if (signal.aborted) throw e; result = 'Error: ' + (e.message || e); status = 'error'; }
           }
         }
         audit.record({ chatId: chat.id, chatTitle: chat.title, model: chat.model, unattended, connector: t?.connectorName || '', tool: t?.tool || tc.name, risk: t?.risk || '', decision, status, args: tc.args, result, undo, project: chat.project });
-        const tm = { id: store.uid(), role: 'tool', callId: tc.id, name: tc.name, content: result, status, ts: Date.now(), ...(gen ? { gen } : {}), ...(frames ? { images: frames } : {}), ...(picFrames ? { pic: true } : {}), ...(undo ? { undo, turn } : {}), ...(ugroup ? { undoGroup: ugroup, undoCount: ucount, turn } : {}) };
+        const tm = { id: store.uid(), role: 'tool', callId: tc.id, name: tc.name, content: result, status, ts: Date.now(), ...(gen ? { gen } : {}), ...(frames ? { images: frames } : {}), ...(look ? { look } : {}), ...(picFrames ? { pic: true } : {}), ...(undo ? { undo, turn } : {}), ...(ugroup ? { undoGroup: ugroup, undoCount: ucount, turn } : {}) };
         chat.messages.push(tm);
         store.saveChat(chat);
         emit({ type: 'tool', message: tm });
@@ -425,4 +518,4 @@ function autoTitle(chat) {
   store.saveChat(chat);
 }
 
-module.exports = { run, roomForTools, pickTools, namesConnector, toWire };
+module.exports = { run, roomForTools, pickTools, namesConnector, toWire, fit, setClock, clockText, _asksTime: ASKS_TIME };

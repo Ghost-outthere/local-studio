@@ -136,18 +136,27 @@ const plan = (id) => new Promise((resolve) => { // it only calculates and loads 
   execFile('cmd.exe', ['/c', 'call', installInfo().cmd, 'plan', '--model', path.join(path.dirname(setup().model_dir || ''), id), '--gpu', 'auto', '--json'], { windowsHide: true, timeout: 20000, maxBuffer: 4e6 }, (e, out) => { try { resolve(JSON.parse(String(out).slice(String(out).indexOf('{')))); } catch { resolve(null); } });
 });
 async function weigh(id, fresh) {
-  const mine = ++turn; got = null; if (fresh) stuck = ''; // started from here, so it can be stopped from here
+  const mine = ++turn; got = near = null; if (fresh) stuck = ''; // started from here, so it can be stopped from here
   if (!id || setup().backend !== 'cuda') return;
   const r = await share.look(path.dirname(installInfo().cmd || '')).catch(() => null); if (!r) return;
   const hope = best(id) ? 0 : share.hope(await plan(id)), held = share.pushed(r, best(id) || hope), moved = share.moved(r, sizeMB(id)); if (mine !== turn) return; // stopped or started again meanwhile
   if (fresh && r.mb > best(id) && !held && !share.little(r.mb, hope / 2)) setBest(id, r.mb); // compared is always the moment after loading: at work it may take more
-  got = { id, ...r, hope, held, moved };
+  got = { id, ...r, hope, held, moved }; near = { ...r, at: Date.now() };
 }
 function weighRunning() { weighing ||= runningDir().then((d) => (loading ? null : weigh(folderId(d)))).catch(() => {}).finally(() => { weighing = null; }); return weighing; }
 // what it got is compared with the most it ever got. Not known yet: with what it planned to take, if another program has the rest
 // of that, and otherwise with half of it, because some engines take a part only when they work
 const goal = () => best(got.id) || (got.held ? got.hope : got.hope / 2);
 const tight = () => !!got && got.id !== stuck && !got.moved && share.little(got.mb, goal()) && got.id === chosenId();
+// Another program at work on the card makes every answer slow, for as long as it is there. Loading again would not help, but the line says
+// why it takes so long. So when a question takes longer than 15 seconds, the app looks who is there, and now and then again
+let near = null, looks = false; // the last look: { mb, other, ram, name, at }
+function beside(secs) {
+  if (!got || tight()) return '';
+  const age = near ? Date.now() - near.at : Infinity, there = age < 45000 && near.other > 1000 && share.pushed(near, best(got.id) || got.hope), mine = turn;
+  if (!looks && age > (there ? 15000 : 30000) && (there || secs >= 15)) { looks = true; share.look(path.dirname(installInfo().cmd || '')).catch(() => null).then((r) => { looks = false; if (mine === turn) near = { ...r, at: Date.now() }; }); }
+  return there ? ` · slower than usual, because ${share.who(near.name)} is using the graphics card too` : '';
+}
 async function roomy() { const c = await room().catch(() => null); return !!c && !!got && share.enough(c.totalMB - c.usedMB, got.mb, best(got.id) || got.hope); }
 async function again(notice, signal, text, more = true) { // more: because it can get more of the card now
   const id = got?.id || chosenId(), mb = got?.mb || 0; notice?.(text);
@@ -323,7 +332,7 @@ async function* talk(body, signal) {
 
   const calls = new Map();
   let ended = false; // Colibri marks the end of a reply. Without that mark it was cut off: closing the connection looks the same as finishing
-  let tFirst = 0, usage = null, lead = true; // the template emits blank lines between reasoning and answer
+  let tFirst = 0, usage = null, why = '', lead = true; // the template emits blank lines between reasoning and answer
   const reader = r.body.getReader(), dec = new TextDecoder();
   let buf = '';
   const handle = function* (data) {
@@ -331,7 +340,8 @@ async function* talk(body, signal) {
     let j; try { j = JSON.parse(data); } catch { return; }
     if (j.error) throw new Error(j.error.message || JSON.stringify(j.error));
     if (j.usage) usage = j.usage;
-    if (j.usage || j.choices?.[0]?.finish_reason) ended = true;
+    if (j.choices?.[0]?.finish_reason) why = j.choices[0].finish_reason;
+    if (j.usage || why) ended = true;
     const d = j.choices?.[0]?.delta;
     if (!d) return;
     const think = d.reasoning_content ?? d.reasoning;
@@ -343,8 +353,7 @@ async function* talk(body, signal) {
       const cur = calls.get(k) || { name: '', args: '' };
       if (t.function?.name) cur.name += t.function.name;
       if (t.function?.arguments) cur.args += typeof t.function.arguments === 'string' ? t.function.arguments : JSON.stringify(t.function.arguments);
-      calls.set(k, cur);
-      if (!tFirst) tFirst = Date.now();
+      calls.set(k, cur); // it comes in one piece when it is finished, so it says nothing about the speed
     }
   };
   for (;;) {
@@ -369,7 +378,7 @@ async function* talk(body, signal) {
     if (tool_calls.length) yield { message: { tool_calls } };
   }
   touch();
-  yield { done: true, prompt_eval_count: usage?.prompt_tokens || 0, eval_count: usage?.completion_tokens || 0, eval_duration: tFirst ? (Date.now() - tFirst) * 1e6 : 0, load_duration: 0 };
+  yield { done: true, done_reason: why, prompt_eval_count: usage?.prompt_tokens || 0, eval_count: usage?.completion_tokens || 0, eval_duration: tFirst ? (Date.now() - tFirst) * 1e6 : 0, load_duration: 0 };
 }
 
 // ---------------- what it is doing ----------------
@@ -381,7 +390,7 @@ const count = (n) => Math.round(n || 0).toLocaleString('en-US');
 function describe(h) {
   const live = h?.live?.[0];
   if (!live) return h?.scheduler?.queued ? 'Waiting for Colibri to finish another request…' : '';
-  const waiting = h.scheduler?.queued ? ` · ${h.scheduler.queued} more waiting its turn` : '';
+  const waiting = beside(live.elapsed_s || 0) + (h.scheduler?.queued ? ` · ${h.scheduler.queued} more waiting its turn` : '');
   if (live.state === 'writing') {
     const speed = live.tok_s_now || live.tok_s;
     return `Colibri is writing · ${count(live.tokens)} tokens${speed ? ` at ${speed.toFixed(1)} a second` : ''}${waiting}`;

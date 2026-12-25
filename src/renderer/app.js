@@ -26,13 +26,12 @@ async function refreshModels() {
   if (S.view === 'chat' && C.modelBtn && S.chat) syncControls();
   renderNav();
 }
-let chatsBusy = false;
-async function refreshChats() {
-  if (chatsBusy) return;
-  chatsBusy = true;
-  try { S.chats = await api('chats:list'); S.deleted = (await api('chats:deleted')).length; } finally { chatsBusy = false; }
-  showTitle();
-  renderSidebar();
+// One at a time. Whoever asks while it runs gets the next one, because this one may have looked too early
+let chatsRun = null, chatsNext = null;
+const loadChats = async () => { S.chats = await api('chats:list'); S.deleted = (await api('chats:deleted')).length; showTitle(); renderSidebar(); };
+function refreshChats() {
+  if (!chatsRun) return (chatsRun = loadChats().finally(() => { chatsRun = null; }));
+  return (chatsNext ||= chatsRun.catch(() => {}).then(() => { chatsNext = null; return refreshChats(); }));
 }
 async function refreshQueueCount() {
   try { S.queued = (await api('queue:list')).filter((p) => p.targets.some((t) => t.status !== 'posted')).length; } catch { S.queued = 0; }
@@ -195,15 +194,13 @@ function renderNav() {
 
 const VIEWS = { home: () => viewHome(), gallery: () => viewGallery(), clips: () => viewClips(), shorts: () => viewShorts(), music: () => viewMusic(), search: () => viewSearch(), audit: () => viewAudit(), queue: () => viewQueue(), usage: () => viewUsage(), compare: () => viewCompare(), notes: () => viewNotes(), schedules: () => viewSchedules(), library: () => viewLibrary(), connectors: () => viewConnectors(), skills: () => viewSkills(), plugins: () => viewPlugins(), models: () => viewModels(), settings: () => viewSettings() };
 async function openFromSearch(id, q) {
-  await openChat(id);
-  setTimeout(() => { try { window.getSelection().removeAllRanges(); window.find(q, false, false, true); } catch {} }, 250);
+  if (!(await openChat(id))) return;
+  setTimeout(() => { if (C.of === id) try { window.getSelection().removeAllRanges(); window.find(q, false, false, true); } catch {} }, 250);
 }
 async function go(view) {
   closePopover();
-  S.moves++; keepDraft();
+  S.moves++; leaveChat();
   S.view = view;
-  if (Voice.rec) Voice.cancel();
-  C = {};
   renderNav(); renderSidebar();
   try { await VIEWS[view](); } catch (e) { toast(String(e.message || e), 'err'); }
   if (view === 'skills' || view === 'connectors') renderNav();
@@ -245,10 +242,10 @@ async function go(view) {
   window.ls.on('models:changed', () => refreshModels().catch(() => {}));
   // a request answered on the phone, or one that no longer matters, leaves the screen here too
   window.ls.on('tool:done', ({ id }) => { if (!S.approvals.some((a) => a.id === id)) return; S.approvals = S.approvals.filter((a) => a.id !== id); if (S.view === 'chat') renderThread(); renderNav(); });
-  window.ls.on('chat:external', async ({ chatId }) => { await refreshChats(); if (S.view === 'chat' && S.chatId === chatId) await reloadChat(chatId); });
+  window.ls.on('chat:external', async ({ chatId }) => { await refreshChats(); await reloadChat(chatId); });
   window.ls.on('remote:changed', () => { const box = document.querySelector('[data-phone]'); if (box) drawPhone(box); });
   window.ls.on('schedules:changed', () => { refreshScheduleCount(); if (S.view === 'schedules') viewSchedules(); });
-  window.ls.on('navigate', (n) => (n.view ? go(n.view) : n.chat && refreshChats().then(() => openChat(n.chat))));
+  window.ls.on('navigate', (n) => { if (n.view) go(n.view); else if (n.chat) { openChat(n.chat); refreshChats(); } });
   window.ls.on('queue:changed', () => { refreshQueueCount(); if (S.view === 'queue') viewQueue(true); });
   startGpuChip(); startSafeChip();
   refreshAuditCount(); setInterval(refreshAuditCount, 60000);
@@ -367,7 +364,7 @@ window.addEventListener('dragleave', () => { dragDepth = Math.max(0, dragDepth -
 window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
 window.addEventListener('drop', (e) => {
   e.preventDefault(); dragDepth = 0; dz.classList.remove('on');
-  if (S.view !== 'chat' || !S.chat) return;
+  if (!C.of) return;
   dropFiles([...(e.dataTransfer?.files || [])]);
 });
 
@@ -405,11 +402,11 @@ async function openPalette() {
   add('Action', 'Toggle light / dark theme', '', async () => { S.settings = await api('settings:set', { patch: { theme: S.settings.theme === 'dark' ? 'light' : 'dark' } }); applyTheme(); });
   for (const [id, , label] of NAV) add('Go to', label, '', () => go(id));
   for (const m of chatModels()) add('Model', m.display, m.provider ? 'Colibri' : [m.params, m.quant].filter(Boolean).join(' · '), async () => {
-    if (S.view === 'chat' && S.chat) setModel(m.name); else { const c = await api('chats:create', { model: m.name }); await refreshChats(); openChat(c.id); }
+    if (C.of) return setModel(m);
+    const from = S.moves, c = await api('chats:create', { model: m.name }); await openMade(from, c.id);
   });
   for (const p of prompts) add('Prompt', p.title, p.text.replace(/\s+/g, ' ').slice(0, 80), async () => {
-    if (S.view !== 'chat') { if (S.chatId) await openChat(S.chatId); else await newChat(); }
-    if (!C.ta) return;
+    if (!C.of && !(await (S.chatId ? openChat(S.chatId) : newChat()))) return;
     C.ta.value = (C.ta.value ? C.ta.value + '\n' : '') + p.text; autosize(); C.ta.focus();
   });
   for (const c of S.chats) add('Chat', c.title, (modelByName(modelOf(c))?.display || c.model || ''), () => openChat(c.id));

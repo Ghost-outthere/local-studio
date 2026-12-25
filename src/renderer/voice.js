@@ -26,6 +26,7 @@ const Voice = {
       onLevel && onLevel(p);
     };
     src.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
+    if (this.rec) this._close(this.rec); // one at a time: an older one would stay on with nobody to end it
     this.rec = r;
   },
 

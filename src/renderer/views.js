@@ -92,7 +92,7 @@ function drawCompare() {
       c.think ? h('details', { class: 'think' }, h('summary', {}, icon('bulb', 14), 'Reasoning'), h('div', { class: 'tb' }, c.think)) : null,
       c.state === 'error' ? h('div', { class: 'errbox' }, c.err) : h('div', { class: 'prose', html: c.text ? md(c.text) : (c.state === 'idle' ? '<span class="faint">The answer will appear here.</span>' : '') }),
       h('div', { class: 'row', style: { marginTop: '8px' } }, h('span', { class: 'faint', style: { fontSize: '12px', flex: 1 } }, st),
-        c.state === 'done' && c.text ? h('button', { class: 'btn sm', onclick: async () => { const ch = await api('chats:fromCompare', { model: c.model, prompt: Compare.prompt, answer: c.text }); await refreshChats(); openChat(ch.id); } }, 'Continue in a chat') : null)));
+        c.state === 'done' && c.text ? h('button', { class: 'btn sm', onclick: async () => { const from = S.moves, ch = await api('chats:fromCompare', { model: c.model, prompt: Compare.prompt, answer: c.text }); await openMade(from, ch.id); } }, 'Continue in a chat') : null)));
   });
   const run = $('#cmpRun');
   if (run) { clear(run).append(Compare.running ? 'Stop' : 'Compare'); run.classList.toggle('danger', Compare.running); }
@@ -167,7 +167,7 @@ async function viewSchedules() {
       h('div', { class: 'top' }, h('div', { class: 'em' }, '📰'),
         h('div', { style: { flex: 1 } }, h('div', { class: 'ti' }, 'Recent results ', unseen ? h('span', { class: 'pill acc' }, unseen + ' new') : null), h('div', { class: 'ds' }, 'What your scheduled runs found, newest first.')),
         h('div', { class: 'row' },
-          unseen ? h('button', { class: 'btn primary', onclick: async (e) => { e.currentTarget.disabled = true; try { const id = await api('digest:summarize'); await openChat(id); } catch (err) { toast(cleanErr(err), 'err'); viewSchedules(); } } }, icon('sparkles', 14), 'Summarize new') : null,
+          unseen ? h('button', { class: 'btn primary', onclick: async (e) => { e.currentTarget.disabled = true; const from = S.moves; try { await openMade(from, await api('digest:summarize')); } catch (err) { toast(cleanErr(err), 'err'); viewSchedules(); } } }, icon('sparkles', 14), 'Summarize new') : null,
           unseen ? h('button', { class: 'btn', onclick: async () => { await api('digest:markSeen'); viewSchedules(); } }, 'Mark read') : null,
           h('button', { class: 'btn', onclick: async () => { await api('digest:clear'); viewSchedules(); } }, 'Clear'))),
       h('div', { style: { marginTop: '8px', display: 'grid', gap: '4px' } }, dg.slice(0, 8).map((d) => h('div', { class: 'row', style: { padding: '5px 4px', cursor: 'pointer', borderRadius: '8px', opacity: d.seen ? 0.7 : 1 }, onclick: () => openChat(d.chatId) },
@@ -903,7 +903,7 @@ async function viewModels() {
         h('td', {}, m.sizeLabel || (m.cloud ? 'cloud' : fmtSize(m.sizeGB))), h('td', {}, m.ctx ? Math.round(m.ctx / 1024) + 'K' : '—'), h('td', {}, h('div', { class: 'tags', style: { display: 'flex', gap: 6 } }, badges(m), m.embedding ? h('span', { class: 'pill' }, 'embedding') : null)),
         h('td', { style: { textAlign: 'right', whiteSpace: 'nowrap' } },
           loadedNames.has(m.name) && !m.provider ? h('button', { class: 'btn sm', onclick: async () => { await api('models:unload', { name: m.name }); viewModels(); } }, 'Unload') : null, ' ',
-          m.chat ? h('button', { class: 'btn sm primary', onclick: async () => { const c = await api('chats:create', { model: m.name }); await refreshChats(); openChat(c.id); } }, icon('chat', 13), 'Chat') : null, ' ',
+          m.chat ? h('button', { class: 'btn sm primary', onclick: async () => { const from = S.moves, c = await api('chats:create', { model: m.name }); await openMade(from, c.id); } }, icon('chat', 13), 'Chat') : null, ' ',
           m.provider ? null : h('button', { class: 'icon-btn danger', title: 'Delete from disk', onclick: async () => { if (await confirmBox('Delete this model from disk?', `${m.display} (${fmtSize(m.sizeGB)}) will be removed. You can download it again later.`)) { await api('models:delete', { name: m.name }); await refreshModels(); viewModels(); } } }, icon('trash', 15)))));
     }
   };

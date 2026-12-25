@@ -37,7 +37,7 @@ function needsPc(title) { P.needsPc = true; frame(title).append(h('div', { class
 // The PC was updated while this page was open, or this page came from the phone's own copy: load the new one, but never while you are at something
 function checkEdition() {
   const e = P.state.edition; if (!e || !EDITION || e === EDITION || P.newer) return;
-  const calm = performance.now() < 20000 && !document.querySelector('[role=dialog], .backdrop') && !$('#say')?.value && !P.attach.length && sessionStorage.getItem('ls-edition') !== e;
+  const calm = performance.now() < 20000 && !document.querySelector('[role=dialog], .backdrop') && !$('#say')?.value && !going.size && !Object.values(P.bags).some((b) => b.pics.length || b.docs.length) && sessionStorage.getItem('ls-edition') !== e;
   sessionStorage.setItem('ls-edition', e); if (calm) return location.reload(); P.newer = true; drawAway();
 }
 
@@ -124,24 +124,26 @@ async function flush() {
   if (P.away || !P.token || !(await loadOut()).some((m) => !m.problem)) return;
   const r = await Kept.sendAll((name, body) => call(name, body, sendMs(body)), P.state.running); await loadOut();
   if (r.bad.length) toast('A message could not be sent. It says why where you wrote it.', 'err'); else if (r.sent.length) toast(r.sent.length === 1 ? 'Your waiting message was sent.' : `${r.sent.length} waiting messages were sent.`);
-  if (r.sent.length && !P.away) P.state = await call('state', {}, 15000);
+  if (r.sent.length && !P.away) await askState(15000);
 }
 // takes a waiting message out again; nothing when it has just been sent
 const takeOut = (m) => Kept.alone(async () => { const still = (await Kept.waiting()).some((x) => x.id === m.id); if (still) await Kept.release(m); else toast('It was just sent.'); return still; });
 const waitsIn = (id) => P.out.filter((m) => m.chatId === id);
+const picsOf = (m) => (m.images || []).map((b) => `data:image/${b.startsWith('iVBOR') ? 'png' : 'jpeg'};base64,${b}`);
+const waitBubble = (m) => h('div', { class: 'msg user waits' }, m.images?.length ? h('div', { class: 'thumbs' }, picsOf(m).map((u) => h('img', { alt: 'Your picture', src: u }))) : null, m.text, m.files?.length ? h('div', { class: 'muted' }, m.files.join(', ')) : null);
+const goingRow = (m) => h('div', { dataset: { going: m.id } }, waitBubble(m), h('div', { class: 'row waitline' }, h('span', { class: 'muted grow' }, 'Sending…')));
 function waitRow(m, alone) {
-  const act = (label, key, fn) => h('button', { class: 'btn sm', dataset: { [key]: '1' }, onclick: () => attempt(fn) }, label), again = async () => { await loadOut(); if (alone) await viewChats(); else await openChat(m.chatId, true); };
-  const gone = /no longer exists|was deleted/.test(m.problem || ''), urls = (m.images || []).map((b) => `data:image/${b.startsWith('iVBOR') ? 'png' : 'jpeg'};base64,${b}`);
+  const act = (label, key, fn) => h('button', { class: 'btn sm', dataset: { [key]: '1' }, onclick: () => attempt(fn) }, label), again = async () => { await loadOut(); if (alone) await viewChats(); else if (P.chatId === m.chatId) await openChat(m.chatId, true); };
+  const gone = /no longer exists|was deleted/.test(m.problem || '');
   const back = async () => {
-    if (!(await takeOut(m))) return again();
-    await loadOut(); if (m.fresh) P.fresh = m.chatId; if (P.chatId !== m.chatId) await openChat(m.chatId, false, '');
-    const text = [m.text, P.draft[m.chatId]].filter((x) => x?.trim()).join('\n\n'); P.draft[m.chatId] = text; if ($('#say')) $('#say').value = text;
-    P.attach = [...P.attach, ...urls].slice(0, 4); P.docs = [...P.docs, ...(m.fileIds || []).map((fileId, i) => ({ fileId, name: m.files?.[i] || 'file' }))].slice(0, 4); await openChat(m.chatId, true); $('#say')?.focus();
+    const from = P.moves; if (!(await takeOut(m))) return again();
+    await loadOut(); if (m.fresh) P.fresh = m.chatId;
+    giveBack(m.chatId, { text: m.text, pics: picsOf(m), docs: (m.fileIds || []).map((fileId, i) => ({ fileId, name: m.files?.[i] || 'file' })) }); await openMade(from, m.chatId); boxOf(m.chatId)?.focus();
   };
   return h('div', { class: alone ? 'card ask' : '', dataset: { waits: m.id } }, alone ? h('b', {}, 'A message was not sent') : null,
-    h('div', { class: 'msg user waits' }, urls.length ? h('div', { class: 'thumbs' }, urls.map((u) => h('img', { alt: 'Your picture', src: u }))) : null, m.text, m.files?.length ? h('div', { class: 'muted' }, m.files.join(', ')) : null),
+    waitBubble(m),
     h('div', { class: 'row waitline' }, h('span', { class: m.problem ? 'err why' : 'muted grow' }, m.problem ? 'Not sent: ' + m.problem : P.away ? 'Waits for your PC' : 'Waits for the reply above'),
-      gone ? act('Send in a new chat', 'waitNew', async () => { if (!(await takeOut(m))) return again(); P.fresh = newId(); await sendOrHold({ ...m, id: newId(), chatId: P.fresh, fresh: true, problem: undefined, model: P.models[0]?.name }); await loadOut(); await openChat(P.fresh, false, ''); })
+      gone ? act('Send in a new chat', 'waitNew', async () => { const from = P.moves; if (!(await takeOut(m))) return again(); const id = P.fresh = newId(); await sendOrHold({ ...m, id: newId(), chatId: id, fresh: true, problem: undefined, model: P.models[0]?.name }); await loadOut(); await openMade(from, id); })
         : m.problem ? act('Try again', 'waitAgain', async () => { await Kept.hold({ ...m, problem: undefined }); await flush(); await again(); }) : null,
       gone ? act('Throw away', 'waitDrop', async () => { if (await confirmBox('Throw this message away?', 'It was not sent.', 'Throw away', true)) { await takeOut(m); await again(); } }) : act('Take back', 'waitBack', back)));
 }

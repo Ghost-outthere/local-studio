@@ -6,6 +6,8 @@ const store = require('./store');
 const mcp = require('./mcp');
 const skills = require('./skills');
 const plugins = require('./plugins');
+const textfile = require('./textfile');
+const { asksHelper, fileNames } = require('./named');
 
 const runShell = ({ command, cwd }, { signal } = {}) => new Promise((resolve) => {
   const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { cwd: cwd || process.env.USERPROFILE, windowsHide: true });
@@ -50,12 +52,71 @@ function filesRoots(chat) {
   const g = (store.getSettings().builtin.files.roots || []).filter(Boolean);
   return chat?.project ? [chat.project, ...g.filter((r) => r !== chat.project)] : g;
 }
+// A file that was attached to the chat is not on the disk, but some models look for it there. They get its text then, instead of “not found”
+const attachedFiles = (chat) => (chat?.messages || []).flatMap((m) => (m.role === 'user' && m.files) || []).filter((f) => f.text).reverse().filter((f, i, a) => a.findIndex((x) => x.name === f.name) === i);
+function attached(chat, p) {
+  const want = String(p || '').replace(/\\/g, '/').toLowerCase(), base = (n) => n.split('/').pop(), all = attachedFiles(chat).map((f) => [String(f.name).replace(/\\/g, '/').toLowerCase(), f]);
+  return base(want) ? (all.find(([n]) => want === n || want.endsWith('/' + n)) || all.find(([n]) => base(n) === base(want)))?.[1] : undefined;
+}
+// Told to add a line to a file, small models often save that line alone, or they read a file and write it anew in one go, with words such as
+// “translation goes here”: what was in the file would be gone. Before anybody is asked for an OK, the model is told what is in the file and
+// what it can do. A file that is to be written anew, whatever is in it, is not held back.
+const ADDING = /^\s*(append|prepend)/i, ADDS = /\b(?:add|append|prepend|insert|put|include|note|enter|jot|write)\b/i;
+const TOP = /\b(?:at|to|on|in) the (?:very )?(?:top|beginning|start|front)\b|\bas (?:the |its |a )?(?:first line|title|heading)\b/i, END = /\b(?:at|to) the (?:very )?(?:end|bottom)\b|\bas (?:the |its )?last line\b/i;
+const REWORK = /\b(?:translat|summari[sz]|short|longer|better|clearer|nicer|fix|correct|improv|polish|sort|convert|format|reformat|re-?writ|re-?word|rephras|simplif|expand|extend|clean|proofread|chang|edit|updat|delet|remov|replac)\w*/i; // for these it has to know the text
+const KEPT = /^Error: “(.+?)” exists already, and this content would replace all that is in it/;
+const newest = (chat) => (chat?.messages || []).findLast((m) => m.role === 'user')?.content || '';
+// the file that would lose what is in it, or null
+function losing({ path: p, content }, chat) {
+  let abs; try { abs = safePath(p, chat); if (!fs.statSync(abs).isFile()) return null; } catch { return null; } // a new file, or one that run() refuses
+  const file = textfile.open(abs); return textfile.loses(file.text, String(content ?? '')) ? { abs, file, says: `“${path.basename(abs)}” exists already, and this content would replace all that is in it` } : null;
+}
+// “Add the title at the top of plan.txt”: where it goes is said
+function whereTo(args, chat) {
+  const q = newest(chat), top = TOP.test(q); if (top === END.test(q) || fileNames(q).length > 1) return args;
+  try { return ADDING.test(args.mode || '') || (ADDS.test(q) && losing(args, chat)) ? { ...args, mode: top ? 'prepend' : 'append' } : args; } catch { return args; }
+}
+// Returns why the call goes back to the model, '' when nothing is lost
+function thrownAway(args, chat) {
+  let it; try { it = losing(args, chat); } catch (e) { return e.message; } // not a text file, or too big
+  if (!it || ADDING.test(args.mode || '')) return '';
+  const ms = chat?.messages || [], now = Math.max(0, ms.findLastIndex((m) => m.role === 'assistant')), before = ms.slice(0, now), calls = new Map(before.flatMap((m) => (m.tool_calls || []).map((c) => [c.id, c]))); // before it wrote this call
+  const told = (m) => m.role === 'tool' && String(m.content).includes(it.says), seen = before.some((m) => {
+    const c = m.role === 'tool' && calls.get(m.callId), t = c && c.name.split('__').pop(); if (told(m)) return true; if (t !== 'read_file' && t !== 'write_file') return false;
+    try { return m.status === 'done' && safePath(c.args?.path, chat) === it.abs && (t === 'read_file' || !ADDING.test(c.args?.mode || '')); } catch { return false; }
+  });
+  const q = newest(chat), adds = ADDS.test(q.replace(/\bwrite\b/gi, '')), reads = (ms[now]?.tool_calls || []).some((c) => { try { return /read_file$/.test(c.name) && safePath(c.args?.path, chat) === it.abs; } catch { return false; } }); // read in the same step: it does not know the text yet
+  if (/^\s*replace/i.test(args.mode || '') && (seen ? !adds || ms.slice(ms.findLastIndex((m) => m.role === 'user'), now).some(told) : !adds && !reads && (!REWORK.test(q) || q.includes(String(args.content).trim())))) return ''; // told once is enough: a file can also be written anew and get something added
+  return `${it.says}. Nothing was saved yet. This is in the file now:\n\n${clip(it.file.text, 1500)}\n\nCall write_file again now, do not answer yet: with mode "append" to add your text at the end, "prepend" to add it at the beginning, or with the whole new text of the file to put it anywhere else. Only if all of it is to be replaced: mode "replace", with the whole new text written out.`;
+}
+// For reading or changing something that has to be there: what is there instead helps a model more than Windows' own words
+function mustBe(p, chat) {
+  const abs = safePath(p, chat), root = filesRoots(chat)[0]; if (fs.existsSync(abs)) return abs;
+  if (!fs.existsSync(root)) throw new Error(`The shared folder “${root}” is not there any more. The user can choose it again under Connectors → Files.`);
+  let dir = path.dirname(abs), has = []; while (!fs.existsSync(dir) && path.dirname(dir) !== dir) dir = path.dirname(dir);
+  try { safePath(dir, chat); has = fs.readdirSync(dir, { withFileTypes: true }).map((e) => e.name + (e.isDirectory() ? '/' : '')); } catch {}
+  const sub = path.relative(path.resolve(root), dir).replace(/\\/g, '/');
+  throw new Error(`There is no “${p}”. ${sub && !sub.startsWith('..') ? `In “${sub}”` : 'In the shared folder itself'} there ${has.length ? `is: ${has.slice(0, 40).join(', ')}${has.length > 40 ? ` and ${has.length - 40} more` : ''}` : 'is nothing'}. Give the path from the shared folder on, such as “${has.find((n) => /\.\w+$/.test(n)) || 'notes.txt'}”.`);
+}
+function onDisk(p, chat) { try { return fs.existsSync(safePath(p, chat)); } catch { return false; } }
+// Small models put the folder in front of its files (“shared/plan.txt”, or its own name), or begin at the top as on Linux (“/plan.txt”)
+function fromRoot(p, roots) {
+  let rel = String(p || '.'); const within = (abs) => roots.some((r) => { const x = path.relative(path.resolve(r), abs); return !x.startsWith('..') && !path.isAbsolute(x); });
+  if (/^[\\/](?![\\/])/.test(rel) && !within(path.resolve(rel))) rel = '.' + rel;
+  const [first, ...rest] = path.isAbsolute(rel) ? [] : path.normalize(rel).split(path.sep);
+  if (first && !fs.existsSync(path.join(roots[0], first))) {
+    const named = roots.find((r) => path.basename(path.resolve(r)).toLowerCase() === first.toLowerCase()) || (/^(?:(?:my|the)[ _-]?)?shared(?:[ _-]?(?:folder|files))?$/i.test(first) && ((rest.length && roots.find((r) => fs.existsSync(path.join(r, ...rest)))) || roots[0]));
+    if (named && /^(?:folder|files)$/i.test(rest[0]) && !fs.existsSync(path.join(named, rest[0]))) rest.shift(); // “shared/folder/plan.txt”
+    if (named) return path.resolve(named, rest.join(path.sep) || '.');
+  }
+  return path.resolve(roots[0], rel);
+}
 function safePath(p, chat) {
   const roots = filesRoots(chat);
   if (!roots.length) throw new Error('No folder is shared. Add one under Connectors → Files, or use “Work in a folder” in the chat.');
-  const abs = path.resolve(roots[0], p || '.');
-  let real = abs;
-  try { real = fs.realpathSync(abs); } catch { try { real = path.join(fs.realpathSync(path.dirname(abs)), path.basename(abs)); } catch {} }
+  const abs = fromRoot(p, roots);
+  let real = abs; // where it really is: a link in the folder may lead out of it, also for a new file in a new folder behind that link
+  for (let up = abs, rest = ''; ; rest = path.join(path.basename(up), rest), up = path.dirname(up)) { try { real = path.join(fs.realpathSync(up), rest); break; } catch { if (path.dirname(up) === up) break; } }
   const ok = roots.some((r) => {
     let rr = path.resolve(r);
     try { rr = fs.realpathSync(rr); } catch {}
@@ -66,11 +127,19 @@ function safePath(p, chat) {
   return abs;
 }
 
-async function chatModelNames() {
+async function chatModels() {
   const a = await require('./ollama').listModels().catch(() => []);
   const b = await require('./backends').listModels().catch(() => []);
-  return [...a, ...b].filter((m) => m.chat !== false && !m.embedding).map((m) => m.name);
+  return [...a, ...b].filter((m) => m.chat !== false && !m.embedding);
 }
+// Models this PC can hardly run, or not at all. gemma4 once gave a short translation to one of 43 GB, which filled the whole memory
+const tooBig = (m) => m.fit === 'heavy' || m.fit === 'nofit';
+// Handing a task on is offered only when it is asked for: gemma4 gave every translation to another model, whatever the description of the
+// tool said, and each time that model has to be loaded, mostly in place of its own
+const helping = async (chat) => {
+  const text = [store.getSettings().systemPrompt, chat?.system, ...(chat?.messages || []).filter((m) => m.role === 'user').map((m) => m.content)].filter(Boolean).join('\n');
+  return asksHelper(text) || asksHelper(text, (await Promise.race([chatModels(), new Promise((r) => setTimeout(r, 1500, []))])).map((m) => m.name)); // no long wait for an Ollama that does not answer
+};
 
 
 // ---------- web access, optionally through Tor ----------
@@ -104,6 +173,28 @@ async function testTor() {
   } catch (e) { return { ok: false, error: String(e.message || e).slice(0, 300) }; }
 }
 
+const Wish = require('./renderer/wish.js');
+// A picture or video job can start from the picture the chat is about. Without this “turn this picture into a video” only gave one that was made up from words
+const FROM = {
+  image: 'true: change the newest picture of this chat (one the user attached or one made here, or the one the user counts: “the first picture”) instead of drawing a new one. The prompt then says what to change.',
+  video: 'true: start from the newest picture of this chat (one the user attached or one made here, or the one the user counts: “the first picture”), and it comes to life. Always use this when the user wants a picture turned into a video. The prompt then says what moves, and how the camera moves; if you cannot see the picture, keep to what the user said.',
+};
+function startFrom(use, chat, op, prompt) {
+  if (use !== true && use !== 'true') return {};
+  const asked = (chat?.messages || []).findLast((m) => m.role === 'user')?.content;
+  const p = require('./gallery').fromChat(chat, asked); if (!p) throw new Error('There is no such picture in this chat to start from. Leave out from_picture to make one from words only, or ask the user to attach a picture.');
+  require('./comfy').allowed({ op, source: p.file, prompt });
+  return { op, source: p.file };
+}
+// “Turn this picture into a video” means the picture, also when the model forgets to say so. Added before the user is asked, so that
+// it can be seen there; only for the first picture or video of an answer, the next one may be about something else
+const fromIt = (op) => (args, chat) => {
+  const all = chat?.messages || [], at = all.findLastIndex((m) => m.role === 'user'), text = all[at]?.content;
+  if (at < 0 || !args || typeof args !== 'object' || String(args.from_picture) === 'true' || all.slice(at).some((m) => m.gen)) return args;
+  const no = String(args.from_picture) === 'false'; // often only filled in, so words that name the picture count more
+  const ago = Wish.since(chat), wish = Wish.pictureWish(text, !no && ago <= 3) || (!no && ago <= 1 ? Wish.follows(text) : null);
+  return wish?.op === op && require('./gallery').meant(chat, text) ? { ...args, from_picture: true } : args;
+};
 const BUILTIN = {
   time: {
     name: 'Time', icon: '🕒', description: 'Lets the model read the current date and time.',
@@ -155,24 +246,24 @@ const BUILTIN = {
   image: {
     name: 'Images (ComfyUI)', icon: '🎨', description: 'Lets the model make pictures with your local ComfyUI. Heavy on the GPU, so it asks first.',
     tools: [{
-      name: 'generate_image', risk: 'act',
-      description: 'Generate an image from a detailed text description using the local ComfyUI. The image is shown to the user automatically; do not try to display it yourself. Write a vivid prompt: subject, style, lighting, composition.',
-      parameters: { type: 'object', properties: { prompt: { type: 'string', description: 'What to draw, in detail' }, negative_prompt: { type: 'string', description: 'What to avoid (optional)' }, width: { type: 'number', description: 'Pixels, multiple of 8 (optional)' }, height: { type: 'number', description: 'Pixels, multiple of 8 (optional)' } }, required: ['prompt'] },
-      run: async ({ prompt, negative_prompt, width, height }, { signal, chat, notice, progress }) => {
-        const gpu = require('./gpu'); let did = {};
-        const over = require('./comfy').announce({ prompt }, { chatId: chat?.id, onProgress: progress });
-        const img = await gpu.withGpu({ chat, notice, signal, label: 'a picture job', keep: !require('./backends').owns(chat?.model) }, (d) => { did = d; return require('./comfy').generate({ prompt, negative: negative_prompt || '', width, height }, { signal, onStatus: notice, onProgress: progress, keep: d.kept, chatId: chat?.id }); }).finally(over);
-        return { text: `Image generated and shown to the user (${img.width}x${img.height}, ${Math.round(img.ms / 1000)}s). Briefly say what you made, and nothing about memory, unloading or ComfyUI. ${gpu.summary(did)}`.trim(), gen: [img] };
+      name: 'generate_image', risk: 'act', fill: fromIt('edit'),
+      description: 'Generate an image from a detailed text description using the local ComfyUI. The image is shown to the user automatically; do not try to display it yourself. Write a vivid prompt: subject, style, lighting, composition. It can also change the newest picture of this chat, see from_picture.',
+      parameters: { type: 'object', properties: { prompt: { type: 'string', description: 'What to draw, in detail' }, from_picture: { type: 'boolean', description: FROM.image }, negative_prompt: { type: 'string', description: 'What to avoid (optional)' }, width: { type: 'number', description: 'Pixels, multiple of 8 (optional)' }, height: { type: 'number', description: 'Pixels, multiple of 8 (optional)' } }, required: ['prompt'] },
+      run: async ({ prompt, negative_prompt, width, height, from_picture }, { signal, chat, notice, progress }) => {
+        const gpu = require('./gpu'), start = startFrom(from_picture, chat, 'edit', prompt); let did = {};
+        const over = require('./comfy').announce({ prompt, op: start.op }, { chatId: chat?.id, onProgress: progress });
+        const img = await gpu.withGpu({ chat, notice, signal, label: 'a picture job', keep: !require('./backends').owns(chat?.model) }, (d) => { did = d; return require('./comfy').generate({ prompt, negative: negative_prompt || '', ...(start.op ? start : { width, height }) }, { signal, onStatus: notice, onProgress: progress, keep: d.kept, chatId: chat?.id }); }).finally(over);
+        return { text: `${start.op ? 'The picture was changed and the new one is' : 'Image generated and'} shown to the user (${img.width}x${img.height}, ${Math.round(img.ms / 1000)}s). Briefly say what you made, and nothing about memory, unloading or ComfyUI. If the user then wants it changed or turned into a video, use from_picture: true. ${gpu.summary(did)}`.trim(), gen: [img] };
       },
     }, {
-      name: 'generate_video', risk: 'act',
-      description: 'Generate a short video clip (a few seconds) from a text description using the local ComfyUI. It takes 10 to 30 minutes and is shown to the user automatically. Describe the subject, action, camera and style.',
-      parameters: { type: 'object', properties: { prompt: { type: 'string', description: 'What happens in the clip, in detail' }, negative_prompt: { type: 'string' } }, required: ['prompt'] },
-      run: async ({ prompt, negative_prompt }, { signal, chat, notice, progress }) => {
-        const gpu = require('./gpu'); let did = {};
-        const over = require('./comfy').announce({ kind: 'video', prompt }, { chatId: chat?.id, onProgress: progress });
-        const v = await gpu.withGpu({ chat, notice, signal, label: 'a video job', keep: !require('./backends').owns(chat?.model) }, (d) => { did = d; return require('./comfy').generate({ kind: 'video', prompt, negative: negative_prompt || '' }, { signal, onStatus: notice, onProgress: progress, keep: d.kept, chatId: chat?.id }); }).finally(over);
-        return { text: `Video generated and shown to the user (${v.secs}s, ${v.width}x${v.height}). Briefly say what you made, and nothing about memory, unloading or ComfyUI. ${gpu.summary(did)}`.trim(), gen: [v] };
+      name: 'generate_video', risk: 'act', fill: fromIt('animate'),
+      description: 'Generate a short video clip (a few seconds) using the local ComfyUI, from a text description or from the newest picture of this chat (from_picture). It is shown to the user automatically. A video is only made when you call this tool: never say that you made one, or that you cannot, without calling it. Describe the subject, action, camera and style.',
+      parameters: { type: 'object', properties: { prompt: { type: 'string', description: 'What happens in the clip, in detail' }, from_picture: { type: 'boolean', description: FROM.video }, negative_prompt: { type: 'string' } }, required: ['prompt'] },
+      run: async ({ prompt, negative_prompt, from_picture }, { signal, chat, notice, progress }) => {
+        const gpu = require('./gpu'), start = startFrom(from_picture, chat, 'animate', prompt); let did = {};
+        const over = require('./comfy').announce({ kind: 'video', op: start.op, prompt }, { chatId: chat?.id, onProgress: progress });
+        const v = await gpu.withGpu({ chat, notice, signal, label: 'a video job', keep: !require('./backends').owns(chat?.model) }, (d) => { did = d; return require('./comfy').generate({ kind: 'video', prompt, negative: negative_prompt || '', ...start }, { signal, onStatus: notice, onProgress: progress, keep: d.kept, chatId: chat?.id }); }).finally(over);
+        return { text: `${start.op ? 'The picture was turned into a video, which is' : 'Video generated and'} shown to the user (${v.secs}s, ${v.width}x${v.height}). Briefly say what you made, and nothing about memory, unloading or ComfyUI. ${gpu.summary(did)}`.trim(), gen: [v] };
       },
     }],
   },
@@ -183,45 +274,54 @@ const BUILTIN = {
         name: 'list_dir', risk: 'read', description: 'List files and folders in a directory (relative to the shared folder).',
         parameters: { type: 'object', properties: { path: { type: 'string', description: 'Directory path, default "."' } } },
         run: async ({ path: p }, ctx) => {
-          const abs = safePath(p, ctx?.chat);
-          return fs.readdirSync(abs, { withFileTypes: true }).slice(0, 300).map((e) => (e.isDirectory() ? e.name + '/' : e.name)).join('\n') || '(empty)';
+          const abs = mustBe(p, ctx?.chat), others = filesRoots(ctx?.chat).filter((r) => path.resolve(r) !== abs), top = abs === safePath('.', ctx?.chat);
+          return [...fs.readdirSync(abs, { withFileTypes: true }).slice(0, 300).map((e) => (e.isDirectory() ? e.name + '/' : e.name)), top && others.length ? `(Also shared, each with its own files: ${others.map((r) => path.basename(path.resolve(r)) + '/').join(', ')})` : ''].filter(Boolean).join('\n') || '(empty)';
         },
       },
       {
-        name: 'read_file', risk: 'read', description: 'Read a text file (60 KB at a time; set start to continue). A picture file (png, jpg, webp) is shown to you if you can see pictures.',
+        name: 'read_file', risk: 'read', description: 'Read a text file from the disk (60 KB at a time; set start to continue). Files attached to the chat are not there: their text is already in the message. A picture file (png, jpg, webp) is shown to you if you can see pictures.',
         parameters: { type: 'object', properties: { path: { type: 'string' }, start: { type: 'integer', description: 'Byte to start from, default 0' } }, required: ['path'] },
         run: async ({ path: p, start }, ctx) => {
-          const abs = safePath(p, ctx?.chat);
+          const own = attached(ctx?.chat, p);
+          if (own && !onDisk(p, ctx?.chat)) return own.text.length > 12000 ? `“${own.name}” is attached to this chat: its text is in the user’s message above. Answer from it.` : `“${own.name}” is attached to this chat. This is its text${own.truncated ? ' (only the beginning)' : ''}:\n\n${own.text}`;
+          const abs = mustBe(p, ctx?.chat);
           if (PIC.test(abs)) return pictureFor(abs);
           if (VID.test(abs)) return `This is a video file (${Math.round(fs.statSync(abs).size / 1048576)} MB). Videos can't be read as text here; use list_dir to see it.`;
           if (AUD.test(abs)) return `This is an audio file. It can't be read as text.`;
-          const fd = fs.openSync(abs, 'r');
-          const buf = Buffer.alloc(60000);
-          const n = fs.readSync(fd, buf, 0, 60000, Math.max(0, Number(start) || 0));
-          fs.closeSync(fd);
-          if (buf.slice(0, n).includes(0)) return `This is a binary file (${path.extname(abs) || 'no extension'}, ${fs.statSync(abs).size} bytes), not text, so it can't be read as text. Use list_dir to see it; don't try to read pictures, videos or audio.`;
-          return buf.slice(0, n).toString('utf8');
+          const t = textfile.part(abs, start, 60000);
+          if (!t) return `This is a binary file (${path.extname(abs) || 'no extension'}, ${fs.statSync(abs).size} bytes), not text, so it can't be read as text. Use list_dir to see it; don't try to read pictures, videos or audio.`;
+          return t.text;
         },
       },
       {
-        name: 'write_file', risk: 'act', description: 'Create or overwrite a text file.',
-        parameters: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'] },
-        run: async ({ path: p, content }, ctx) => {
-          const abs = safePath(p, ctx?.chat);
+        name: 'write_file', risk: 'act', fill: whereTo, check: thrownAway, description: 'Save text in a file. A file that is not there is created. For a file that exists, set mode: "append" adds the content at its end, "prepend" at its beginning, and both keep what is in it; "replace" puts the content in place of all that is in it.',
+        parameters: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' }, mode: { type: 'string', enum: ['append', 'prepend', 'replace'], description: 'For a file that exists: "append" or "prepend" to add to it, "replace" to write all of it anew' } }, required: ['path', 'content'] },
+        run: async ({ path: p, content, mode }, ctx) => {
+          const abs = safePath(p, ctx?.chat), old = fs.existsSync(abs) ? textfile.open(abs) : null, more = !!old?.text && ADDING.exec(mode || '')?.[1].toLowerCase(), first = more === 'prepend';
+          const data = old ? textfile.encode(more ? textfile.added(old, content, first) : textfile.ends(content, old.nl), old) : Buffer.from(String(content ?? '')); // it stays the kind of file it was
           const undo = require('./undo'), uid = undo.snap(abs, { chat: ctx?.chat, turn: ctx?.turn });
-          try { fs.mkdirSync(path.dirname(abs), { recursive: true }); fs.writeFileSync(abs, String(content ?? '')); } catch (e) { if (uid) undo.drop(uid); throw e; }
+          try { fs.mkdirSync(path.dirname(abs), { recursive: true }); fs.writeFileSync(abs, data); } catch (e) { if (uid) undo.drop(uid); throw e; }
           if (uid) undo.done(uid, abs);
-          return { text: `Wrote ${Buffer.byteLength(String(content ?? ''))} bytes to ${abs}`, undo: uid || undefined };
+          return { text: more ? `Added at the ${first ? 'beginning' : 'end'} of ${abs}, which has ${data.length} bytes now` : `Wrote ${data.length} bytes to ${abs}`, undo: uid || undefined };
         },
       },
       {
-        name: 'search_text', risk: 'read', description: 'Search for text (case-insensitive) inside the files of a folder, recursively. Returns up to 60 matching lines as path:line: text.',
-        parameters: { type: 'object', properties: { query: { type: 'string' }, path: { type: 'string', description: 'Folder to search, default "."' } }, required: ['query'] },
+        name: 'search_text', risk: 'read', description: 'Search for text (case-insensitive) inside the files of a folder, recursively, or in one file. Returns up to 60 matching lines as path:line: text.',
+        parameters: { type: 'object', properties: { query: { type: 'string' }, path: { type: 'string', description: 'Folder or file to search, default "."' } }, required: ['query'] },
         run: async ({ query, path: p }, ctx) => {
-          const root = safePath(p, ctx?.chat), q = String(query || '').toLowerCase();
+          const q = String(query || '').toLowerCase(), out = [], here = onDisk(p, ctx?.chat), own = !here && attached(ctx?.chat, p); let root;
           if (!q) throw new Error('Give some text to search for.');
-          if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) throw new Error('That folder does not exist. Use list_dir on "." to see the real folders.');
-          const out = [], SKIP = /^(node_modules|\.git|dist|build|out|__pycache__|\.venv|venv|target|\.next)$/i;
+          const find = (name, text) => text.split(/\r?\n/).forEach((l, i) => { if (out.length < 60 && l.toLowerCase().includes(q)) out.push(`${name}:${i + 1}: ${l.trim().slice(0, 200)}`); });
+          // attached files belong to a search of everything, but not to one in a certain folder or file
+          for (const f of own ? [own] : !here || /^[.\\/]*$/.test(String(p || '')) ? attachedFiles(ctx?.chat) : []) find(f.name + ' (attached to this chat)', f.text);
+          if (own) return out.join('\n') || 'No matches.';
+          try { root = safePath(p, ctx?.chat); if (!here) throw new Error('That folder does not exist. Use list_dir on "." to see the real folders.'); } catch (e) { if (out.length) return out.join('\n'); throw e; }
+          const SKIP = /^(node_modules|\.git|dist|build|out|__pycache__|\.venv|venv|target|\.next)$/i;
+          const inFile = (fp, name) => {
+            let text; try { if (fs.statSync(fp).size > 1_500_000) return; const t = textfile.decode(fs.readFileSync(fp)); if (!t) return; text = t.text; } catch { return; }
+            find(name, text);
+          };
+          if (fs.statSync(root).isFile()) { inFile(root, path.basename(root)); return out.join('\n') || 'No matches.'; }
           const walk = (dir, depth) => {
             if (out.length >= 60 || depth > 8) return;
             let ents; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
@@ -229,11 +329,7 @@ const BUILTIN = {
               if (out.length >= 60) return;
               const fp = path.join(dir, e.name);
               if (e.isDirectory()) { if (!SKIP.test(e.name)) walk(fp, depth + 1); continue; }
-              let st; try { st = fs.statSync(fp); } catch { continue; }
-              if (st.size > 1_500_000) continue;
-              let text; try { const b = fs.readFileSync(fp); if (b.subarray(0, 2048).includes(0)) continue; text = b.toString('utf8'); } catch { continue; }
-              const lines = text.split(/\r?\n/);
-              for (let i = 0; i < lines.length && out.length < 60; i++) if (lines[i].toLowerCase().includes(q)) out.push(`${path.relative(root, fp).replace(/\\/g, '/')}:${i + 1}: ${lines[i].trim().slice(0, 200)}`);
+              inFile(fp, path.relative(root, fp).replace(/\\/g, '/'));
             }
           };
           walk(root, 0);
@@ -241,16 +337,15 @@ const BUILTIN = {
         },
       },
       {
-        name: 'edit_file', risk: 'act', description: 'Edit a text file by replacing one exact piece of text with another. old_text must appear exactly once; include enough surrounding lines to make it unique.',
+        name: 'edit_file', risk: 'act', description: 'Edit a text file by replacing one exact piece of text, which can span several lines, with another. old_text must appear exactly once; include enough surrounding lines to make it unique.',
         parameters: { type: 'object', properties: { path: { type: 'string' }, old_text: { type: 'string' }, new_text: { type: 'string' } }, required: ['path', 'old_text', 'new_text'] },
         run: async ({ path: p, old_text, new_text }, ctx) => {
-          const abs = safePath(p, ctx?.chat);
-          const cur = fs.readFileSync(abs, 'utf8');
-          const n = old_text ? cur.split(old_text).length - 1 : 0;
+          const own = attached(ctx?.chat, p); if (own && !onDisk(p, ctx?.chat)) throw new Error(`“${own.name}” is only attached to this chat, it is not a file in the shared folder. Put the new text in your answer, or save it with write_file if the user wants a file.`);
+          const abs = mustBe(p, ctx?.chat), old = textfile.open(abs), { n, text } = textfile.changed(old, old_text, new_text);
           if (n === 0) throw new Error('old_text was not found in the file. Read the file again and copy the text exactly.');
           if (n > 1) throw new Error(`old_text appears ${n} times; add more surrounding lines so it matches once.`);
           const undo = require('./undo'), uid = undo.snap(abs, { chat: ctx?.chat, turn: ctx?.turn });
-          try { fs.writeFileSync(abs, cur.replace(old_text, () => String(new_text ?? ''))); } catch (e) { if (uid) undo.drop(uid); throw e; }
+          try { fs.writeFileSync(abs, textfile.encode(text, old)); } catch (e) { if (uid) undo.drop(uid); throw e; }
           if (uid) undo.done(uid, abs);
           return { text: `Edited ${abs}`, undo: uid || undefined };
         },
@@ -276,27 +371,29 @@ const BUILTIN = {
     name: 'Agents', icon: '🤖', description: 'Lets the model hand a task to another local model, and set up schedules or skills for you. Creating anything asks first.',
     tools: [
       {
-        name: 'list_models', risk: 'read', description: 'List the local models that can be given a task with delegate_task.',
+        name: 'list_models', risk: 'read', when: helping, description: 'List the local models that can be given a task with delegate_task.',
         parameters: { type: 'object', properties: {} },
         run: async () => {
-          const names = await chatModelNames();
-          return names.length ? names.join('\n') : 'No models found.';
+          const all = await chatModels(), big = all.filter(tooBig), good = all.filter((m) => !tooBig(m));
+          return all.length ? [...good.map((m) => m.name), big.length ? `Too big to run well on this PC, so only if the user names one: ${big.map((m) => m.name).join(', ')}` : ''].filter(Boolean).join('\n') : 'No models found.';
         },
       },
       {
-        name: 'delegate_task', risk: 'act',
-        description: 'Give a self-contained task to another local model (a helper agent) and get its answer back. Write the task with all the context it needs, because it cannot see this conversation. The helper has no tools. Use list_models to see the model names; pick a different one when a specialist fits (coding, writing, vision).',
-        parameters: { type: 'object', properties: { model: { type: 'string', description: 'Model name, e.g. qwen2.5-coder:7b' }, task: { type: 'string', description: 'The full task, with all needed context' }, role: { type: 'string', description: 'Optional role for the helper, e.g. "You are a careful code reviewer."' } }, required: ['model', 'task'] },
-        run: async ({ model, task, role }, { signal }) => {
+        name: 'delegate_task', risk: 'act', when: helping,
+        description: 'Give a self-contained task to another local model (a helper agent) and get its answer back. It gets only the words you write: it cannot see this conversation, or the pictures and files in it, so give it all the context it needs. The helper has no tools. Use list_models to see the model names. Use it when the user asks for another model or a second opinion, not for what you can answer yourself.',
+        parameters: { type: 'object', properties: { model: { type: 'string', description: 'Its name, exactly as list_models gives it' }, task: { type: 'string', description: 'The full task, with all needed context' }, role: { type: 'string', description: 'Optional role for the helper, e.g. "You are a careful code reviewer."' } }, required: ['model', 'task'] },
+        run: async ({ model, task, role }, { signal, chat, numCtx }) => {
           const ollama = require('./ollama'), backends = require('./backends');
           if (!model || !task) throw new Error('Both model and task are required.');
-          const all = await chatModelNames();
+          const list = await chatModels(), good = list.filter((m) => !tooBig(m)).map((m) => m.name), all = [...good, ...list.filter(tooBig).map((m) => m.name)];
           const want = String(model).toLowerCase();
           const base = (n) => n.toLowerCase().split(':')[0];
           const pick = all.find((n) => n.toLowerCase() === want) || all.find((n) => n.toLowerCase() === want + ':latest') || all.find((n) => base(n) === want) || all.find((n) => n.toLowerCase().startsWith(want)) || all.find((n) => n.toLowerCase().includes(want));
-          if (!pick) throw new Error(`No model matches "${model}". Available: ${all.slice(0, 40).join(', ')}`);
+          if (!pick) throw new Error(`No model matches "${model}". Available: ${(good.length ? good : all).slice(0, 40).join(', ')}. Or do the task yourself.`);
+          const it = list.find((m) => m.name === pick), bare = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+          if (tooBig(it) && !(chat?.messages || []).some((m) => m.role === 'user' && bare(m.content).includes(bare(base(pick))))) throw new Error(`“${pick}” is too big to run well on this PC (${it.sizeGB} GB), and the user did not ask for it. Do the task yourself, or choose another one: ${good.slice(0, 20).join(', ')}.`);
           const st = store.getSettings();
-          const body = { model: pick, stream: false, messages: [...(role ? [{ role: 'system', content: String(role) }] : []), { role: 'user', content: String(task) }], options: { temperature: st.temperature }, keep_alive: st.keepAlive || '10m' };
+          const body = { model: pick, stream: false, messages: [...(role ? [{ role: 'system', content: String(role) }] : []), { role: 'user', content: String(task) }], options: { temperature: st.temperature, ...(backends.owns(pick) ? {} : { num_ctx: (pick === chat?.model && numCtx) || Math.min(it.ctx || 1e9, Math.max(8192, Math.ceil(String(task).length / 3) + 4096)) }) }, keep_alive: st.keepAlive || '10m' }; // room for this task, not for the longest chat: that alone can take more memory than the model
           if (!backends.owns(pick) || backends.info(pick)?.thinking) body.think = false;
           let text = '';
           for await (const part of ollama.chat(body, signal)) if (part.message?.content) text += part.message.content;
@@ -394,9 +491,19 @@ const safeName = (s) => String(s).replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|
 
 // Build the tool definitions + dispatch table for one chat.
 // A short orientation for a chat that works in a project folder: a tree of the top levels and its README/notes.
-function projectContext(chat) {
+// What a model is told about its project folder stays the same from question to question, or it would have to read the whole chat
+// again (see setClock in agent.js). It is looked at anew with the clock, or when the notes have changed.
+const told = new Map(); // chat id → { root, notes, text }
+function projectContext(chat, anew = true) {
   const root = chat?.project;
   if (!root || !fs.existsSync(root)) return '';
+  let notes = '';
+  for (const f of ['LOCALSTUDIO.md', 'CLAUDE.md', 'AGENTS.md', 'README.md']) {
+    const fp = path.join(root, f);
+    if (fs.existsSync(fp)) { try { notes = `\n\n${f} (start):\n` + fs.readFileSync(fp, 'utf8').slice(0, 2500); } catch {} break; }
+  }
+  const was = told.get(chat.id);
+  if (!anew && was && was.root === root && was.notes === notes) return was.text;
   const SKIP = /^(node_modules|\.git|dist|build|out|__pycache__|\.venv|venv|target|\.next)$/i;
   const lines = [];
   const walk = (dir, depth, prefix) => {
@@ -410,18 +517,14 @@ function projectContext(chat) {
     }
   };
   walk(root, 0, '');
-  let notes = '';
-  for (const f of ['LOCALSTUDIO.md', 'CLAUDE.md', 'AGENTS.md', 'README.md']) {
-    const fp = path.join(root, f);
-    if (fs.existsSync(fp)) { try { notes = `\n\n${f} (start):\n` + fs.readFileSync(fp, 'utf8').slice(0, 2500); } catch {} break; }
-  }
-  return `The user is working in the project folder "${path.basename(root)}" (${root}). Use the file tools (list_dir, read_file, search_text, edit_file, write_file) with paths relative to it; read before you edit, prefer small edit_file changes over rewriting whole files, and explain what you change. Folder overview:\n${lines.join('\n')}${notes}`;
+  const text = `The user is working in the project folder "${path.basename(root)}" (${root}). Use the file tools (list_dir, read_file, search_text, edit_file, write_file) with paths relative to it; read before you edit, prefer small edit_file changes over rewriting whole files, and explain what you change. Folder overview (files may have come or gone since; list_dir shows it as it is now):\n${lines.join('\n')}${notes}`;
+  told.set(chat.id, { root, notes, text }); return text;
 }
 
 // `only` narrows the switched-on connectors further; the ones it turns down are not even started, and are listed in `left`.
 async function build({ chat, warn = () => {}, only, without = [] }) {
   const off = new Set([...(chat.toolsOff || []), ...without]);
-  const defs = [];
+  const defs = [], asked = new Map(); // asked: what decides for several tools is looked up once
   const byName = {};
   const add = (name, def, entry) => {
     let n = name, i = 1;
@@ -440,7 +543,9 @@ async function build({ chat, warn = () => {}, only, without = [] }) {
   for (const c of conns) {
     if (c.kind === 'builtin') {
       for (const t of BUILTIN[c.id].tools) {
-        add(`${c.id}__${t.name}`, t, { connectorId: c.id, connectorName: c.name, tool: t.name, risk: t.risk, approval: c.approval, run: t.run });
+        if (t.when && !asked.has(t.when)) asked.set(t.when, await t.when(chat));
+        if (t.when && !asked.get(t.when)) continue;
+        add(`${c.id}__${t.name}`, t, { connectorId: c.id, connectorName: c.name, tool: t.name, risk: t.risk, approval: c.approval, run: t.run, fill: t.fill, check: t.check });
       }
     } else {
       for (const t of c._tools || []) {
@@ -458,7 +563,7 @@ async function build({ chat, warn = () => {}, only, without = [] }) {
 
   // a chat working in a project folder always gets the file tools (reads free, writes ask first)
   if (chat.project && !conns.some((c) => c.id === 'files')) {
-    for (const t of BUILTIN.files.tools) add(`files__${t.name}`, t, { connectorId: 'files', connectorName: 'Project files', tool: t.name, risk: t.risk, approval: 'smart', run: t.run });
+    for (const t of BUILTIN.files.tools) add(`files__${t.name}`, t, { connectorId: 'files', connectorName: 'Project files', tool: t.name, risk: t.risk, approval: 'smart', run: t.run, fill: t.fill, check: t.check });
   }
 
   // skills loader
@@ -481,4 +586,4 @@ async function build({ chat, warn = () => {}, only, without = [] }) {
 // the names of a connector's tools, as far as they are known without starting it
 const toolNames = (c) => (c.kind === 'builtin' ? BUILTIN[c.id]?.tools || [] : mcp.known(c.id)).map((t) => String(t.name));
 
-module.exports = { testTor, projectContext, build, toolNames, allConnectors, BUILTIN, clip, capResult };
+module.exports = { KEPT, testTor, projectContext, build, toolNames, allConnectors, BUILTIN, clip, capResult };

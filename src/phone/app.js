@@ -4,19 +4,20 @@
 const KEY = 'ls-token';
 const P_SYNC_MS = 12000;
 // half-written messages are kept on this phone, so a reload or a killed tab does not lose them
-const DKEY = 'ls-drafts';
+const DKEY = 'ls-drafts', going = new Map(); // going: chat id -> its message that is on the way to the PC
 function loadDrafts() {
   let o = {}; try { o = JSON.parse(localStorage.getItem(DKEY) || '{}'); } catch {}
   if (!o || typeof o !== 'object' || Array.isArray(o)) o = {};
   let timer = 0;
   const flush = () => { clearTimeout(timer); timer = 0; try {
-    const keep = Object.entries(o).filter(([, v]) => typeof v === 'string' && v.trim()).slice(-30).map(([k, v]) => [k, v.slice(0, 20000)]);
+    const all = { ...o }; for (const [id, m] of going) all[id] = [m.text, o[id]].filter(Boolean).join('\n\n'); // it counts as written until the PC has it
+    const keep = Object.entries(all).filter(([, v]) => typeof v === 'string' && v.trim()).slice(-30).map(([k, v]) => [k, v.slice(0, 20000)]);
     if (keep.length) localStorage.setItem(DKEY, JSON.stringify(Object.fromEntries(keep))); else localStorage.removeItem(DKEY);
   } catch {} };
   addEventListener('pagehide', flush); document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
   return new Proxy(o, { set(t, k, v) { t[k] = v; if (!timer) timer = setTimeout(flush, 300); return true; } });
 }
-const P = { token: localStorage.getItem(KEY) || '', tab: 'chats', sub: 'connectors', chatId: null, chat: null, state: { running: [], approvals: [], live: {} }, models: [], attach: [], docs: [], draft: loadDrafts(), stream: null, out: [], away: document.documentElement.dataset.copy ? 'pc' : '', post: { targets: {}, about: '', uploadId: '', name: '', when: '' } };
+const P = { token: localStorage.getItem(KEY) || '', tab: 'chats', sub: 'connectors', chatId: null, chat: null, state: { running: [], approvals: [], live: {} }, models: [], sought: new Set(), bags: {}, moves: 0, draft: loadDrafts(), stream: null, out: [], away: document.documentElement.dataset.copy ? 'pc' : '', post: { targets: {}, about: '', uploadId: '', name: '', when: '' } };
 
 async function call(name, body, ms) { // ms: how long to wait for an answer; work that takes its time has no limit
   if (P.away) throw unreachable();
@@ -29,9 +30,32 @@ async function call(name, body, ms) { // ms: how long to wait for an answer; wor
   if (!r.ok) throw Object.assign(new Error(j?.error || 'The PC could not do that.'), { status: r.status });
   return j;
 }
+// What goes on on the PC comes as an answer to a question or, by itself, as news (onEvent), and either can be the older one. The PC numbers them: for each chat the newer counts
+const told = new Map(); // chat id -> the number of the last news about it
+async function askState(ms) {
+  const s = await call('state', {}, ms), was = P.state; if (s.n < was.n) return;
+  for (const [id, n] of told) if (n > s.n) {
+    s.running = s.running.filter((x) => x !== id); if (was.running.includes(id)) s.running.push(id);
+    if (was.live[id]) s.live[id] = was.live[id]; else delete s.live[id];
+  }
+  P.state = s;
+}
 const attempt = async (fn) => { try { return await fn(); } catch (e) { toast(e.message, 'err'); } };
+// photos and files for the next message belong to their chat, like its draft, and stay as long as this page is open
+const bagOf = (id) => (P.bags[id] ||= { pics: [], docs: [] });
+let drawBag = () => {}; // shows them in the box that is on the screen
+const boxOf = (id) => { const s = $('#say'); return s?.dataset.chat === id ? s : null; };
+const written = (id) => boxOf(id)?.value ?? P.draft[id] ?? ''; // what is written in a chat and not sent yet: as it stands in the box, if that is on the screen
+// a message back into the box of its chat, in front of what was written there since
+function giveBack(id, { text, pics = [], docs = [] }) {
+  const bag = bagOf(id), box = boxOf(id), all = [text, written(id)].filter((x) => x?.trim()).join('\n\n');
+  P.draft[id] = all; bag.pics = [...pics, ...bag.pics].slice(0, 4); bag.docs = [...docs, ...bag.docs].slice(0, 4);
+  if (box) { box.value = all; drawBag(); }
+}
+// P.moves counts what was opened. A chat that was just made opens by itself, unless something else was opened meanwhile
+const openMade = async (from, id) => { if (P.chatId === id || from === P.moves) await openChat(id, false, ''); };
 const put = (el, ...kids) => el.append(...kids.filter(Boolean)); // append() would print a missing one as “null”
-function forget() { P.token = ''; localStorage.removeItem(KEY); localStorage.removeItem(DKEY); localStorage.removeItem('ls-clip'); for (const k of Object.keys(P.draft)) delete P.draft[k]; P.stream?.abort(); P.away = ''; P.out = []; P.marks = null; Kept.clear().catch(() => {}); drawAway(); showPair(); }
+function forget() { P.token = ''; localStorage.removeItem(KEY); localStorage.removeItem(DKEY); localStorage.removeItem('ls-clip'); for (const k of Object.keys(P.draft)) delete P.draft[k]; P.bags = {}; going.clear(); P.stream?.abort(); P.away = ''; P.out = []; P.marks = null; Kept.clear().catch(() => {}); drawAway(); showPair(); }
 
 // ---------------- live updates ----------------
 async function listen() {
@@ -43,7 +67,7 @@ async function listen() {
     if (r.status === 401) return forget();
     if (!r.ok) { why = 'app'; throw new Error('not running'); }
     const reader = r.body.getReader(), dec = new TextDecoder();
-    open = true; P.beat = Date.now(); found();
+    open = true; P.beat = Date.now(); found(); told.clear(); P.state.n = 0; // a new start: the PC may have been started again meanwhile
     await refresh(); // whatever happened while we were away
     let buf = '';
     for (;;) {
@@ -76,16 +100,16 @@ let drawT = 0;
 const drawSoon = () => { if (!drawT) drawT = setTimeout(() => { drawT = 0; drawLive(); }, 120); };
 function onEvent(e) {
   if (e.type === 'chat') {
-    const live = P.state.live;
-    if (e.kind === 'start') { live[e.chatId] = { content: '', thinking: '', status: '', notices: [] }; if (!P.state.running.includes(e.chatId)) P.state.running.push(e.chatId); }
-    const l = live[e.chatId];
-    if (l && e.kind === 'delta') { l.content += e.content || ''; l.thinking += e.thinking || ''; }
+    const live = P.state.live, known = e.n <= P.state.n; if (!known) told.set(e.chatId, e.n); // known: the PC's last answer had it already
+    if (e.kind === 'start' && !known) { live[e.chatId] = { content: '', thinking: '', status: '', notices: [] }; if (!P.state.running.includes(e.chatId)) P.state.running.push(e.chatId); }
+    const l = known ? null : live[e.chatId];
+    if (l && e.kind === 'delta') { if (e.fresh) l.content = l.thinking = ''; l.content += e.content || ''; l.thinking += e.thinking || ''; }
     if (l && e.kind === 'status') l.status = e.text;
     if (l && e.kind === 'notice') l.notices.push(e.text);
     if (l && e.kind === 'progress') { l.progress = e.progress; if (e.about) l.about = e.about; drawMaking(); }
     Talk.event(e, l);
     if (e.kind === 'error' && !(e.chatId === P.chatId && atBottom())) toast(e.message || 'The model reported an error.', 'err'); // in the open chat it shows at the end
-    if (['done', 'stopped'].includes(e.kind)) { delete live[e.chatId]; drawMaking(); P.state.running = P.state.running.filter((x) => x !== e.chatId); if (waitsIn(e.chatId).some((m) => !m.problem)) setTimeout(refresh, 400); } // the next message that waits there
+    if (['done', 'stopped'].includes(e.kind)) { if (!known) { delete live[e.chatId]; drawMaking(); P.state.running = P.state.running.filter((x) => x !== e.chatId); } if (waitsIn(e.chatId).some((m) => !m.problem)) setTimeout(refresh, 400); } // the next message that waits there
     if (['assistant', 'tool'].includes(e.kind) && l?.progress && P.tab === 'gallery') P.galFresh?.(); // a new picture shows in the open Gallery by itself
     if (['assistant', 'tool'].includes(e.kind) && l) { l.content = ''; l.thinking = ''; l.status = ''; l.progress = null; }
     if (e.chatId !== P.chatId) return;
@@ -101,7 +125,7 @@ function onEvent(e) {
   else if (e.type === 'tasks' && P.tab === 'tasks') viewTasks();
 }
 async function refresh() {
-  try { P.state = await call('state', {}, 15000); } catch { return; }
+  try { await askState(15000); } catch { return; }
   checkEdition(); drawTabs(); Talk.approvals(); if (P.shareWaits) { P.shareWaits = false; attempt(() => openShared()); }
   await flush().catch(() => {});
   if (P.chatId) await openChat(P.chatId, true);
@@ -131,7 +155,7 @@ function drawTabs() {
     h('span', { class: 'tabico' }, icon(ic, 22), id === 'chats' && n ? h('i', { class: 'dot', dataset: { asks: String(n) } }, String(n)) : null), h('span', { class: 'tablabel' }, label))));
 }
 function go(tab) {
-  P.tab = tab; (P.last ||= {})[groupOf(tab)[0]] = tab; P.chatId = null; P.chat = null; P.editing = false; P.needsPc = false; drawTabs();
+  P.moves++; endEar(); P.tab = tab; (P.last ||= {})[groupOf(tab)[0]] = tab; P.chatId = null; P.chat = null; P.editing = false; P.needsPc = false; drawTabs();
   if (P.away && !['chats', 'phone'].includes(tab)) return needsPc(groupOf(tab)[3].find(([id]) => id === tab)[1]);
   return ({ phone: viewPhone, chats: viewChats, gallery: viewGallery, clips: viewClips, shorts: viewShorts, music: viewMusic, queue: viewQueue, tasks: viewTasks, tools: viewTools, models: viewModels })[tab]();
 }
@@ -425,11 +449,14 @@ async function viewChats() {
   if (!list || P.tab !== 'chats' || P.chatId || no < listDrawn) return;
   const top = P.listPage?.isConnected ? $('#main').scrollTop : 0; listDrawn = no;
   const main = P.listPage = frame('Chats', { action: h('button', { class: 'btn primary sm', onclick: () => attempt(async () => {
-    if (!P.models.length) await loadModels();
-    if (P.away) { P.fresh = newId(); return openChat(P.fresh); }
-    const last = list[0]?.model;
-    const c = await call('newChat', { model: P.models.some((m) => m.name === last) ? last : P.models[0]?.name });
-    await openChat(c.id);
+    if (P.begins) return; P.begins = true; const from = P.moves; // one, however often it is tapped
+    try {
+      if (!P.models.length) await loadModels();
+      if (P.away) { P.fresh = newId(); return await openMade(from, P.fresh); }
+      const last = list[0]?.model;
+      const c = await call('newChat', { model: P.models.some((m) => m.name === last) ? last : P.models[0]?.name });
+      await openMade(from, c.id);
+    } finally { P.begins = false; }
   }) }, 'New chat') });
   main.append(...P.state.approvals.map((a) => askCard(a, true)));
   main.append(...P.out.filter((m) => m.problem && !list.some((c) => c.id === m.chatId && !c.begun)).map((m) => waitRow(m, true)));
@@ -653,7 +680,7 @@ async function viewShorts() {
   if (!P.models.length) await loadModels(); if (P.tab === 'shorts' && box.isConnected) shortMaker(box, shortIO);
 }
 function viewClips() { const box = h('div'); frame('Clip editor').append(box); clipEditor(box, clipIO); }
-async function openInClips(g) { document.querySelectorAll('[role=dialog]').forEach((x) => (x._close ? x._close() : x.remove())); await clipAdd(clipIO, [{ file: g.file, name: g.prompt || '' }]); go('clips'); }
+async function openInClips(g) { document.querySelectorAll('[role=dialog]').forEach((x) => (x._close ? x._close() : x.remove())); const from = P.moves; await clipAdd(clipIO, [{ file: g.file, name: g.prompt || '' }]); if (from === P.moves) go('clips'); }
 
 // ask for a picture or video: made by ComfyUI on the PC, shown in the chat when ready
 async function phoneCreate(chatId, prefill = '') {
@@ -676,8 +703,10 @@ async function phoneCreate(chatId, prefill = '') {
     h('div', { class: 'muted' }, info.running ? 'ComfyUI is running on the PC.' : 'ComfyUI starts by itself when needed, which adds a minute or two.'),
     h('button', { class: 'btn primary', dataset: { createGo: '1' }, onclick: (ev) => { const go = ev.currentTarget; return attempt(async () => {
       if (!prompt.value.trim()) throw new Error('Describe what to make first.');
-      go.disabled = true;
-      try { const r = await call('make', { chatId, prompt: prompt.value, kind, shape, preset: presetSel.value, count, cast: who.ids() }); back.remove(); toast('Started. It appears in the chat when it is ready, and your phone will tell you.'); P.state = await call('state'); await openChat(r.chatId, false, ''); }
+      go.disabled = true; const from = P.moves;
+      try { const r = await call('make', { chatId, prompt: prompt.value, kind, shape, preset: presetSel.value, count, cast: who.ids() }); back.remove(); toast('Started. It appears in the chat when it is ready, and your phone will tell you.'); 
+        const box = boxOf(chatId); if (prefill && written(chatId).trim() === prefill) { P.draft[chatId] = ''; if (box) box.value = ''; } // the words from the box went into it
+        await askState(); await openMade(from, r.chatId); }
       finally { go.disabled = false; }
     }); } }, 'Make it'));
   document.body.append(back);
@@ -695,17 +724,17 @@ async function phoneDoctor(chatId) {
     else if (x.lastError) body.append(h('div', { class: 'card' }, h('b', {}, 'Last error'), h('div', { class: 'muted' }, x.lastError)));
     if (!x.issues.length) body.append(h('div', { class: 'muted', dataset: { doctorOk: '1' } }, x.lastError ? 'Nothing in this chat needs repairing. If the error comes back, the cause is outside the chat (the model, its memory or the server).' : 'This chat looks healthy.'));
     for (const i of x.issues) body.append(h('div', { class: 'card', dataset: { doctorIssue: i.id } }, h('b', {}, i.title), h('div', { class: 'muted' }, i.detail)));
-    if (x.issues.length) body.append(h('button', { class: 'btn primary', dataset: { doctorFix: '1' }, onclick: () => attempt(async () => { const f = await call('doctorFix', { chatId, ids: x.issues.map((i) => i.id) }); const n = Object.values(f.done).reduce((a, b) => a + b, 0); toast(n ? `Repaired (${n} change${n === 1 ? '' : 's'}). Send your message again.` : 'Nothing needed changing.'); back.remove(); await openChat(chatId, false, ''); }) }, 'Fix this chat'));
+    if (x.issues.length) body.append(h('button', { class: 'btn primary', dataset: { doctorFix: '1' }, onclick: () => attempt(async () => { const f = await call('doctorFix', { chatId, ids: x.issues.map((i) => i.id) }); const n = Object.values(f.done).reduce((a, b) => a + b, 0); toast(n ? `Repaired (${n} change${n === 1 ? '' : 's'}). Send your message again.` : 'Nothing needed changing.'); back.remove(); if (P.chatId === chatId) await openChat(chatId, false, ''); }) }, 'Fix this chat'));
   };
   draw(r);
   put(back, h('div', { class: 'row' }, h('b', { class: 'grow' }, 'Check this chat'), h('button', { class: 'btn sm', onclick: () => back.remove() }, 'Close')), body);
   document.body.append(back);
 }
 function bubble(m) {
-  if (m.role === 'user') return h('div', { class: 'msg user' }, m.source ? sourcePic(m.source) : null, m.content, m.pictures ? h('div', { class: 'muted' }, `${m.pictures} picture(s)`) : null, m.files?.length ? h('div', { class: 'muted' }, m.files.join(', ')) : null);
-  if (m.role === 'tool') { const d = h('details', { class: 'msg tool' }, h('summary', {}, `Used ${String(m.name || 'a tool').replace('__', ' · ')}`), h('pre', {}, m.content)); return m.media?.length ? h('div', {}, d, mediaEl(m.media)) : d; }
+  if (m.role === 'user') return h('div', { class: 'msg user' }, m.source ? sourcePic(m.source) : null, m.content, m.pictures ? h('div', { class: 'muted' }, `${m.pictures} picture${m.pictures === 1 ? '' : 's'}`) : null, m.files?.length ? h('div', { class: 'muted' }, m.files.join(', ')) : null);
+  if (m.role === 'tool') { const d = h('details', { class: 'msg tool' }, h('summary', {}, `Used ${String(m.name || 'a tool').replace(/__/g, ' › ').replace(/_/g, ' ')}`), h('pre', {}, m.content)); return m.media?.length ? h('div', {}, d, mediaEl(m.media)) : d; }
   if (m.role === 'error') return h('div', { class: 'msg err' }, m.content, h('div', { class: 'row' }, m.last && (!m.last.making || m.last.again) ? h('button', { class: 'btn sm', dataset: { again: '1' }, onclick: () => attempt(() => call('regenerate', { chatId: P.chatId })) }, 'Try again') : null, P.away ? null : h('button', { class: 'btn sm', dataset: { doctor: '1' }, onclick: () => phoneDoctor(P.chatId) }, 'Check this chat')));
-  return h('div', { class: 'msg' }, m.auto ? h('div', { class: 'muted', dataset: { autoWhy: '1' }, style: { fontSize: '12.5px' } }, `${P.models.find((x) => x.name === m.model)?.display || m.model} · ${m.auto}`) : null, m.content ? h('div', { html: md(m.content) }) : null, m.content && canSpeak ? h('button', { class: 'icon-btn say', dataset: { readAloud: '1' }, 'aria-label': 'Read aloud', onclick: (e) => readAloud(m.content, e.currentTarget) }, icon('speaker', 16)) : null, m.media?.length ? mediaEl(m.media) : m.made?.length ? h('div', { class: 'muted' }, `Made a ${m.made[0]}. Open it on your PC.`) : null);
+  return h('div', { class: 'msg' }, m.auto ? h('div', { class: 'muted', dataset: { autoWhy: '1' }, style: { fontSize: '12.5px' } }, `${P.models.find((x) => x.name === m.model)?.display || m.model} · ${m.auto}`) : null, m.content ? h('div', { html: md(m.content) }) : null, m.content && canSpeak ? h('button', { class: 'icon-btn say', dataset: { readAloud: '1' }, 'aria-label': 'Read aloud', onclick: (e) => readAloud(m.content, e.currentTarget) }, icon('speaker', 16)) : null, m.media?.length ? mediaEl(m.media) : m.made?.length ? h('div', { class: 'muted' }, `Made a ${m.made[0]}. Open it on your PC.`) : null, m.warning ? h('div', { class: 'err', dataset: { warning: '1' } }, m.warning) : null);
 }
 const atBottom = () => { const m = $('#main'); return m.scrollHeight - m.scrollTop - m.clientHeight < 80; };
 // The end of a chat stays in view while its pictures and videos load, the keyboard opens or an answer grows, until you
@@ -723,30 +752,39 @@ const toBottom = () => { const m = $('#main'); m.scrollTop = m.scrollHeight; loo
 // a question without an answer: nothing came yet, or the model only got as far as thinking or using a tool
 const noAnswer = (m) => (m?.role === 'user' ? 'No reply yet.' : m?.role === 'tool' || (m?.role === 'assistant' && m.calls?.length) ? 'Stopped before it was finished.' : m?.role !== 'assistant' || String(m.content || '').trim() || m.made?.length || !(m.thinking || m.stopped) ? '' : m.stopped ? 'Stopped before it answered.' : 'The model stopped thinking without an answer.');
 
+let chatAsked = 0, chatDrawn = 0;
+const useModel = (chat, name) => { if (chat) { chat.auto = name === 'auto'; if (!chat.auto) chat.model = name; } };
 async function openChat(id, keep, find) {
-  const fresh = P.chatId !== id || !P.chat;
+  const other = P.chatId !== id, fresh = other || !P.chat, no = ++chatAsked, late = () => P.chatId !== id || no < chatDrawn; // late: something else was opened, or a newer answer is there already
+  if (other) { P.moves++; endEar(); }
   if (find !== undefined || fresh) P.find = find || '';
+  if (!keep || fresh) P.toEnd = true;
   P.chatId = id; P.tab = 'chats';
-  if (fresh) { P.attach = []; P.docs = []; frame('Loading…', { back: () => go('chats') }); }
+  if (fresh) frame('Loading…', { back: () => go('chats') });
   if (!P.models.length) await loadModels();
   let chat;
-  try { chat = await chatFor(id, P.find || undefined); } catch (e) { toast(e.message, 'err'); return go('chats'); }
-  if (P.chatId !== id) return;
-  const stick = (!keep || fresh || P.stuck || atBottom()) && !P.find;
+  try { chat = await chatFor(id, P.find || undefined); } catch (e) { if (late()) return; toast(e.message, 'err'); return go('chats'); }
+  const known = () => chat.auto || !chat.model || P.models.some((m) => m.name === chat.model);
+  if (!late() && !known() && !P.away && !P.sought.has(chat.model)) { P.sought.add(chat.model); await loadModels(); } // it came to the PC after this page was opened
+  if (late()) return; chatDrawn = no; if (P.picked?.id === id && no <= P.picked.no) useModel(chat, P.picked.to); // asked for before the model was changed
+  const stick = (P.toEnd || P.stuck || atBottom()) && !P.find; P.toEnd = false;
   P.chat = chat;
-  const box = $('#say')?.dataset.chat === id ? $('#say') : null, typing = box && document.activeElement === box ? [box.selectionStart, box.selectionEnd] : null;
+  const box = boxOf(id), typing = box && document.activeElement === box ? [box.selectionStart, box.selectionEnd] : null;
   if (box) P.draft[id] = box.value;
   const running = P.state.running.includes(id), off = !!(P.away || chat.fresh); // off: the chat is not on the PC now, or not yet
-  const sel = h('select', { style: { width: '42%' }, disabled: running || off }, h('option', { value: 'auto', selected: chat.auto }, 'Auto'), P.models.map((m) => h('option', { value: m.name, selected: !chat.auto && m.name === chat.model }, m.display)));
+  const sel = h('select', { style: { width: '42%' }, disabled: running || off }, h('option', { value: 'auto', selected: chat.auto }, 'Auto'), known() ? [] : h('option', { value: chat.model, selected: true }, `Missing: ${chat.model.split('::').pop()}`), P.models.map((m) => h('option', { value: m.name, selected: !chat.auto && m.name === chat.model }, m.display)));
   sel.addEventListener('change', () => attempt(async () => {
-    try { await call('chatModel', { id, model: sel.value }); chat.auto = sel.value === 'auto'; if (!chat.auto) chat.model = sel.value; toast(chat.auto ? 'Auto picks a model for each message.' : `This chat now uses ${P.models.find((m) => m.name === sel.value)?.display || sel.value}.`); }
-    catch (e) { sel.value = chat.auto ? 'auto' : chat.model; throw e; }
+    const to = sel.value, was = chat.auto ? 'auto' : chat.model, mine = P.picked = { id, to, no: Infinity }; // no: up to which answer of the PC a chat may still have the model from before
+    const show = (name) => { useModel(chat, name); if (P.chatId !== id) return; useModel(P.chat, name); const now = $('#bar select'); if (now) now.value = name; }; // it may be drawn anew in the meantime
+    show(to); // at once: a message says which model it is for, so one that is sent now would bring back the old one
+    try { await call('chatModel', { id, model: to }); } catch (e) { if (P.picked === mine) { P.picked = null; show(was); } throw e; }
+    mine.no = chatAsked; if (P.picked === mine) { show(to); toast(chat.auto ? 'Auto picks a model for each message.' : `This chat now uses ${P.models.find((m) => m.name === to)?.display || to}.`); }
   }));
   const main = frame(chat.title, { back: () => go('chats'), action: chat.fresh ? null : sel });
   if (!off) main.append(h('div', { class: 'row', dataset: { chatbar: '1' } },
     h('button', { class: 'btn sm', dataset: { rename: '1' }, onclick: () => renameChat(chat) }, '✎ Rename'),
     chat.taskId ? h('button', { class: 'btn sm', dataset: { rerun: '1' }, disabled: running, onclick: () => attempt(async () => { if (!(await confirmBox('Run this task again?', 'It starts now on your PC, as if its time had come.', 'Run again', false))) return; await call('runTask', { id: chat.taskId }); toast('The task has started. Its result will show in Tasks.'); }) }, '▶ Run again') : null,
-    h('button', { class: 'btn sm', dataset: { pin: '1' }, onclick: () => attempt(async () => { await call('chatPin', { id, pinned: !chat.pinned }); toast(chat.pinned ? 'Unpinned.' : 'Pinned to the top of your chats.'); await openChat(id, true); }) }, chat.pinned ? '📌 Unpin' : '📌 Pin'),
+    h('button', { class: 'btn sm', dataset: { pin: '1' }, onclick: () => attempt(async () => { await call('chatPin', { id, pinned: !chat.pinned }); toast(chat.pinned ? 'Unpinned.' : 'Pinned to the top of your chats.'); if (P.chatId === id) await openChat(id, true); }) }, chat.pinned ? '📌 Unpin' : '📌 Pin'),
     h('button', { class: 'btn sm danger', dataset: { chatDelete: '1' }, disabled: running, onclick: () => deleteChat(chat) }, 'Delete')));
   if (chat.earlier) main.append(h('div', { class: 'muted' }, `${chat.earlier} earlier messages are on your PC.`));
   const end = chat.messages.at(-1), idle = !chat.later && !P.state.running.includes(id) && !off;
@@ -756,6 +794,7 @@ async function openChat(id, keep, find) {
   else if (noAnswer(chat.messages.at(-1)) && idle) main.append(h('div', { class: 'row', dataset: { unanswered: '1' }, style: { justifyContent: chat.messages.at(-1).role === 'user' ? 'flex-end' : 'flex-start' } }, h('span', { class: 'muted' }, noAnswer(chat.messages.at(-1))), h('button', { class: 'btn sm', dataset: { getReply: '1' }, onclick: () => attempt(() => call('regenerate', { chatId: id })) }, 'Get a reply')));
   if (chat.later) main.append(h('button', { class: 'btn sm', onclick: () => openChat(id, false, '') }, `${chat.later} later messages. Jump to the latest`));
   main.append(...waitsIn(id).map((m) => waitRow(m)));
+  const g = going.get(id); if (g && ![...chat.messages, ...P.out].some((m) => m.id === g.id)) main.append(goingRow(g));
   if (chat.fresh && !waitsIn(id).length) main.append(h('div', { class: 'muted', dataset: { freshNote: '1' } }, P.away ? 'A new chat. What you write waits on this phone and is sent when your PC is back.' : 'A new chat. Write something to begin.'));
   main.append(h('div', { id: 'live' }));
   const hit = P.find ? markHits(main, P.find) : null;
@@ -767,7 +806,7 @@ async function openChat(id, keep, find) {
 }
 function renameChat(chat) {
   const input = h('input', { type: 'text', value: chat.title, maxlength: 120, dataset: { renameInput: '1' }, style: { width: '100%' } });
-  const save = () => attempt(async () => { await call('chatRename', { id: chat.id, title: input.value }); await openChat(chat.id, true); });
+  const save = () => attempt(async () => { await call('chatRename', { id: chat.id, title: input.value }); if (P.chatId === chat.id) await openChat(chat.id, true); });
   modal({ title: 'Rename chat', body: input, buttons: [{ label: 'Cancel' }, { label: 'Save', primary: true, onclick: async () => { await save(); } }] });
   input.select();
 }
@@ -794,49 +833,79 @@ async function smaller(f, max = 1280) {
   c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
   return c.toDataURL('image/jpeg', 0.85);
 }
+// A message goes out: it stands in the chat at once, and the box is free for the next one. If the PC refuses it, it comes back into the box
+async function sendFrom(id) {
+  const bag = bagOf(id), text = written(id), c = P.chat, was = { text, ...bag };
+  if (going.has(id) || (!text.trim() && !bag.pics.length && !bag.docs.length)) return;
+  const m = { id: newId(), at: Date.now(), chatId: id, fresh: c.fresh, text, images: bag.pics.map((u) => u.split(',')[1]), fileIds: bag.docs.map((d) => d.fileId), files: bag.docs.map((d) => d.name), model: c.fresh ? P.models[0]?.name : c.auto ? 'auto' : c.model };
+  hush(); going.set(id, m); boxOf(id).value = P.draft[id] = ''; bag.pics = []; bag.docs = []; drawBag();
+  const row = goingRow(m), btn = $('#foot [data-send]'); btn.disabled = true; $('#live').before(row); P.stuck = true; toBottom();
+  let went;
+  try { went = await sendOrHold(m); }
+  catch (e) { going.delete(id); $(`[data-going="${m.id}"]`)?.remove(); giveBack(id, was); const b = P.chatId === id && $('#foot [data-send]'); if (b) b.disabled = false; throw e; }
+  going.delete(id); P.draft[id] = P.draft[id] || ''; // kept from now on without the words that went
+  if (went) await askState();
+  if (P.chatId === id) await openChat(id, false, '');
+}
+// Dictate: the phone's own speech recognition types into the box; nothing is sent until you press Send. It goes on when the chat is drawn again, and its words stay with that chat
+let ear = null; // { id, rec } while it listens
+const drawMic = () => { const b = $('#foot [data-mic]'), on = !!ear && ear.id === P.chatId; if (b) { b.classList.toggle('listening', on); b.textContent = on ? '⏹' : '🎤'; } };
+const endEar = () => { try { ear?.rec.stop(); } catch {} }; // what was said last still arrives
+const hush = () => { const was = ear; ear = null; if (was) { was.over = true; try { was.rec.abort(); } catch {} } drawMic(); };
+function dictate(id) {
+  if (ear?.id === id) return endEar();
+  hush();
+  const rec = new (SRec())(), me = ear = { id, rec }, end = () => { if (ear === me) ear = null; drawMic(); };
+  let base = written(id).replace(/\s*$/, ' ').trimStart();
+  rec.lang = navigator.language || 'en-US'; rec.interimResults = true; rec.continuous = false;
+  rec.onresult = (e) => {
+    if (me.over) return;
+    let said = ''; for (const r of e.results) said += r[0].transcript;
+    const box = boxOf(id); P.draft[id] = base + said; if (box) box.value = P.draft[id];
+    if (e.results[e.results.length - 1].isFinal) base = P.draft[id].replace(/\s*$/, ' ');
+  };
+  rec.onerror = (e) => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') toast('The microphone is blocked for this page. In Chrome’s menu choose Settings → Site settings → Microphone to allow it.', 'err'); else if (e.error !== 'no-speech' && e.error !== 'aborted') toast('Dictation stopped: ' + e.error, 'err'); };
+  rec.onend = end;
+  drawMic(); try { rec.start(); } catch { end(); }
+}
+const CHIPS = ['Shorter', 'More detail', 'Summarize in 3 bullets', 'Run it again with fresh results'];
 function composer(running) {
-  const id = P.chatId, off = !!(P.away || P.chat?.fresh);
+  const id = P.chatId, bag = bagOf(id), off = !!(P.away || P.chat?.fresh);
   const say = h('textarea', { id: 'say', rows: 2, placeholder: 'Message your model…', value: P.draft[id] || '', dataset: { chat: id } });
   say.addEventListener('input', () => { P.draft[id] = say.value; });
   const thumbs = h('div', { class: 'thumbs' });
   const sees = () => { if (P.chat?.auto) return P.models.some((x) => x.vision); const m = P.models.find((x) => x.name === P.chat?.model); return m ? m.vision : true; }; // unknown counts as yes
   const note = h('div', { class: 'muted' });
   const showThumbs = () => {
-    clear(thumbs).append(...P.attach.map((url, i) => h('img', { src: url, title: 'Tap to remove', onclick: () => { P.attach.splice(i, 1); showThumbs(); } })));
-    clear(note); if (P.attach.length && !sees()) note.append('This model can’t see pictures, so it will only get your words. Pick a model marked vision (More, then Models), or start a new chat with one.');
+    clear(thumbs).append(...bag.pics.map((url, i) => h('img', { src: url, title: 'Tap to remove', onclick: () => { bag.pics.splice(i, 1); showThumbs(); } })));
+    clear(note); if (bag.pics.length && !sees()) note.append('This model can’t see pictures, so it will only get your words. Pick a model marked vision (More, then Models), or start a new chat with one.');
   };
   const take = (input) => attempt(async () => {
+    const files = [...input.files]; input.value = ''; let full = false;
     if (!P.models.length) await loadModels();
-    let full = false;
-    for (const f of input.files) { if (P.attach.length < 4) P.attach.push(await smaller(f)); else full = true; }
-    input.value = ''; showThumbs();
+    try { for (const f of files) { const url = bag.pics.length < 4 && (await smaller(f)); if (url && bag.pics.length < 4) bag.pics.push(url); else full = true; } }
+    finally { if (P.chatId === id) drawBag(); }
     if (full) toast('Up to 4 photos in one message.');
   });
   const camera = h('input', { type: 'file', accept: 'image/*', capture: 'environment', hidden: true, onchange: () => take(camera) });
   const pick = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true, onchange: () => take(pick) });
   const docsRow = h('div', { class: 'row', style: { flexWrap: 'wrap' } });
-  const showDocs = () => clear(docsRow).append(...P.docs.map((d, i) => h('button', { class: 'btn sm', dataset: { doc: d.fileId }, title: 'Tap to remove', onclick: () => { P.docs.splice(i, 1); showDocs(); } }, '📄 ' + d.name + ' ✕')));
+  const showDocs = () => clear(docsRow).append(...bag.docs.map((d, i) => h('button', { class: 'btn sm', dataset: { doc: d.fileId }, title: 'Tap to remove', onclick: () => { bag.docs.splice(i, 1); showDocs(); } }, '📄 ' + d.name + ' ✕')));
   const docPick = h('input', { type: 'file', accept: '.txt,.md,.csv,.json,.log,.pdf,.docx,.html,.htm,.xml,.yml,.yaml,.py,.js,.ts,.rtf', hidden: true, onchange: () => attempt(async () => {
     const f = docPick.files[0]; docPick.value = '';
     if (!f) return;
-    if (P.docs.length >= 4) throw new Error('Up to 4 files in one message.');
+    if (bag.docs.length >= 4) throw new Error('Up to 4 files in one message.');
     toast('Sending ' + f.name + '…');
     const r = await upload(f, () => {}, 'sendFile', 'file');
-    P.docs.push({ fileId: r.fileId, name: r.name }); showDocs(); toast(f.name + ' is on your PC and will go with your message.');
+    bag.docs.push({ fileId: r.fileId, name: r.name }); if (P.chatId === id) drawBag();
+    toast(f.name + (P.chatId === id ? ' is on your PC and will go with your message.' : ' is on your PC. It waits in the chat you chose it for.'));
   }) });
   const chips = !P.chat?.taskId || running || off ? null : h('div', { class: 'row', style: { flexWrap: 'wrap' }, dataset: { continueChips: '1' } }, h('span', { class: 'muted' }, 'Continue:'),
-    ...['Shorter', 'More detail', 'Summarize in 3 bullets', 'Run it again with fresh results'].map((t) => h('button', { class: 'btn sm', dataset: { chip: t }, onclick: () => { say.value = t; P.draft[id] = t; say.focus(); } }, t)));
+    ...CHIPS.map((t) => h('button', { class: 'btn sm', dataset: { chip: t }, onclick: () => { const own = say.value.trim(); say.value = P.draft[id] = own && !CHIPS.includes(own) ? t + '\n' + own : t; say.focus(); } }, t)));
   const photoMenu = h('div', { class: 'row' });
   const main = running
     ? h('button', { class: 'btn danger', onclick: () => attempt(() => call('stop', { chatId: id })) }, 'Stop')
-    : h('button', { class: 'btn primary', onclick: () => attempt(async () => {
-      if (!say.value.trim() && !P.attach.length && !P.docs.length) return;
-      main.disabled = true;
-      try {
-        const went = await sendOrHold({ id: newId(), at: Date.now(), chatId: id, fresh: P.chat.fresh, text: say.value, images: P.attach.map((u) => u.split(',')[1]), fileIds: P.docs.map((d) => d.fileId), files: P.docs.map((d) => d.name), model: P.chat.fresh ? P.models[0]?.name : P.chat.auto ? 'auto' : P.chat.model });
-        P.draft[id] = ''; say.value = ''; P.attach = []; P.docs = []; if (went) P.state = await call('state'); await openChat(id, false, '');
-      } finally { main.disabled = false; }
-    }) }, P.away ? 'Send later' : 'Send');
+    : h('button', { class: 'btn primary', dataset: { send: '1' }, disabled: going.has(id), onclick: () => attempt(() => sendFrom(id)) }, P.away ? 'Send later' : 'Send');
   const panel = h('div', { class: 'stack' });
   const create = h('button', { class: 'btn', title: 'Make a picture or video', dataset: { create: '1' }, onclick: () => phoneCreate(id, say.value.trim()) }, '🎨');
   const tools = h('button', { class: 'btn', 'aria-label': 'Connectors for this chat', title: 'Choose which connectors this chat can use', onclick: () => attempt(async () => {
@@ -845,25 +914,9 @@ function composer(running) {
     put(clear(panel), h('div', { class: 'muted' }, list.length ? 'Connectors this chat can use' : 'No connectors are switched on. See Automate, then Tools.'),
       ...list.map((c) => { const b = h('button', { class: 'btn sm' + (c.on ? ' primary' : ''), onclick: () => attempt(async () => { c.on = !c.on; await call('setChatTool', { chatId: id, id: c.id, on: c.on }); b.className = 'btn sm' + (c.on ? ' primary' : ''); b.textContent = c.on ? 'On' : 'Off'; }) }, c.on ? 'On' : 'Off'); return h('div', { class: 'row' }, h('span', { class: 'grow one' }, `${c.icon || ''} ${c.name}`), b); }));
   }) }, '🔌');
-  // dictate: the phone's own speech recognition types into the box; nothing is sent until you press Send
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  let rec = null;
-  const mic = !SR ? null : h('button', { class: 'btn', dataset: { mic: '1' }, title: 'Dictate', onclick: () => {
-    if (rec) { rec.stop(); return; }
-    let base = say.value ? say.value.replace(/\s*$/, ' ') : '';
-    rec = new SR(); rec.lang = navigator.language || 'en-US'; rec.interimResults = true; rec.continuous = false;
-    rec.onresult = (e) => {
-      let said = ''; for (const r of e.results) said += r[0].transcript;
-      say.value = base + said; P.draft[id] = say.value;
-      if (e.results[e.results.length - 1].isFinal) base = say.value.replace(/\s*$/, ' ');
-    };
-    rec.onerror = (e) => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') toast('The microphone is blocked for this page. In Chrome’s menu choose Settings → Site settings → Microphone to allow it.', 'err'); else if (e.error !== 'no-speech' && e.error !== 'aborted') toast('Dictation stopped: ' + e.error, 'err'); };
-    rec.onend = () => { rec = null; mic.classList.remove('listening'); mic.textContent = '🎤'; };
-    mic.classList.add('listening'); mic.textContent = '⏹';
-    try { rec.start(); } catch { rec = null; mic.classList.remove('listening'); mic.textContent = '🎤'; }
-  } }, '🎤');
+  const mic = !SRec() ? null : h('button', { class: 'btn', dataset: { mic: '1' }, title: 'Dictate', onclick: () => dictate(id) }, '🎤');
   clear($('#foot')).append(panel, ...(chips ? [chips] : []), photoMenu, docsRow, thumbs, note, h('div', { class: 'row' }, h('button', { class: 'btn', title: 'Add a photo', onclick: () => { if (photoMenu.children.length) return clear(photoMenu); put(photoMenu, h('button', { class: 'btn sm', onclick: () => { clear(photoMenu); camera.click(); } }, '📷 Take a photo'), h('button', { class: 'btn sm', onclick: () => { clear(photoMenu); pick.click(); } }, '🖼 Choose photos'), P.away ? null : h('button', { class: 'btn sm', dataset: { sendfile: '1' }, onclick: () => { clear(photoMenu); docPick.click(); } }, '📄 Send a file')); } }, '+'), ...(off ? [] : [create, tools]), ...(mic ? [mic] : []), ...(running || off ? [] : [talkButton(id)]), main), h('div', { style: { marginTop: '8px' } }, say), pick, camera, docPick);
-  showThumbs(); showDocs();
+  drawBag = () => { showThumbs(); showDocs(); }; drawBag(); drawMic();
 }
 
 // ---------------- post queue ----------------
@@ -883,8 +936,8 @@ async function showStats(it, i, t) {
     r.usual != null ? h('div', { class: 'muted' }, r.views >= r.usual * 1.2 ? `Above your usual (about ${r.usual.toLocaleString()} views).` : r.views <= r.usual * 0.8 ? `Below your usual (about ${r.usual.toLocaleString()} views). It may still be picking up.` : `About your usual (${r.usual.toLocaleString()} views).`) : h('div', { class: 'muted' }, 'Not enough older videos to compare with.'));
 }
 async function viewQueue() {
-  const q = await attempt(() => call('queue'));
-  if (!q || P.tab !== 'queue') return;
+  const was = P.editing, q = await attempt(() => call('queue'));
+  if (!q || P.tab !== 'queue' || (P.editing && !was)) return; // a new post was begun meanwhile
   P.editing = false;
   const main = frame('Post queue', { action: q.accounts.length ? h('button', { class: 'btn primary sm', onclick: () => newPost(q.accounts) }, 'New post') : null });
   put(main, q.accounts.length || q.items.length ? h('div', { class: 'card' + (q.paused ? ' ask' : '') }, h('div', { class: 'row' }, h('b', { class: 'grow' }, q.paused ? 'Posting is paused' : 'Posting is on'),
@@ -957,7 +1010,7 @@ function fieldsOf(a, was = {}) {
 async function newPost(accounts, clip) {
   const last = clip?.waits ? P.lastPost : null;
   P.editing = true;
-  if (!P.models.length) await loadModels();
+  if (!P.models.length) await loadModels(); if (P.tab !== 'queue') return;
   const main = frame('New post', { back: viewQueue });
   let uploadId = '', name = '', made = '';
   const note = h('div', { class: 'muted' }, 'Choose a video from your phone.');
@@ -1166,6 +1219,7 @@ async function askBlanks(t) {
   return v;
 }
 async function viewModels() {
+  if (P.tab !== 'models') return; // something that took its time is done, and another page is open
   frame('Models').append(h('div', { class: 'muted' }, 'Asking your PC…'));
   const [models, colibri] = await Promise.all([attempt(() => call('models')), attempt(() => call('colibri'))]);
   if (!models || P.tab !== 'models') return;
@@ -1234,6 +1288,8 @@ function viewPhone() {
     h('button', { class: 'btn danger', style: { marginTop: '16px' }, onclick: async () => { if (await confirmBox('Unpair this phone?', 'You will need a new code from the PC to use it again.', 'Unpair', true)) forget(); } }, 'Unpair this phone'));
 }
 
+// how much of the screen the box and the tabs take at the bottom: short messages show above them
+{ const below = new ResizeObserver(() => document.documentElement.style.setProperty('--below', $('#foot').offsetHeight + $('#tabs').offsetHeight + 'px')); below.observe($('#foot')); below.observe($('#tabs')); }
 document.addEventListener('click', (e) => { const a = e.target.closest('a[data-ext]'); if (a) { e.preventDefault(); window.open(a.href, '_blank', 'noopener'); } });
 
 if (P.token) (async () => {

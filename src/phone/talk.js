@@ -33,7 +33,7 @@ const Talk = {
   on: null, // { id, phase, el, ... } while the screen is open
   start(id) {
     if (Talk.on || !SRec() || !canSpeak) return;
-    speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(' ')); // a phone only allows sound that began with a tap
+    endEar(); speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(' ')); // a phone only allows sound that began with a tap
     const orb = h('button', { class: 'orb', dataset: { orb: '1' }, onclick: () => Talk.tap() }), state = h('div', { class: 'state', 'aria-live': 'polite' }), said = h('div', { class: 'said' }), asks = h('div');
     const el = h('div', { class: 'talk', role: 'dialog', dataset: { talk: '1' } }, h('div', { class: 'row' }, h('b', { class: 'grow one' }, P.chat?.title || 'Talk'), h('button', { class: 'btn sm', dataset: { talkEnd: '1' }, onclick: () => Talk.stop() }, 'End')),
       orb, state, said, asks, h('div', { class: 'muted', style: { textAlign: 'center' } }, 'Tap the circle to interrupt or to speak. Say “stop listening” to end. Your phone turns speech into text, and on many phones Google or Apple does that online. The model itself runs on your PC.'));

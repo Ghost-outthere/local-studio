@@ -39,6 +39,11 @@ function meta(force) {
   return m;
 }
 
+// Does it go back to a photo or a video of the user's own? Then it can show somebody real. The app gives its own files long random names
+function isReal(file, n = 0) {
+  file = plain(file); const i = fresh([file]).get(file);
+  return /^photo-/.test(file) || (i ? i.op === 'clip' || (!!i.source && n < 30 && isReal(i.source, n + 1)) : !/^[0-9a-f]{8}-[0-9a-f-]{27}\./i.test(file));
+}
 // something made a moment ago is not in the remembered map yet, so look again rather than say its request is unknown
 function fresh(names) {
   const m = meta(), now = Date.now();
@@ -102,4 +107,20 @@ async function remove(file, trash) {
   return true;
 }
 
-module.exports = { about, note, keep, list, setFav, thumb, remove, KIND, plain, meta, dir };
+// a picture of the user's own, copied into the images folder so that ComfyUI can work on it
+function own(data, name) {
+  const buf = Buffer.from(String(data || '').replace(/^data:[^,]*,/, ''), 'base64');
+  if (buf.length > 40 * 1024 * 1024) throw new Error('That picture is too large (40 MB at most).');
+  const file = `photo-${name || require('crypto').createHash('sha256').update(buf).digest('hex').slice(0, 24)}.jpg`; // the same picture is copied once
+  if (!name && fs.existsSync(path.join(dir(), file))) return { file };
+  let img = require('electron').nativeImage.createFromBuffer(buf);
+  if (img.isEmpty()) throw new Error('That file is not a picture A. I. Studio can read. Use a PNG or JPEG.');
+  const s = img.getSize(), big = Math.max(s.width, s.height);
+  if (big > 2048) img = img.resize(s.width >= s.height ? { width: 2048 } : { height: 2048 });
+  fs.mkdirSync(dir(), { recursive: true }); fs.writeFileSync(path.join(dir(), file), img.toJPEG(93));
+  return { file };
+}
+// the picture a chat is about now, or the one a request counts (“the first picture”); waiting: see album.js. fromChat: as a file in the images folder
+const meant = (chat, text, waiting) => require('./album').current(chat, (f) => KIND(plain(f)) === 'image' && fs.existsSync(path.join(dir(), plain(f))), text, waiting);
+function fromChat(chat, text, waiting) { const p = meant(chat, text, waiting); return p && { file: p.file ? plain(p.file) : own(p.b64).file }; }
+module.exports = { own, meant, fromChat, isReal, about, note, keep, list, setFav, thumb, remove, KIND, plain, meta, dir };

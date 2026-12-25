@@ -73,8 +73,7 @@ async function extract(file) {
     return (await pdf(new Uint8Array(buf))).text;
   }
   if (ext === '.docx') return (await require('mammoth').extractRawText({ buffer: buf })).value;
-  if (buf.subarray(0, 4096).includes(0)) throw new Error('looks like a binary file');
-  const t = buf.toString('utf8');
+  const t = require('./textfile').decode(buf)?.text; if (t === undefined) throw new Error('looks like a binary file');
   return ext === '.html' || ext === '.htm' ? stripHtml(t) : t;
 }
 

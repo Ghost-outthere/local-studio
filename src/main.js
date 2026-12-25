@@ -258,7 +258,7 @@ handle('compare:run', ({ runId, prompt, models }) => {
         if (part.done) final = part;
       }
       const genMs = (final?.eval_duration || 0) / 1e6; loadMs += Math.round((final?.load_duration || 0) / 1e6);
-      send('compare:event', { runId, i, type: 'done', content, stats: { tokens: final?.eval_count || 0, tps: genMs > 0 ? +((final.eval_count || 0) / (genMs / 1000)).toFixed(1) : 0, loadMs, firstMs: tFirst ? Math.max(0, tFirst - t0 - loadMs) : 0, totalMs: Date.now() - t0 } });
+      send('compare:event', { runId, i, type: 'done', content, stats: { tokens: final?.eval_count || 0, tps: genMs > 0 && final.eval_count > 1 ? +(final.eval_count / (genMs / 1000)).toFixed(1) : 0, loadMs, firstMs: tFirst ? Math.max(0, tFirst - t0 - loadMs) : 0, totalMs: Date.now() - t0 } });
     } catch (e) {
       send('compare:event', { runId, i, type: ac.signal.aborted ? 'stopped' : 'error', text: String(e.message || e) });
     }
@@ -293,7 +293,7 @@ handle('stats:usage', () => {
       const name = m.model || c.model || 'unknown';
       const e = per.get(name) || { model: name, replies: 0, tokens: 0, tpsSum: 0, tpsN: 0, genMs: 0, last: 0 };
       e.replies++; e.tokens += m.stats.tokens || 0; e.genMs += m.stats.totalMs || 0; e.last = Math.max(e.last, m.ts || 0);
-      if (m.stats.tps > 0) { e.tpsSum += m.stats.tps; e.tpsN++; }
+      if (m.stats.tps > 0 && m.stats.tokens / m.stats.tps > 0.05) { e.tpsSum += m.stats.tps; e.tpsN++; } // older versions noted up to 360,000 tokens a second for a tool request, which comes in one piece
       per.set(name, e);
       replies++; tokens += m.stats.tokens || 0;
       const d = new Date(m.ts || 0); const key = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
@@ -608,7 +608,7 @@ handle('image:generate', ({ chatId, msgId, prompt, negative, width, height, seed
   if (!chat) throw new Error('Chat not found');
   if (runs.has(chatId)) throw new Error('This chat is already generating.');
   prompt = String(prompt || '').trim(); paint = op === 'edit' ? mask.check(paint) || undefined : undefined;
-  if (op) { source = galleryMod.plain(source); kind = ['animate', 'continue'].includes(op) ? 'video' : 'image'; checkSource(op, source); if (op === 'edit' && !prompt && !paint) throw new Error('Say what to change.'); }
+  if (op) { source = galleryMod.plain(source); kind = ['animate', 'continue'].includes(op) ? 'video' : 'image'; checkSource(op, source); if (op === 'edit' && !prompt && !paint) throw new Error('Say what to change.'); comfy.allowed({ op, source, prompt }); }
   else if (!prompt) throw new Error('Describe what you want after /image or /video.');
   count = !op && kind !== 'video' && Number(count) === 4 ? 4 : undefined; // four versions to choose from
   cast = Array.isArray(cast) ? cast.slice(0, 100).map(String) : undefined; // only these of your characters; without it, everybody who is named
@@ -824,8 +824,9 @@ handle('chats:branch', ({ id, msgId }) => {
   const i = src.messages.findIndex((m) => m.id === msgId);
   if (i < 0) throw new Error('Message not found');
   const msgs = JSON.parse(JSON.stringify(src.messages.slice(0, i + 1)));
-  // the branch keeps everything that shapes a reply: model, instructions, documents, tools, project and model settings
-  const kept = Object.fromEntries(['model', 'auto', 'system', 'library', 'toolsOff', 'think', 'project', 'temperature', 'numCtx'].filter((k) => src[k] !== undefined).map((k) => [k, JSON.parse(JSON.stringify(src[k]))]));
+  // the branch keeps everything that shapes a reply: model, instructions, documents, tools, project and model settings, and how the chat is
+  // cut and dated, so that the model can go on from what it has read already
+  const kept = Object.fromEntries(['model', 'auto', 'system', 'library', 'toolsOff', 'think', 'project', 'temperature', 'numCtx', 'clock', 'short', 'summary'].filter((k) => src[k] !== undefined).map((k) => [k, JSON.parse(JSON.stringify(src[k]))]));
   const c = store.createChat({ ...kept, title: 'Branch: ' + src.title.slice(0, 44), messages: msgs });
   send('chats:changed');
   return c;
@@ -1643,18 +1644,9 @@ handle('image:edit', async ({ chatId, file, op, prompt, preset, paint, cast }) =
   return { chatId: id };
 });
 // a photo of your own, copied into the images folder so it can be worked on
-handle('image:import', ({ data }) => {
-  const buf = Buffer.from(String(data || '').replace(/^data:[^,]*,/, ''), 'base64');
-  if (buf.length > 40 * 1024 * 1024) throw new Error('That picture is too large (40 MB at most).');
-  let img = nativeImage.createFromBuffer(buf);
-  if (img.isEmpty()) throw new Error('That file is not a picture A. I. Studio can read. Use a PNG or JPEG.');
-  const s = img.getSize(), big = Math.max(s.width, s.height);
-  if (big > 2048) img = img.resize(s.width >= s.height ? { width: 2048 } : { height: 2048 });
-  const file = `photo-${store.uid()}.jpg`;
-  fs.mkdirSync(galleryMod.dir(), { recursive: true });
-  fs.writeFileSync(path.join(galleryMod.dir(), file), img.toJPEG(93));
-  return { file };
-});
+handle('image:import', ({ data }) => galleryMod.own(data, store.uid()));
+// the picture a chat is about, as a file that can be worked on; image: one that is attached but not sent yet
+handle('chat:picfile', ({ chatId, image, text }) => { const r = image ? galleryMod.own(image) : galleryMod.fromChat(store.getChat(chatId), text, true); if (!r) throw new Error(text ? 'This chat has no such picture.' : 'That picture is no longer on the PC.'); return r; });
 handle('gallery:list', (a) => galleryMod.list(a || {}));
 const smallPic = async (file, width) => (galleryMod.KIND(galleryMod.plain(file)) === 'video' ? clips.poster(file, width).catch(() => null) : galleryMod.thumb(file, width));
 handle('gallery:thumb', async ({ file, width }) => { const b = await smallPic(file, width === 480 ? 480 : 240); return b ? 'data:image/jpeg;base64,' + b.toString('base64') : null; });

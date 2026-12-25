@@ -72,9 +72,9 @@ function makeModal(start = '') {
   modal({ title: 'Make a picture or video', body: h('div', { style: { display: 'grid', gap: '10px' } }, say, who.el, h('div', { class: 'row', style: { gap: '8px' } }, kind, shape, count)), buttons: [{ label: 'Cancel' }, { label: 'Make it', primary: true, onclick: async () => {
     if (!say.value.trim()) { toast('Describe it first.', 'err'); return false; }
     if (S.settings.comfyEnabled === false) { toast('ComfyUI is turned off in Settings.', 'err'); return false; }
-    const c = await api('chats:create', { model: S.settings.defaultModel || S.settings.recentModels?.[0] || chatModels()[0]?.name || '' }), [w, ht] = shape.value.split('x').map(Number);
+    const from = S.moves, c = await api('chats:create', { model: S.settings.defaultModel || S.settings.recentModels?.[0] || chatModels()[0]?.name || '' }), [w, ht] = shape.value.split('x').map(Number);
     await api('image:generate', { chatId: c.id, prompt: say.value.trim(), kind: kind.value, cast: who.ids(), ...(kind.value === 'image' ? { width: w, height: ht, count: Number(count.value) } : {}) });
-    await refreshChats(); await openChat(c.id);
+    await openMade(from, c.id);
   } }] });
 }
 

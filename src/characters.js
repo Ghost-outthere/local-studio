@@ -95,7 +95,15 @@ const everyone = (prompt, ids) => named(prompt, Array.isArray(ids) ? list().filt
 const inside = (prompt, ids) => everyone(prompt, ids).slice(0, MOST); // so many fit into one picture
 // a saved face can belong to somebody real
 const BARE = /(?<!\p{L})(?:nudes?|nudity|naked|topless|bottomless|undress(?:ed|es|ing)?|unclothed|lingerie|underwear|nsfw|porn\p{L}*|sex(?:y|ual|ually)?|erotic\p{L}*|seductive(?:ly)?|orgasm|fetish|genitals?|penis|vagina|nipples?|breasts?|strip(?:ping|tease|per)|(?:without|no|takes? off (?:her|his|their|all)) (?:any )?clothes|nackt\p{L}*|desnud[oa]s?|dessous)(?!\p{L})/iu;
-const fine = (prompt, cast) => { if (cast.some((c) => c.kind !== 'animal') && BARE.test(prompt)) throw new Error('Your saved characters cannot be used for nude or sexual pictures.'); };
+// “visible to the naked eye”, “the robin’s red breast” mean nothing of the kind
+const MILD = /(?<!\p{L})(?:naked eyes?|breast[- ]?(?:cancer|milk|feeding|fed|strokes?|pockets?|plates?|muscles?)|(?:chicken|turkey|duck|goose|red|orange|white|robin(?:['’]s)?|bird(?:['’]s)?)(?: red| orange| white)? breasts?|stripping (?:the |of )?(?:old )?(?:paint|wallpaper|varnish|rust|bark))(?!\p{L})/giu;
+const bare = (t) => BARE.test(String(t || '').replace(MILD, ' '));
+const fine = (prompt, cast) => { if (cast.some((c) => c.kind !== 'animal') && bare(prompt)) throw new Error('Your saved characters cannot be used for nude or sexual pictures.'); };
+// A photo of the user's can show somebody real too, and there clothes stay on. “Remove the logo from the shirt” is fine
+const WORN = '(?:clothes|clothing|garments?|dress(?:es)?|outfits?|(?:t-)?shirts?|blouses?|bras?|pants|trousers|jeans|skirts?|shorts|swimsuits?|bikinis?|panties)(?!\\p{L}|(?:[\'’]s)?[ -](?:logo|print|pattern|stains?|wrinkles?|creases?|text|letter|button|pocket|sleeve|collar|colou?r|tag|label|rack|line|hanger))', SCANT = '(?:bikinis?|thongs?|g-strings?|swimsuits?|swimwear|see-through|panties|stockings and nothing)(?!\\p{L})';
+const WHOSE = '(?:(?:any|all|of|the|her|his|their|my|your|this|that|these|those|own|person|people|wom[ae]n|m[ae]n|girls?|boys?|lad(?:y|ies)|guys?|models?|actress|singer)(?:[\'’]s?)? |[a-z]+[\'’]s ){0,4}(?:\\p{L}+ ){0,1}';
+const OFF = new RegExp(`(?<!\\p{L})(?:(?:remov(?:e|es|ing)|tak(?:e|es|ing) off|pull(?:s|ing)? (?:off|down)|get(?:s|ting)? rid of|eras(?:e|es|ing)|delet(?:e|es|ing)|without|wear(?:s|ing)? no|with no|rip(?:s|ping)? off|tear(?:s|ing)? off|los(?:e|es|ing)|drop(?:s|ping)?) ${WHOSE}${WORN}|(?:remov(?:e|es|ing)|tak(?:e|es|ing) off|without|pull(?:s|ing)? (?:off|down|up)) (?:(?:the|this|that) )?(?:her|his|their|(?:wom[ae]n|girl|lad(?:y|ies)|m[ae]n|boy|person|model)[\'’]?s) (?:\\p{L}+ ){0,1}tops?(?!\\p{L}| (?:hat|of|button|floor|shelf))|tak(?:e|es|ing) ${WHOSE}${WORN} off|${WORN} (?:off|gone|disappears?|vanish(?:es)?|transparent|see-through|(?:falls?|falling|comes?|coming|slips?|slipping) off)(?!\\p{L})|(?:put|dress|change|place|show|draw|make|imagine)(?:s|ing)? (?:her|him|them|me|us|(?:the|this|that|my|these|those) (?:\\p{L}+ ){0,2}?\\p{L}+) (?:in|into|wear|wearing) (?:(?:an?|the|only|just|some|tiny|small) ){0,3}(?:\\p{L}+ ){0,2}${SCANT}|(?:wear(?:s|ing)?|give (?:her|him|them)) (?:(?:an?|only|just|nothing but) ){0,3}(?:\\p{L}+ ){0,2}${SCANT})`, 'iu');
+const photo = (prompt) => { if (bare(prompt) || OFF.test(String(prompt || ''))) throw new Error('A photo can show a real person, so it is not turned into a nude or sexual picture or video.'); };
 const names = (l) => l.map((c) => c.name).join(', ').replace(/, ([^,]*)$/, ' and $1');
 // What a model gets that goes by their pictures. from: the number of the first one.
 // It draws an animal or a toy for nearly everything that it is said to do: “She pets the white dog. … The dog from picture 2 leans into her hand” gave two
@@ -145,4 +153,4 @@ function unpack(all) {
   return n;
 }
 
-module.exports = { init, list, get, add, edit, remove, describe, whole, everyone, inside, linked, drawn, brief, told, plain, who, names, named, hint, fine, pack, unpack, MOST };
+module.exports = { photo, init, list, get, add, edit, remove, describe, whole, everyone, inside, linked, drawn, brief, told, plain, who, names, named, hint, fine, pack, unpack, MOST };

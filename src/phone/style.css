@@ -49,7 +49,7 @@ input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); }
 .ask pre { white-space: pre-wrap; max-height: 180px; overflow: auto; background: var(--code); border-radius: 8px; padding: 8px; font-size: 0.75rem; }
 .asks { display: grid; gap: 4px; margin: 8px 0; font-size: 0.8125rem; } .asks pre { margin: 0 0 6px; overflow-wrap: anywhere; }
 .thumbs { display: flex; gap: 8px; margin-bottom: 8px; } .thumbs img { height: 56px; border-radius: 8px; }
-.toast { position: fixed; left: 12px; right: 12px; bottom: 90px; background: var(--panel2); border: 1px solid var(--border); border-radius: 12px; padding: 12px; z-index: 90; }
+.toast { position: fixed; left: 12px; right: 12px; bottom: calc(var(--below, 78px) + 12px); /* above the box, whose words it may be about */ background: var(--panel2); border: 1px solid var(--border); border-radius: 12px; padding: 12px; z-index: 90; }
 .toast.err { border-color: var(--danger); color: var(--text); }
 .toast.out { opacity: 0; transition: opacity .4s; }
 .backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: grid; place-items: center; padding: 16px; z-index: 80; }
