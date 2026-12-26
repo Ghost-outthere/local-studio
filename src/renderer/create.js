@@ -91,7 +91,7 @@ const videoButtons = (g, { chatId = '', cls = 'btn' } = {}) => [h('button', { cl
 
 const toldButton = (g, go, cls = 'btn') => (g.full ? h('button', { class: cls, dataset: { toldOpen: '1' }, title: TOLD.hint, onclick: () => {
   const say = h('textarea', { rows: 7, value: g.full, dataset: { told: '1' } });
-  modal({ title: TOLD.title, body: h('div', { style: { display: 'grid', gap: '10px' } }, g.prompt ? h('div', {}, TOLD.wrote(g)) : null, say, h('div', { class: 'faint', style: { fontSize: '12.5px' } }, TOLD.note)),
+  modal({ title: TOLD.title, body: h('div', { style: { display: 'grid', gap: '10px' } }, g.prompt ? h('div', {}, TOLD.wrote(g)) : null, say, TOLD.kept(g) ? h('div', { dataset: { toldKept: '1' } }, TOLD.kept(g)) : null, h('div', { class: 'faint', style: { fontSize: '12.5px' } }, TOLD.note)),
     buttons: [{ label: 'Close' }, { label: TOLD.go, primary: true, onclick: async () => { try { if (!say.value.trim()) throw new Error(TOLD.need); await go(say.value.trim()); } catch (e) { toast(cleanErr(e), 'err'); return false; } } }] });
 } }, 'Words…') : null);
 

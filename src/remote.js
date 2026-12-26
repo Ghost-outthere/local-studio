@@ -74,6 +74,7 @@ function revoke(id) {
 
 // ---------------- what the phone sees ----------------
 const clip = (s, n) => (String(s || '').length > n ? String(s).slice(0, n) + '…' : String(s || ''));
+const told = (g) => (g.full ? { full: clip(g.full, 2000), ...(Array.isArray(g.keepOut) ? { keepOut: g.keepOut.slice(0, 8).map((x) => clip(x, 20)) } : {}) } : {}); // what the video model was told (motion.js)
 function message(m) {
   return {
     id: m.id, role: m.role, ts: m.ts, model: m.model, name: m.name,
@@ -85,7 +86,7 @@ function message(m) {
     auto: m.auto || undefined,
     made: m.gen?.map((g) => g.kind || 'picture'),
     source: m.source ? path.basename(String(m.source)) : undefined, making: m.imageRequest ? true : undefined, again: m.ask ? true : undefined,
-    media: m.gen?.filter((g) => g && g.file).slice(0, 8).map((g) => ({ file: path.basename(String(g.file)), kind: g.kind === 'video' ? 'video' : 'image', prompt: clip(g.prompt, 200), w: g.width, h: g.height, ...(g.full ? { full: clip(g.full, 2000) } : {}) })),
+    media: m.gen?.filter((g) => g && g.file).slice(0, 8).map((g) => ({ file: path.basename(String(g.file)), kind: g.kind === 'video' ? 'video' : 'image', prompt: clip(g.prompt, 200), w: g.width, h: g.height, ...told(g) })),
   };
 }
 const shellBlocked = () => !deps.settings().remoteShell;
@@ -242,7 +243,7 @@ const routes = {
   // ---- gallery, making pictures and videos, and the chat doctor ----
   galleryList: async ({ q, kind, fav, offset }) => {
     const r = await deps.call('gallery:list', { q: clip(q, 100), kind: kind === 'image' || kind === 'video' ? kind : '', fav: !!fav, offset: Math.max(0, Number(offset) || 0), limit: 30 });
-    return { total: r.total, favourites: r.favourites, items: r.items.map((g) => ({ file: g.file, kind: g.kind, prompt: clip(g.prompt, 300), w: g.w, h: g.h, secs: g.secs, fav: g.fav, when: g.when, chatId: g.chatId, op: g.op || '', ...(g.full ? { full: clip(g.full, 2000) } : {}), again: g.again && g.op !== 'upscale' })) };
+    return { total: r.total, favourites: r.favourites, items: r.items.map((g) => ({ file: g.file, kind: g.kind, prompt: clip(g.prompt, 300), w: g.w, h: g.h, secs: g.secs, fav: g.fav, when: g.when, chatId: g.chatId, op: g.op || '', ...told(g), again: g.again && g.op !== 'upscale' })) };
   },
   galleryFav: async ({ file, on }) => ({ fav: await deps.call('gallery:fav', { file: need(file, 'The file'), on: !!on }) }),
   galleryDelete: async ({ file }) => { await deps.call('gallery:delete', { file: need(file, 'The file') }); return true; },

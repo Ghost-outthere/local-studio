@@ -828,7 +828,7 @@ function genImages(list, regen) {
 const regenImage = async (g, count) => {
   const said = g.paint ? (g.prompt ? 'Change the painted part: ' + g.prompt : 'Remove the painted part') : g.prompt, id = S.chat.id; // the same words the finished request gets
   begin(id, { content: said, imageRequest: true, videoRequest: g.kind === 'video' });
-  try { await api('image:generate', { chatId: id, prompt: g.prompt, negative: g.negative, width: g.width, height: g.height, kind: g.kind, preset: g.preset, op: g.op, source: g.source, paint: g.paint, full: g.full, count }); } catch (e) { await refused(e, id); }
+  try { await api('image:generate', { chatId: id, prompt: g.prompt, negative: g.negative, width: g.width, height: g.height, kind: g.kind, preset: g.preset, op: g.op, source: g.source, paint: g.paint, full: g.full, keepOut: g.keepOut, count }); } catch (e) { await refused(e, id); }
 };
 
 // a question without an answer: nothing came yet, or the model only got as far as thinking or using a tool

@@ -265,8 +265,8 @@ const BUILTIN = {
         const gpu = require('./gpu'), start = startFrom(from_picture, chat, 'animate', prompt); let did = {};
         const comfy = require('./comfy'), motion = require('./motion'), over = comfy.announce({ kind: 'video', op: start.op, prompt }, { chatId: chat?.id, onProgress: progress }); let v;
         try {
-          const theirs = motion.quotes(prompt, request(chat)), full = start.op ? await motion.write({ ...start, prompt, at: comfy.filePath(start.source), by: chat?.model, always: !theirs, said: theirs ? '' : request(chat), signal, notice }) : '';
-          v = await gpu.withGpu({ chat, notice, signal, label: 'a video job', keep: !require('./backends').owns(chat?.model) }, (d) => { did = d; return comfy.generate({ kind: 'video', prompt, full, negative: negative_prompt || '', ...start }, { signal, onStatus: notice, onProgress: progress, keep: d.kept, chatId: chat?.id }); });
+          const theirs = motion.quotes(prompt, request(chat)), { full, keepOut } = start.op ? await motion.write({ ...start, prompt, at: comfy.filePath(start.source), by: chat?.model, always: !theirs, said: theirs ? '' : request(chat), signal, notice }) : {};
+          v = await gpu.withGpu({ chat, notice, signal, label: 'a video job', keep: !require('./backends').owns(chat?.model) }, (d) => { did = d; return comfy.generate({ kind: 'video', prompt, full, keepOut, negative: negative_prompt || '', ...start }, { signal, onStatus: notice, onProgress: progress, keep: d.kept, chatId: chat?.id }); });
         } finally { over(); }
         return { text: `${start.op ? 'The picture was turned into a video, which is' : 'Video generated and'} shown to the user (${v.secs}s, ${v.width}x${v.height}). Briefly say what you made, and nothing about memory, unloading or ComfyUI. ${gpu.summary(did)}`.trim(), gen: [v] };
       },

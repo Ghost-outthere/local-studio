@@ -6,6 +6,10 @@ const preview = (images) => ({ class_type: 'PreviewImage', inputs: { images } })
 const NEG = 'blurry, distorted, deformed hands, extra fingers, jerky motion, static, low quality, text, watermark';
 const clipOut = (images, fps) => ({ class_type: 'VHS_VideoCombine', inputs: { images, frame_rate: fps, loop_count: 0, filename_prefix: 'LocalStudio', format: 'video/h264-mp4', pix_fmt: 'yuv420p', crf: 19, save_metadata: false, trim_to_audio: false, pingpong: false, save_output: false } });
 const first = (list, re) => list.find((n) => re.test(n));
+// With four steps (cfg 1) the usual negative text is never looked at. WanVideoNAG, a node of ComfyUI-KJNodes, holds the model's attention
+// against it instead, for about 7 % more time: that is how what must not turn up (p.avoid, see motion.js) stays out. Its own usual values,
+// but nag_alpha doubled: with 0.25 people still flashed up for a moment in sped-up clips
+const heeds = (p, v) => !!(p.avoid && v.has.WanVideoNAG), nag = (model) => ({ class_type: 'WanVideoNAG', inputs: { model: [model, 0], conditioning: ['8', 0], nag_scale: 11, nag_alpha: 0.5, nag_tau: 2.5 } });
 const wan = (v, noise) => first(v.gguf, new RegExp(`wan.?2\\.2.*i2v.*${noise}.*(lightx2v|4.?step)`, 'i'));
 
 // Only the painted part: work on a cut-out of the picture (more detail, less memory), keep what is outside the painting, and lay
@@ -121,10 +125,11 @@ const EDITS = [
       4: { class_type: 'VAELoader', inputs: { vae_name: 'Wan2_1_VAE_bf16.safetensors' } },
       5: { class_type: 'ModelSamplingSD3', inputs: { model: ['1', 0], shift: 5 } },
       6: { class_type: 'ModelSamplingSD3', inputs: { model: ['2', 0], shift: 5 } },
-      7: enc(p.prompt, ['3', 0]), 8: enc(p.negative || NEG, ['3', 0]), 9: load(p),
+      7: enc(p.prompt, ['3', 0]), 8: enc(heeds(p, v) ? p.avoid : p.negative || NEG, ['3', 0]), 9: load(p),
+      ...(heeds(p, v) ? { 15: nag('5'), 16: nag('6') } : {}),
       10: { class_type: 'WanImageToVideo', inputs: { positive: ['7', 0], negative: ['8', 0], vae: ['4', 0], width: p.width, height: p.height, length: p.frames, batch_size: 1, start_image: ['9', 0] } },
-      11: { class_type: 'KSamplerAdvanced', inputs: { model: ['5', 0], add_noise: 'enable', noise_seed: p.seed, steps: 4, cfg: 1, sampler_name: 'euler', scheduler: 'simple', positive: ['10', 0], negative: ['10', 1], latent_image: ['10', 2], start_at_step: 0, end_at_step: 2, return_with_leftover_noise: 'enable' } },
-      12: { class_type: 'KSamplerAdvanced', inputs: { model: ['6', 0], add_noise: 'disable', noise_seed: 0, steps: 4, cfg: 1, sampler_name: 'euler', scheduler: 'simple', positive: ['10', 0], negative: ['10', 1], latent_image: ['11', 0], start_at_step: 2, end_at_step: 10000, return_with_leftover_noise: 'disable' } },
+      11: { class_type: 'KSamplerAdvanced', inputs: { model: [heeds(p, v) ? '15' : '5', 0], add_noise: 'enable', noise_seed: p.seed, steps: 4, cfg: 1, sampler_name: 'euler', scheduler: 'simple', positive: ['10', 0], negative: ['10', 1], latent_image: ['10', 2], start_at_step: 0, end_at_step: 2, return_with_leftover_noise: 'enable' } },
+      12: { class_type: 'KSamplerAdvanced', inputs: { model: [heeds(p, v) ? '16' : '6', 0], add_noise: 'disable', noise_seed: 0, steps: 4, cfg: 1, sampler_name: 'euler', scheduler: 'simple', positive: ['10', 0], negative: ['10', 1], latent_image: ['11', 0], start_at_step: 2, end_at_step: 10000, return_with_leftover_noise: 'disable' } },
       13: { class_type: 'VAEDecodeTiled', inputs: { samples: ['12', 0], vae: ['4', 0], tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 8 } },
       14: clipOut(['13', 0], 16),
     }) },
@@ -134,7 +139,7 @@ const EDITS = [
       1: { class_type: 'UNETLoader', inputs: { unet_name: 'wan2.2_ti2v_5B_fp16.safetensors', weight_dtype: 'default' } },
       2: { class_type: 'CLIPLoader', inputs: { clip_name: first(v.clip, /umt5_xxl_fp8/i) || first(v.clip, /umt5_xxl/i), type: 'wan', device: 'default' } },
       3: { class_type: 'VAELoader', inputs: { vae_name: 'wan2.2_vae.safetensors' } },
-      4: load(p), 5: enc(p.prompt, ['2', 0]), 6: enc(p.negative || NEG, ['2', 0]),
+      4: load(p), 5: enc(p.prompt, ['2', 0]), 6: enc([p.negative || NEG, p.avoid].filter(Boolean).join(', '), ['2', 0]),
       7: { class_type: 'Wan22ImageToVideoLatent', inputs: { vae: ['3', 0], width: p.width, height: p.height, length: p.frames, batch_size: 1, start_image: ['4', 0] } },
       8: { class_type: 'ModelSamplingSD3', inputs: { model: ['1', 0], shift: 8 } },
       9: { class_type: 'KSampler', inputs: { model: ['8', 0], seed: p.seed, steps: 20, cfg: 5, sampler_name: 'uni_pc', scheduler: 'simple', positive: ['5', 0], negative: ['6', 0], latent_image: ['7', 0], denoise: 1 } },
@@ -142,7 +147,7 @@ const EDITS = [
       11: clipOut(['10', 0], 24),
     }) },
 ];
-const NODES = ['Flux2Scheduler', 'ReferenceLatent', 'FluxGuidance', 'DualCLIPLoader', 'ImageUpscaleWithModel', 'WanImageToVideo'];
+const NODES = ['Flux2Scheduler', 'ReferenceLatent', 'FluxGuidance', 'DualCLIPLoader', 'ImageUpscaleWithModel', 'WanImageToVideo', 'WanVideoNAG'];
 const OPS = ['edit', 'upscale', 'animate'];
 const CHANGES = [...OPS, 'continue']; // going on with a clip is done by the models that animate a picture
 const MISSING = {

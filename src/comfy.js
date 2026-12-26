@@ -7,7 +7,7 @@ const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const store = require('./store');
 const ollama = require('./ollama');
-const edits = require('./edits'), mask = require('./mask'), characters = require('./characters');
+const edits = require('./edits'), mask = require('./mask'), characters = require('./characters'), motion = require('./motion');
 
 const cfg = () => {
   const s = store.getSettings();
@@ -199,10 +199,11 @@ function recipe(name) {
   if (/turbo|lightning|lcm|hyper/i.test(name)) return { steps: 6, cfg: 2, sampler: 'euler_ancestral', scheduler: 'normal' };
   return { steps: 25, cfg: 7, sampler: 'dpmpp_2m', scheduler: 'karras' };
 }
+let noList = false; // the node that keeps things out of a clip made one fail that worked without it: it is left alone until the app starts again
 async function available() {
   const v = await inventory();
   const [sd3, up, ...known] = await Promise.all(['EmptySD3LatentImage', 'UpscaleModelLoader', ...edits.NODES].map(nodeInfo));
-  v.sd3Latent = !!sd3; v.upscale = listOf(up, 'model_name'); v.has = Object.fromEntries(edits.NODES.map((n, i) => [n, !!known[i]]));
+  v.sd3Latent = !!sd3; v.upscale = listOf(up, 'model_name'); v.has = Object.fromEntries(edits.NODES.map((n, i) => [n, !!known[i]])); if (noList) v.has.WanVideoNAG = false;
   const all = [...PRESETS.filter((x) => x.ok(v)), ...v.ckpt.filter((n) => !/3d|trellis|triposr|hunyuan3d/i.test(n)).map(ckptPreset)];
   return { v, all, ed: edits.EDITS.filter((x) => x.ok(v)) };
 }
@@ -316,7 +317,7 @@ async function repaint(pr, v, { prompt, seed, src, paint }) {
 }
 // said before anything is loaded: not everything is done with a photo that somebody real can be on
 const allowed = ({ op, source, prompt }) => { if (op && op !== 'upscale' && prompt && require('./gallery').isReal(source)) characters.photo(prompt); };
-async function make({ kind = 'image', op = '', source = '', prompt, full = '', negative = '', width, height, steps, seed, preset, frames, secs, still, paint, cast: only }, { signal, onStatus, keep, tell } = {}) {
+async function make({ kind = 'image', op = '', source = '', prompt, full = '', keepOut, negative = '', width, height, steps, seed, preset, frames, secs, still, paint, cast: only }, { signal, onStatus, keep, tell } = {}) {
   const c = cfg();
   if (!c.enabled) throw new Error('ComfyUI is turned off in Settings.');
   prompt = String(prompt || '').trim();
@@ -326,6 +327,7 @@ async function make({ kind = 'image', op = '', source = '', prompt, full = '', n
   paint = op === 'edit' ? mask.check(paint) : null;
   if (!prompt && op !== 'upscale' && !paint) throw new Error('Describe what you want.');
   full = op === 'animate' ? String(full || '').trim() : ''; // the same wish, written out for the video model (motion.js)
+  const avoid = full ? motion.unwanted(keepOut, full) : ''; // and what must not turn up
   for (const words of [prompt, full]) allowed({ op, source, prompt: words });
   const isVideo = op ? op === 'animate' : kind === 'video';
   const t0 = Date.now();
@@ -359,17 +361,24 @@ async function make({ kind = 'image', op = '', source = '', prompt, full = '', n
   if (op) ({ width: w, height: h } = edits.fit(op, src, pr));
   // with a character, a change is told like this: the picture to change comes first, theirs after it
   const shown = async () => [...(op ? [src.image] : []), ...(await Promise.all(cast.map(async (x) => (await lend(characters.get(x.id).file)).image)))], said = () => (op ? `${characters.drawn(text, cast, 2).replace(/[.\s]*$/, '.')} Everything else stays as it is in picture 1.` : characters.drawn(text, cast));
-  const wf = paint ? await repaint(pr, v, { prompt: cast.length ? characters.plain(text, cast) : prompt, seed, src, paint }) : pr === by ? by.cast({ prompt: said(), width: w, height: h, seed, images: await shown() }, v) : pr.build({ prompt: full || (!cast.length ? prompt : isVideo ? bare(text) : characters.plain(text, cast)), negative, width: w, height: h, steps, seed, frames: nFrames, image: src?.image }, v);
+  const plan = (list) => pr.build({ prompt: full || (!cast.length ? prompt : isVideo ? bare(text) : characters.plain(text, cast)), negative, avoid: list, width: w, height: h, steps, seed, frames: nFrames, image: src?.image }, v);
+  const held = (x) => !!avoid && Object.values(x).some((n) => String(n.inputs?.text || '').endsWith(avoid)); // whether the list got into it
+  let wf = paint ? await repaint(pr, v, { prompt: cast.length ? characters.plain(text, cast) : prompt, seed, src, paint }) : pr === by ? by.cast({ prompt: said(), width: w, height: h, seed, images: await shown() }, v) : plan(avoid);
   onStatus?.(op === 'upscale' ? `Making it larger (${w}×${h})…` : op === 'edit' ? `Changing ${paint ? 'the painted part' : 'the picture'} with ${pr.label}${by ? ` and ${who}` : ''}…` : isVideo
     ? `Making a ${(nFrames / pr.fps).toFixed(1)}s video with ${pr.label} (${w}×${h})… this can take 10–30 minutes on a graphics card with limited memory. You can keep using A. I. Studio meanwhile.`
     : `${pr === by ? `Drawing ${who}` : 'Generating'} with ${pr.label} (${w}×${h})… the first image also loads the model, which can take a while.`);
-  const outs = await carryOut(wf, { signal, tell, what: isVideo ? 'video' : 'image', minutes: isVideo ? 90 : 25, every: isVideo ? 2500 : 900 });
+  const go = () => carryOut(wf, { signal, tell, what: isVideo ? 'video' : 'image', minutes: isVideo ? 90 : 25, every: isVideo ? 2500 : 900 });
+  const outs = await go().catch(async (e) => {
+    if (signal?.aborted || !/^ComfyUI (?:failed|rejected)/.test(e.message) || !Object.values(wf).some((n) => n.class_type === 'WanVideoNAG')) throw e;
+    onStatus?.('ComfyUI could not make it with the list of things that must not turn up. Making it without the list…');
+    wf = plan(''); const made = await go(); noList = true; return made;
+  });
   const im = isVideo ? outs.flatMap((o) => o.gifs || o.videos || [])[0] : outs.flatMap((o) => o.images || [])[0];
   if (!im) throw new Error('ComfyUI finished but returned no ' + (isVideo ? 'video' : 'image') + '.');
   const file = crypto.randomUUID() + (isVideo ? '.mp4' : '.png');
   fs.writeFileSync(path.join(imgDir(), file), await fetchOut(im));
   if (c.free && !keep) freeModels().catch(() => {}); // a warm session keeps the model for the next picture
-  return { file, kind: isVideo ? 'video' : 'image', prompt, negative, width: w, height: h, seed, preset: pr.id, label: pr.label + (!cast.length || op === 'animate' ? '' : by || isVideo ? `, with ${who}` : `, ${who} only from the description`), checkpoint: pr.ckpt || pr.label, frames: isVideo ? nFrames : undefined, secs: isVideo ? +(nFrames / pr.fps).toFixed(1) : undefined, ms: Date.now() - t0, ...(op ? { op: asked, source: path.basename(source) } : {}), ...(full ? { full } : {}), ...(paint ? { paint, width: src.width, height: src.height } : {}), ...(Array.isArray(only) ? { cast: only } : {}) };
+  return { file, kind: isVideo ? 'video' : 'image', prompt, negative, width: w, height: h, seed, preset: pr.id, label: pr.label + (!cast.length || op === 'animate' ? '' : by || isVideo ? `, with ${who}` : `, ${who} only from the description`), checkpoint: pr.ckpt || pr.label, frames: isVideo ? nFrames : undefined, secs: isVideo ? +(nFrames / pr.fps).toFixed(1) : undefined, ms: Date.now() - t0, ...(op ? { op: asked, source: path.basename(source) } : {}), ...(full ? { full, ...(Array.isArray(keepOut) && held(wf) ? { keepOut: motion.barred(keepOut, full) } : {}) } : {}), ...(paint ? { paint, width: src.width, height: src.height } : {}), ...(Array.isArray(only) ? { cast: only } : {}) };
 }
 // hands a workflow to ComfyUI, follows it, and waits for what it made
 async function carryOut(wf, { signal, tell, what = 'image', minutes = 25, every = 900 }) {

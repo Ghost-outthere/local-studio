@@ -117,7 +117,7 @@ function toldSheet(g, chatId) {
     if (!say.value.trim()) throw new Error(TOLD.need); go.disabled = true; const from = P.moves;
     try { const r = await call('galleryAgain', { file: g.file, chatId: chatId || '', full: say.value.trim() }); document.querySelectorAll('[role=dialog]').forEach((x) => (x._close ? x._close() : x.remove())); toast('Started. A clip takes several minutes, and your phone will tell you.'); await askState(); await openMade(from, r.chatId); } finally { go.disabled = false; }
   }) }, TOLD.go);
-  put(back, h('div', { class: 'row' }, h('b', { class: 'grow' }, TOLD.title), h('button', { class: 'btn sm', onclick: () => back.remove() }, 'Cancel')), g.prompt ? h('div', {}, TOLD.wrote(g)) : null, say, h('div', { class: 'muted' }, TOLD.note), go);
+  put(back, h('div', { class: 'row' }, h('b', { class: 'grow' }, TOLD.title), h('button', { class: 'btn sm', onclick: () => back.remove() }, 'Cancel')), g.prompt ? h('div', {}, TOLD.wrote(g)) : null, say, TOLD.kept(g) ? h('div', { dataset: { toldKept: '1' } }, TOLD.kept(g)) : null, h('div', { class: 'muted' }, TOLD.note), go);
   document.body.append(back);
 }
 async function editSheet(g, op, chatId) {
