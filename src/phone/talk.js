@@ -107,7 +107,7 @@ const Talk = {
     else if (e.kind === 'assistant' || e.kind === 'tool') Talk.speak(true);
     else if (e.kind === 'progress' && t.phase === 'wait') t.state.textContent = [l?.progress?.stage, l?.progress?.pct ? l.progress.pct + '%' : ''].filter(Boolean).join(' ') || 'Working…';
     else if (e.kind === 'error') t.failed = e.message;
-    else if (e.kind === 'done' || e.kind === 'stopped') Talk.finish();
+    else if (e.kind === 'done' || e.kind === 'stopped') { if (e.paused) t.text += ' I have paused. Say continue, and I go on.'; Talk.finish(); }
   },
   async finish() {
     const t = Talk.on; if (!t || t.over) return;

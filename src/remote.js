@@ -79,7 +79,7 @@ function message(m) {
   return {
     id: m.id, role: m.role, ts: m.ts, model: m.model, name: m.name,
     content: m.role === 'tool' ? clip(m.content, 1500) : m.content || '',
-    thinking: m.thinking ? clip(m.thinking, 4000) : undefined, stopped: m.stopped || undefined, warning: m.warning || undefined,
+    thinking: m.thinking ? clip(m.thinking, 4000) : undefined, stopped: m.stopped || undefined, paused: m.paused || undefined, warning: m.warning || undefined,
     calls: m.tool_calls?.map((t) => t.name),
     pictures: m.images?.length || undefined,
     files: m.files?.map((f) => f.name),
@@ -590,7 +590,7 @@ function event(channel, p) {
   if (channel === 'chat:event' && phoneRuns.has(p.chatId)) {
     const began = phoneRuns.get(p.chatId); // chat titles come from what was typed, so they are not sent
     if (p.type === 'error') { phoneRuns.delete(p.chatId); alert('replies', 'A reply failed', 'Tap to open the chat.', { chatId: p.chatId, urgent: true }); }
-    else if (p.type === 'done' || p.type === 'stopped') { phoneRuns.delete(p.chatId); if (p.type === 'done' && Date.now() - began > 15000) alert('replies', 'Your reply is ready', 'Tap to open the chat.', { chatId: p.chatId }); }
+    else if (p.type === 'done' || p.type === 'stopped') { phoneRuns.delete(p.chatId); if (p.paused) alert('replies', 'Your chat has paused', 'Tap to open it and continue.', { chatId: p.chatId }); else if (p.type === 'done' && Date.now() - began > 15000) alert('replies', 'Your reply is ready', 'Tap to open the chat.', { chatId: p.chatId }); }
   }
   if (channel === 'clips:event') {
     out = { type: 'clip', ...p };
@@ -618,7 +618,7 @@ function event(channel, p) {
     if (l && p.type === 'progress') { l.progress = { pct: p.pct, eta: p.eta, stage: p.stage }; if (p.about) l.about = clip(p.about, 120); }
     if (l && (p.type === 'assistant' || p.type === 'tool')) { l.content = ''; l.thinking = ''; l.status = ''; l.progress = null; }
     if (p.type === 'done' || p.type === 'stopped') live.delete(id);
-    out = { type: 'chat', chatId: id, kind: p.type, content: p.content, thinking: p.thinking, fresh: p.fresh, text: p.text, ...(p.type === 'progress' ? { progress: { pct: p.pct, eta: p.eta, stage: p.stage }, about: p.about ? clip(p.about, 120) : undefined } : {}), message: p.type === 'error' ? p.message : undefined };
+    out = { type: 'chat', chatId: id, kind: p.type, content: p.content, thinking: p.thinking, fresh: p.fresh, text: p.text, paused: p.paused, ...(p.type === 'progress' ? { progress: { pct: p.pct, eta: p.eta, stage: p.stage }, about: p.about ? clip(p.about, 120) : undefined } : {}), message: p.type === 'error' ? p.message : undefined };
   } else if (channel === 'tool:request' || channel === 'tool:done') out = { type: 'approvals' };
   else if (channel === 'chats:changed') out = { type: 'chats', deleted: p?.deleted };
   else if (channel === 'queue:changed') out = { type: 'queue' };

@@ -750,7 +750,7 @@ const toBottom = () => { const m = $('#main'); m.scrollTop = m.scrollHeight; loo
 })();
 
 // a question without an answer: nothing came yet, or the model only got as far as thinking or using a tool
-const noAnswer = (m) => (m?.role === 'user' ? 'No reply yet.' : m?.role === 'tool' || (m?.role === 'assistant' && m.calls?.length) ? 'Stopped before it was finished.' : m?.role !== 'assistant' || String(m.content || '').trim() || m.made?.length || !(m.thinking || m.stopped) ? '' : m.stopped ? 'Stopped before it answered.' : 'The model stopped thinking without an answer.');
+const noAnswer = (m) => pausedText(m) || (m?.role === 'user' ? 'No reply yet.' : m?.role === 'tool' || (m?.role === 'assistant' && m.calls?.length) ? 'Stopped before it was finished.' : m?.role !== 'assistant' || String(m.content || '').trim() || m.made?.length || !(m.thinking || m.stopped) ? '' : m.stopped ? 'Stopped before it answered.' : 'The model stopped thinking without an answer.');
 
 let chatAsked = 0, chatDrawn = 0;
 const useModel = (chat, name) => { if (chat) { chat.auto = name === 'auto'; if (!chat.auto) chat.model = name; } };
@@ -795,7 +795,7 @@ async function openChat(id, keep, find) {
   if (end?.role === 'error' && idle) end.last = [...chat.messages].reverse().find((m) => m.role === 'user');
   main.append(...chat.messages.map(bubble));
   if (chat.messages.at(-1)?.making && idle) main.append(h('div', { class: 'row', dataset: { unfinished: '1' }, style: { justifyContent: 'flex-end' } }, h('span', { class: 'muted' }, 'Stopped before it was finished.'), chat.messages.at(-1).again ? h('button', { class: 'btn sm', dataset: { again: '1' }, onclick: () => attempt(() => call('regenerate', { chatId: id })) }, 'Try again') : null));
-  else if (noAnswer(chat.messages.at(-1)) && idle) main.append(h('div', { class: 'row', dataset: { unanswered: '1' }, style: { justifyContent: chat.messages.at(-1).role === 'user' ? 'flex-end' : 'flex-start' } }, h('span', { class: 'muted' }, noAnswer(chat.messages.at(-1))), h('button', { class: 'btn sm', dataset: { getReply: '1' }, onclick: () => attempt(() => call('regenerate', { chatId: id })) }, 'Get a reply')));
+  else if (noAnswer(chat.messages.at(-1)) && idle) main.append(h('div', { class: 'row', dataset: { unanswered: '1' }, style: { justifyContent: chat.messages.at(-1).role === 'user' ? 'flex-end' : 'flex-start' } }, h('span', { class: 'muted' }, noAnswer(chat.messages.at(-1))), h('button', { class: 'btn sm', dataset: { getReply: '1' }, onclick: () => attempt(() => call('regenerate', { chatId: id })) }, chat.messages.at(-1).paused ? 'Continue' : 'Get a reply')));
   if (chat.later) main.append(h('button', { class: 'btn sm', onclick: () => openChat(id, false, '') }, `${chat.later} later messages. Jump to the latest`));
   main.append(...waitsIn(id).map((m) => waitRow(m)));
   const g = going.get(id); if (g && ![...chat.messages, ...P.out].some((m) => m.id === g.id)) main.append(goingRow(g));

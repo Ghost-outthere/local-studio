@@ -109,9 +109,15 @@ function start({ command, cwd, minutes, start_comfyui, chatId, title, after, run
 }
 // why a job cannot be in line yet ('' when it can)
 function waitingFor(j) {
+  const other = notYet(j); if (other) return other;
+  if (j.chatId && hooks.chatRunning(j.chatId)) return 'Starts when the chat reply finishes, so the chat model can finish its sentence first.';
+  return '';
+}
+// does a job wait for nothing but the reply of this chat?
+const waitsFor = (chatId) => jobs.some((j) => j.status === 'waiting' && j.chatId === chatId && !notYet(j));
+function notYet(j) {
   if (j.after) { const p = jobs.find((x) => x.id === j.after); if (p && live(p)) return `Starts after “${p.title}” finishes.`; }
   if (j.runAt && j.runAt > Date.now()) return `Starts ${when(j.runAt)}.`;
-  if (j.chatId && hooks.chatRunning(j.chatId)) return 'Starts when the chat reply finishes, so the chat model can finish its sentence first.';
   return '';
 }
 function enqueue(j) { j.status = 'queued'; j.note = activeId ? 'Waiting its turn for the graphics card…' : 'Getting the graphics card…'; changed(); pump(); }
@@ -292,4 +298,4 @@ async function guardTick({ cfg, sample, guard, control, onEvent = () => {} }) {
   return null;
 }
 const pausedList = () => jobs.filter((j) => j.paused).map((j) => ({ id: j.id, pid: procs.get(j.id)?.pid || 0 }));
-module.exports = { freeze, thaw, guardTick, pausedList, annotate, budget, output, raw, parseProgress, parseWhen, tonight, lastActiveId, init, start, turnEnded, tick, stop, move, schedule, retry, resumeInterrupted, list, get, active, clearFinished };
+module.exports = { freeze, thaw, guardTick, pausedList, annotate, budget, output, raw, parseProgress, parseWhen, tonight, lastActiveId, init, start, turnEnded, waitsFor, tick, stop, move, schedule, retry, resumeInterrupted, list, get, active, clearFinished };

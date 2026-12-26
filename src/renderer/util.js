@@ -23,6 +23,8 @@ function h(tag, props, ...kids) {
   }
   return el;
 }
+// why a reply that used many tools paused (agent.js); for the PC and the phone
+const pausedText = (m) => (!m?.paused ? '' : m.paused.why === 'same' ? 'Paused: the last steps only repeated earlier ones. Continue, or say what to do differently.' : m.paused.why === 'job' ? 'Paused so that the GPU job can run. Go on when it is done.' : `Paused after ${m.paused.steps} steps, so that a long job does not run on without you. Nothing is lost.`);
 const clear = (el) => { while (el.firstChild) el.removeChild(el.firstChild); return el; };
 
 const ICONS = {

@@ -71,9 +71,9 @@ function diary(ch, p) {
   if (p.type === 'start') replyOn.set(p.chatId, 'going');
   else if (p.type === 'error' || p.type === 'stopped') { if (replyOn.has(p.chatId)) replyOn.set(p.chatId, p.type); }
   else if (p.type === 'done' && replyOn.has(p.chatId)) {
-    const how = replyOn.get(p.chatId); replyOn.delete(p.chatId);
+    const how = p.paused ? 'paused' : replyOn.get(p.chatId); replyOn.delete(p.chatId);
     const t = (() => { try { return store.getChat(p.chatId)?.title; } catch { return ''; } })() || 'a chat';
-    activity.add('reply', how === 'error' ? `Reply failed in “${t}”` : how === 'stopped' ? `Reply stopped in “${t}”` : `Reply finished in “${t}”`, p.chatId);
+    activity.add('reply', how === 'error' ? `Reply failed in “${t}”` : how === 'stopped' ? `Reply stopped in “${t}”` : how === 'paused' ? `Reply paused in “${t}”` : `Reply finished in “${t}”`, p.chatId);
   }
 }
 const send = (ch, payload) => { if (win && !win.isDestroyed()) win.webContents.send(ch, payload); remote.event(ch, payload); try { diary(ch, payload); } catch {} };
@@ -162,7 +162,7 @@ function startRun(chat, without) {
   runs.set(chat.id, { ac });
   send('chats:changed');
   runAgent({
-    chat, signal: ac.signal, without,
+    chat, signal: ac.signal, without, jobWaits: () => jobs.waitsFor(chat.id),
     emit: (e) => { if (e.type === 'error') log('ERROR', `chat "${chat.title}" (${chat.model}): ${e.message}`); send('chat:event', { chatId: chat.id, ...e }); },
     approve: (req) => askApproval(chat, req, ac.signal),
   }).finally(() => {
@@ -196,7 +196,7 @@ async function runScheduled(s) {
   let error;
   await runAgent({
     chat, signal: ac.signal, unattended: true, allowActions: !!s.allowActions, useTools: !!s.useTools,
-    emit: (e) => { if (e.type === 'error') error = e.message; send('chat:event', { chatId: chat.id, ...e }); },
+    emit: (e) => { if (e.type === 'error') error = e.message; else if (e.type === 'done' && e.paused) error = `Paused after ${e.paused.steps} steps, before it was finished. Open its chat and press Continue.`; send('chat:event', { chatId: chat.id, ...e }); },
     approve: async () => 'deny',
   });
   runs.delete(chat.id);
@@ -1915,10 +1915,9 @@ function jobFinished(j, did) {
   if (wantTell && !held) remote.alert('tasks', `GPU job ${word}`, j.title, j.chatId ? { chatId: j.chatId, failed: j.status === 'failed', urgent: bad } : { urgent: bad });
   if (wantTell && !held && Notification.isSupported() && (!win || !win.isVisible() || !win.isFocused())) { try { const n = new Notification({ title: `GPU job ${word}`, body: j.title, icon: appIcon() }); n.on('click', showWin); n.show(); } catch {} }
   if (!j.chatId) return;
-  let tries = 0;
   const note = () => {
     const chat = store.getChat(j.chatId); if (!chat) return;
-    if (runs.has(chat.id) && tries++ < 12) return setTimeout(note, 15000);
+    if (runs.has(chat.id)) return setTimeout(note, 15000); // never into the middle of a reply, between a tool call and its result
     const mins = j.begun && j.ended ? Math.max(1, Math.round((j.ended - j.begun) / 60000)) : 0;
     chat.messages.push({ id: store.uid(), role: 'assistant', model: chat.model, ts: Date.now(), system: true,
       content: `${j.status === 'done' ? '✅' : '⚠️'} GPU job “${j.title}” ${word}${mins ? ` after about ${mins} min` : ''}${j.exit !== undefined && j.exit !== null ? ` (exit ${j.exit})` : ''}. ${did || ''}${j.tail ? '\n\nEnd of its output:\n```\n' + j.tail.slice(-900).trim() + '\n```' : ''}` });

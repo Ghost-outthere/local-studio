@@ -1,5 +1,5 @@
 // One "turn" of a chat: stream the model, run tool calls (with approval), loop until a final answer.
-const path = require('path');
+const path = require('path'), crypto = require('crypto');
 const store = require('./store');
 const ollama = require('./ollama');
 const tools = require('./tools');
@@ -13,7 +13,9 @@ const automodel = require('./automodel');
 const { namesConnector, wantsConnector, asksPlace } = require('./named');
 const album = require('./album');
 
-const MAX_STEPS = 10;
+// How many times a model may use tools in one reply. A task that runs by itself gets fewer, as nobody watches it. A reply that only
+// repeats itself, or that a background GPU job waits for, also ends after the first few. Each time the chat says why (see pausedText in util.js).
+const MAX_STEPS = 50, FEW_STEPS = 10;
 const estTokens = (s) => Math.ceil((s || '').length / 3.4);
 
 // A model keeps what it has read of a chat, and the next step costs it only what is new. But it goes on from there only up to
@@ -248,18 +250,26 @@ function pickTools(reg, budget, userText) {
   return { defs: reg.defs.filter((d) => keep.has(d)), dropped };
 }
 
+// The app only estimates how many tokens a text has. The engine counts them, and in one chat there were 18 % more: the window was
+// nearly full when the app still saw room. So what it counted last sets how much of the window is used, with some left for the answer.
+function measure(chat, counted, thought) { const x = counted / thought; if (thought > 2000 && x > 0.5 && x < 4) chat.dense = { model: chat.model, x: Math.round(Math.max(1, x) * 100) / 100 }; }
+const share = (chat) => Math.min(0.85, 0.9 / (chat.dense?.model === chat.model ? chat.dense.x : 1));
 const weigh = (m) => estTokens(m.content) + (m.images?.length || 0) * 600 + (m.tool_calls ? estTokens(JSON.stringify(m.tool_calls)) : 0);
 const weight = (wire) => wire.reduce((n, m) => n + weigh(m), 0);
+const question = (wire) => wire.findLastIndex((m) => m.role === 'user' && 'of' in m); // the one being answered: notes of the app came from no message
 // Takes messages off the front until enough() says so. Never the question being answered, and never leaves a tool result without its request.
-function drop(wire, enough) {
-  const asked = [...wire].reverse().find((m) => m.role === 'user' && !String(m.content).startsWith('(Note from A. I. Studio')), out = [];
+// With keep it goes on behind the question: in a long job the first steps can go too, but not the newest few.
+function drop(wire, enough, keep = 0) {
+  const asked = wire[question(wire)], out = [], steps = () => wire.filter((m) => m.role === 'assistant').length;
   while (wire.length > 1 && wire[0] !== asked && !enough(out)) do out.push(wire.shift()); while (wire.length > 1 && wire[0].role === 'tool');
+  if (keep && asked && wire[0] === asked) while (steps() > keep && !enough(out)) do out.push(...wire.splice(1, 1)); while (wire[1].role !== 'assistant');
   return out;
 }
 // Fits a chat into the room there is. What was left out before stays left out, so the top stays the same (see setClock). When more
 // has to go, much goes at once: down to 60 %, unless the room is small anyway. make() builds the messages, room is in tokens.
-// Returns the messages to send, those left out before and those left out now.
-const leaveOut = (make, n) => { const wire = make(); if (n) drop(wire, (out) => out.length >= n); return wire; };
+// Returns the messages to send, those left out before and those left out now; next: the first one that stays, but for the question;
+// tell: what a summary has to cover now; job: that includes steps of the request being worked on.
+const leaveOut = (make, n) => { const wire = make(); if (n) drop(wire, (out) => out.length >= n, 1); return wire; };
 function fit(chat, make, room) {
   const cut = chat.summary, low = Math.min(room, Math.max(8000, room * 0.6)), results = chat.messages.filter((m) => m.role === 'tool');
   const shorten = (keep) => { // the tool results but the newest few; those that are short stay short
@@ -268,23 +278,30 @@ function fit(chat, make, room) {
   };
   const before = () => {
     const wire = make(); if (!cut || weight(wire) <= room * 0.8) return { wire, was: [] };
-    const at = cut.next ? wire.findIndex((m) => m.of === cut.next) : cut.n; // kept by an older version: only how many
-    return { wire, was: at > 0 && at < wire.length ? drop(wire, (out) => out.length >= at) : [] };
+    const i = cut.next ? wire.findIndex((m) => m.of === cut.next) : cut.n, q = question(wire), at = cut.next && q >= 0 && q < i ? i - 1 : i; // kept by an older version: only how many
+    return { wire, was: at > 0 && at < wire.length ? drop(wire, (out) => out.length >= at, 1) : [] };
   };
+  const all = make(), q = question(all); // where the question stands when nothing is left out
   let { wire, was } = before(), now = [];
+  const steps = (keep) => { let total = weight(wire), gone = 0; now.push(...drop(wire, (out) => { while (gone < out.length) total -= weigh(out[gone++]); return total <= low; }, keep)); };
   if (weight(wire) > room) {
     if (shorten(RECENT_TOOLS)) ({ wire, was } = before());
     let total = weight(wire), gone = 0;
     if (total > Math.min(room, Math.max(8000, room * 0.8))) now = drop(wire, (out) => { while (gone < out.length) total -= weigh(out[gone++]); return total <= low; });
+    // a job of many steps: its first ones go, and the newest stay whole
+    if (weight(wire) > room && wire.filter((m) => m.role === 'assistant').length > FEW_STEPS) steps(RECENT_TOOLS);
     // one question with many long results: more of them have to be short, but never the newest
     for (let keep = RECENT_TOOLS - 1; keep > 0 && weight(wire) > room; keep--) if (shorten(keep)) wire = leaveOut(make, was.length + now.length);
+    if (weight(wire) > room) steps(2); // nothing else is left to make shorter
   }
-  return { wire, was, now };
+  const n = was.length + now.length, job = q >= 0 && n > q, tell = [...now]; if (job && now.length && was.length <= q) tell.splice(q - was.length, 0, all[q]); // the question itself stays, but it says what the steps are about
+  return { wire, was, now, next: (job ? wire[1] : wire[0])?.of, tell, job };
 }
 
 // Summarise the messages that no longer fit, so the model keeps the gist instead of losing it. known: the summary of those
 // left out before. A lot can go at once, so it is folded in in parts that fit the window. Kept on the chat with where it ends.
-async function summarize(chat, fresh, known, numCtx, signal) {
+// job: they are the first steps of the request being worked on, so what was done counts as well.
+async function summarize(chat, fresh, known, numCtx, signal, job) {
   const most = Math.max(14000, Math.min(60000, Math.floor(numCtx * 1.2))), words = numCtx >= 32768 ? 400 : 200, parts = [];
   for (const m of fresh) {
     const t = `${m.role.toUpperCase()}: ${(m.content || JSON.stringify(m.tool_calls || '')).slice(0, 2500)}`;
@@ -294,7 +311,7 @@ async function summarize(chat, fresh, known, numCtx, signal) {
   for (const transcript of parts.slice(-4)) {
     const body = {
       model: chat.model, stream: false,
-      messages: [{ role: 'user', content: `${text ? 'Existing summary of the earlier conversation:\n' + text + '\n\nNew messages to fold in:\n' : 'Conversation to summarise:\n'}${transcript}\n\nWrite one compact summary (at most ${words} words) as a plain list of facts. FIRST list every personal detail the user stated about themselves (name, preferences, situation) exactly as given, then their goals, decisions, names and file contents that matter, then open questions. Do not mention the assistant, do not describe what the assistant did, and do not invent anything. Output only the summary.` }],
+      messages: [{ role: 'user', content: `${text ? 'Existing summary of the earlier conversation:\n' + text + '\n\nNew messages to fold in:\n' : 'Conversation to summarise:\n'}${transcript}\n\nWrite one compact summary (at most ${words} words) as a plain list of facts. FIRST list every personal detail the user stated about themselves (name, preferences, situation) exactly as given, then their goals, decisions, names and file contents that matter, ${job ? 'then the work already done on the last request, so that nothing has to be done twice: files read, written or changed with their full paths, commands and what came of them, numbers, and what failed. Do not invent anything.' : 'then open questions. Do not mention the assistant, do not describe what the assistant did, and do not invent anything.'} Output only the summary.` }],
       options: { temperature: 0.2, num_ctx: numCtx }, keep_alive: store.getSettings().keepAlive || '10m', // another window size would make Ollama load the model again, and once more for the chat
     };
     if (!backends.owns(chat.model) || backends.info(chat.model)?.thinking) body.think = false;
@@ -306,7 +323,7 @@ async function summarize(chat, fresh, known, numCtx, signal) {
   return text;
 }
 
-async function run({ chat, signal, emit, approve, unattended = false, allowActions = false, useTools = true, without, started = false }) {
+async function run({ chat, signal, emit, approve, unattended = false, allowActions = false, useTools = true, without, started = false, jobWaits }) {
   const turn = store.uid(); // everything this reply changes in files can be undone together
   const settings = store.getSettings();
   const info = await ollama.modelInfo(chat.model);
@@ -343,11 +360,12 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
     }
     const made = info?.vision ? await madePicture(chat) : null; let remind = '', held = null; // held: an answer that says a file was saved when it was not. It is shown only if nothing better comes
     let proj = tools.projectContext(chat, setClock(chat)); // both stay the same during a reply
-    for (let step = 0; step < MAX_STEPS; step++) {
+    const most = unattended ? FEW_STEPS : MAX_STEPS, seen = new Set(); let stale = 0, nudge = '', paused; // stale: steps in a row that brought nothing new
+    for (let step = 0; step < most; step++) {
       // a tool (a picture or video job) may have unloaded Colibri to free the graphics card: bring it back for this step
       if (step > 0 && backends.owns(chat.model)) { await gpu.waitIdle({ signal, notice: (text) => emit({ type: 'notice', text }) }); await backends.ensureRunning((text) => emit({ type: 'notice', text }), signal); }
       let sys = systemPrompt(chat, settings, reg, canTools, sources, proj);
-      const make = () => { const w = toWire(chat, info ? !!info.vision : false, !!info && !info.vision, made, canTools && reg.defs.length > 0, canTools ? away : null, canTools && reg.defs.some((d) => /generate_image$/.test(d.function?.name))); if (remind) w.push({ role: 'user', content: remind }); return w; };
+      const make = () => { const w = toWire(chat, info ? !!info.vision : false, !!info && !info.vision, made, canTools && reg.defs.length > 0, canTools ? away : null, canTools && reg.defs.some((d) => /generate_image$/.test(d.function?.name))); if (remind || nudge) w.push({ role: 'user', content: remind || nudge }); return w; };
       let numCtx = backends.owns(chat.model) ? (info?.ctx || 8192) : Math.min(chat.numCtx || settings.numCtx || 8192, info?.ctx || 1e9);
       // video frames take room: give the model a bigger window rather than dropping the question that asked for them
       if (!backends.owns(chat.model) && chat.messages.some((m) => m.role === 'tool' && m.images?.length)) numCtx = Math.max(numCtx, Math.min(16384, info?.ctx || 16384));
@@ -364,12 +382,12 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
         if (step === 0 && numCtx > asked) emit({ type: 'notice', text: `The switched-on connectors need more room, so this reply uses a ${numCtx}-token context window instead of ${asked}. It may be slower; switching off connectors you don’t need avoids that.` });
       }
       if (step === 0 && toolTokens + estTokens(sys) > numCtx * 0.85) emit({ type: 'notice', text: `This model’s ${numCtx}-token window is too small for the switched-on connectors. Switch some off under Connectors, or pick a model with a larger context.` });
-      let { wire, was, now } = fit(chat, make, Math.floor(numCtx * 0.85) - 400 - toolTokens - estTokens(sys)), gone = was.length + now.length;
+      let { wire, was, now, next, tell, job } = fit(chat, make, Math.floor(numCtx * share(chat)) - 400 - toolTokens - estTokens(sys)), gone = was.length + now.length;
       let sum = was.length ? chat.summary.text : '', fresh = '';
       if (now.length) {
         emit({ type: 'status', text: 'Making room: the older part of this chat is being summarised…' });
-        try { fresh = await summarize(chat, now, sum, numCtx, signal); } catch (e) { if (signal.aborted) throw e; } finally { emit({ type: 'status', text: '' }); }
-        if (fresh) { sum = fresh; chat.summary = { n: gone, next: wire[0].of, text: sum }; store.saveChat(chat); }
+        try { fresh = await summarize(chat, tell, sum, numCtx, signal, job); if (fresh && job) fresh += '\n(The first steps on the request that is being worked on are in here too. They are done: do not do them again.)'; } catch (e) { if (signal.aborted) throw e; } finally { emit({ type: 'status', text: '' }); }
+        if (fresh) { sum = fresh; chat.summary = { n: gone, next, text: sum }; store.saveChat(chat); }
         emit({ type: 'notice', text: fresh ? `Long conversation: the ${gone} oldest message(s) were summarised to fit the ${numCtx}-token context window.` : `Conversation is longer than the ${numCtx}-token context window; ${gone} oldest message(s) were left out of this reply. Raise the context length in Settings if you need more.` });
         chat.clock = Date.now(); proj = tools.projectContext(chat); sys = systemPrompt(chat, settings, reg, canTools, sources, proj); wire = leaveOut(make, gone); // it is all read again anyway
       }
@@ -417,12 +435,13 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
       const empty = !partial.content.trim() && !partial.calls.length;
       if (empty && !held) {
         const full = f.done_reason === 'length';
-        if (!remind && !full && step < MAX_STEPS - 1) { remind = `(Note from A. I. Studio: ${chat.messages.at(-1)?.role === 'tool' ? 'the tool has answered. Now answer my question with it.' : 'your answer was empty. Answer the message above.'})`; partial = null; continue; }
+        if (!remind && !full && step < most - 1) { remind = `(Note from A. I. Studio: ${chat.messages.at(-1)?.role === 'tool' ? 'the tool has answered. Now answer my question with it.' : 'your answer was empty. Answer the message above.'})`; partial = null; continue; }
         if (chat.messages.at(-1)?.gen?.length) { partial = null; break; } // a picture or video was made and shown: it needs no words
         const name = info?.display || chat.model;
         throw new Error(full && partial.thinking ? `${name} was still thinking when it reached its length limit, so there is no answer. Switch thinking off for this chat, or start a new chat.` : `${name} ended without an answer. Try again, or choose another model.`);
       }
       remind = '';
+      measure(chat, f.prompt_eval_count, toolTokens + estTokens(sys) + weight(wire));
       const genMs = (f.eval_duration || 0) / 1e6;
       const asst = empty ? held : {
         id: store.uid(), role: 'assistant', content: partial.content, thinking: partial.thinking || undefined,
@@ -436,7 +455,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
       if (sources.length && asst.content) asst.sources = sources.map((s) => ({ name: s.name, file: s.file, score: s.score, text: s.text.slice(0, 600) }));
       if (partial.calls.length) asst.tool_calls = partial.calls.map((c) => ({ id: store.uid(), name: c.function?.name || '', args: c.function?.arguments || {} }));
       const kept = asst.tool_calls || asksBack(asst.content) ? null : unsaved(chat), claims = kept && (!kept.instead || asst.content.toLowerCase().includes(kept.name.toLowerCase()));
-      if (claims && !kept.instead && !held && step < MAX_STEPS - 1) {
+      if (claims && !kept.instead && !held && step < most - 1) {
         held = asst; partial = null; emit({ type: 'delta', fresh: true });
         remind = `(Note from A. I. Studio: “${kept.name}” is still as it was, your call was not carried out. Call write_file again now, with a mode as described above.)`; continue;
       }
@@ -447,6 +466,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
       partial = null;
       if (!asst.tool_calls) break;
 
+      let news = false;
       for (const tc of asst.tool_calls) {
         const t = reg.byName[tc.name];
         let result, status = 'done', gen, undo, ugroup, ucount; let frames, look, picFrames = false;
@@ -480,11 +500,15 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
         chat.messages.push(tm);
         store.saveChat(chat);
         emit({ type: 'tool', message: tm });
+        const what = crypto.createHash('sha1').update(JSON.stringify([tc.name, tc.args, status, result, frames, look])).digest('hex'); if (gen?.length || !seen.has(what)) news = true; seen.add(what);
       }
-      if (step === MAX_STEPS - 1) emit({ type: 'notice', text: 'Stopped after the maximum number of tool steps.' });
+      stale = news ? 0 : stale + 1;
+      nudge = stale >= 2 ? '(Note from A. I. Studio: your last steps repeated calls you had already made, and the results were the same. Do not make them again. Try something else, or tell me what is done and what is in the way.)' : '';
+      const n = step + 1, why = n >= most ? 'steps' : n < FEW_STEPS ? '' : stale >= 4 ? 'same' : jobWaits?.() ? 'job' : '';
+      if (why) { paused = chat.messages.at(-1).paused = { why, steps: n }; store.saveChat(chat); break; }
     }
     autoTitle(chat);
-    emit({ type: 'done' });
+    emit({ type: 'done', ...(paused ? { paused } : {}) });
   } catch (err) {
     autoTitle(chat); // a chat stopped before its first answer still gets its name
     if (partial && (partial.content || partial.thinking)) {

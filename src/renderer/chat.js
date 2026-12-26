@@ -832,7 +832,7 @@ const regenImage = async (g, count) => {
 };
 
 // a question without an answer: nothing came yet, or the model only got as far as thinking or using a tool
-const noAnswer = (m) => (m?.role === 'user' ? 'No reply yet.' : m?.role === 'tool' || (m?.role === 'assistant' && m.tool_calls?.length) ? 'Stopped before it was finished.' : m?.role !== 'assistant' || String(m.content || '').trim() || m.gen?.length || !(m.thinking || m.stopped) ? '' : m.stopped ? 'Stopped before it answered.' : 'The model stopped thinking without an answer.');
+const noAnswer = (m) => pausedText(m) || (m?.role === 'user' ? 'No reply yet.' : m?.role === 'tool' || (m?.role === 'assistant' && m.tool_calls?.length) ? 'Stopped before it was finished.' : m?.role !== 'assistant' || String(m.content || '').trim() || m.gen?.length || !(m.thinking || m.stopped) ? '' : m.stopped ? 'Stopped before it answered.' : 'The model stopped thinking without an answer.');
 
 // beside the last failure: ask for the same thing again
 function againBtn(m) {
@@ -969,7 +969,7 @@ function renderThread(forceBottom) {
   for (const a of S.approvals.filter((x) => x.chatId === chat.id)) C.thread.append(approvalCard(a));
   const last = msgs.at(-1);
   if (!running && last?.imageRequest) C.thread.append(h('div', { class: 'row', dataset: { unfinished: '1' }, style: { justifyContent: 'flex-end', gap: '8px', marginTop: '4px' } }, h('span', { class: 'faint' }, 'Stopped before it was finished.'), last.ask ? h('button', { class: 'mini', dataset: { retry: '1' }, onclick: () => retryImage(last) }, 'Try again') : null));
-  else if (!running && noAnswer(last)) C.thread.append(h('div', { class: 'row', dataset: { unanswered: '1' }, style: { justifyContent: last.role === 'user' ? 'flex-end' : 'flex-start', gap: '8px', marginTop: '4px' } }, h('span', { class: 'faint' }, noAnswer(last)), h('button', { class: 'mini', dataset: { getReply: '1' }, onclick: () => regenerate(true) }, 'Get a reply')));
+  else if (!running && noAnswer(last)) C.thread.append(h('div', { class: 'row', dataset: { unanswered: '1' }, style: { justifyContent: last.role === 'user' ? 'flex-end' : 'flex-start', gap: '8px', marginTop: '4px' } }, h('span', { class: 'faint' }, noAnswer(last)), h('button', { class: 'mini', dataset: { getReply: '1' }, onclick: () => regenerate(true) }, last.paused ? 'Continue' : 'Get a reply')));
   if (running) { C.live = buildLive(); C.thread.append(C.live.el); updateLive(); } else C.live = null;
   if (forceBottom || C.stick) toBottom();
 }
@@ -1116,7 +1116,7 @@ function onChatEvent(e) {
       S.approvals = S.approvals.filter((a) => a.chatId !== id);
       refreshChats();
       if (viewing) { C.live?.el.remove(); C.live = null; syncControls(); } // at once, also when the PC is busy
-      if (viewing) reloadChat(id).then((c) => { const la = c && S.settings.autoRead && e.type === 'done' && [...c.messages].reverse().find((m) => m.role === 'assistant' && m.content); if (la) Speech.speak(la.content); });
+      if (viewing) reloadChat(id).then((c) => { const la = c && S.settings.autoRead && e.type === 'done' && !e.paused && [...c.messages].reverse().find((m) => m.role === 'assistant' && m.content); if (la) Speech.speak(la.content); });
       return;
     case 'error': if (viewing && !C.stick) toast(e.message.slice(0, 180), 'err'); return; // it shows at the end of the chat; say it here only to someone reading further up
   }
