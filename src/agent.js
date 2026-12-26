@@ -128,12 +128,12 @@ const MARKS = '(?:(?:<\\|[a-z_]+\\|?>|<[a-z_]+\\|>)\\s*)', ONLY_MARKS = new RegE
 const RECENT_TOOLS = 6, OLD_KEEP = 2500;
 const toolCap = () => Math.max(2000, Math.min(100000, Number(store.getSettings().toolResultCap) || 12000));
 // blind: known not to see pictures. Sending it one, even from long ago, makes Ollama refuse the whole question.
-// made: the picture made in this chat that the newest message is about, as { data, kind }, for a model that can see it
+// made: the picture made in this chat that the newest message is about, as { data, kind, own }, for a model that can see it (own: see automodel.js)
 async function madePicture(chat) {
   const s = automodel.shown(chat); if (!s) return null;
   try {
     const { nativeImage } = require('electron'), gallery = require('./gallery'), n = gallery.plain(s.file);
-    if (s.kind === 'video') { const b = await require('./clips').poster(n, 480); return b ? { kind: 'video', data: [b.toString('base64')] } : null; }
+    if (s.kind === 'video') { const b = await require('./clips').poster(n, 480); return b ? { kind: 'video', data: [b.toString('base64')], own: s.own } : null; }
     // four versions made together are all shown, smaller, so “the second one” means something
     const data = [], most = s.files.length > 1 ? 640 : 1024;
     for (const f of s.files.slice(0, 4)) {
@@ -141,9 +141,10 @@ async function madePicture(chat) {
       const { width: w, height: h } = img.getSize(); if (Math.max(w, h) > most) img = img.resize({ ...(w >= h ? { width: most } : { height: most }), quality: 'good' });
       data.push(img.toJPEG(88).toString('base64'));
     }
-    return data.length ? { kind: 'image', data } : null;
+    return data.length ? { kind: 'image', data, own: s.own } : null;
   } catch { return null; }
 }
+const WHICH = (own) => (own ? 'this chat is working on' : 'that was made above');
 // away: the messages whose pictures are put away (see album.js)
 function toWire(chat, canSee = true, blind = false, made = null, tools = false, away = null, draws = false) {
   const out = [];
@@ -204,13 +205,13 @@ function toWire(chat, canSee = true, blind = false, made = null, tools = false, 
   for (const o of out) { delete o.appNote; if (typeof o.content === 'string') o.content = o.content.replace(/\u0000/g, ''); } // the model refuses NUL bytes, e.g. from a binary file read earlier
   if (made && canSee) {
     const ask = out.filter((m) => m.role === 'user').at(-1);
-    if (ask) { ask.images = [...(ask.images || []), ...made.data]; ask.content += made.kind === 'video' ? '\n\n(Note from A. I. Studio: one still from the video that was made above is attached, so you can see what it shows, but not how it moves.)' : made.data.length > 1 ? `\n\n(Note from A. I. Studio: the ${made.data.length} pictures that were made above are attached in the order they are shown, first to last, so you can see them.)` : '\n\n(Note from A. I. Studio: the picture that was made above is attached, so you can see it.)'; }
+    if (ask) { ask.images = [...(ask.images || []), ...made.data]; ask.content += made.kind === 'video' ? `\n\n(Note from A. I. Studio: one still from the video ${WHICH(made.own)} is attached, so you can see what it shows, but not how it moves.)` : made.data.length > 1 ? `\n\n(Note from A. I. Studio: the ${made.data.length} pictures that were made above are attached in the order they are shown, first to last, so you can see them.)` : `\n\n(Note from A. I. Studio: the picture ${WHICH(made.own)} is attached, so you can see it.)`; }
   }
   const asksMade = blind && automodel.shown(chat);
   if (asksMade || (blind && chat.messages.some((m) => m.role === 'user' && m.images?.length))) {
     const ask = out.filter((m) => m.role === 'user').at(-1), it = asksMade?.kind === 'video' ? 'video' : 'picture';
     // tried on qwen2.5:7b: told only that it cannot see, it makes up what the picture shows from the words of the request
-    if (ask && asksMade) ask.content += `\n\n(Note from A. I. Studio: you were not given the ${it} that was made above and you cannot see pictures. If this question is about that ${it}, do not describe it, do not guess what it shows from the request, and use no tool: say only that this model cannot see pictures, and that choosing Auto or a model marked vision at the top will answer the question. If it is about something else, just answer it, without mentioning the ${it}.)`;
+    if (ask && asksMade) ask.content += `\n\n(Note from A. I. Studio: you were not given the ${it} ${WHICH(asksMade.own)} and you cannot see pictures. If this question is about that ${it}, do not describe it, do not guess what it shows from the request, and use no tool: say only that this model cannot see pictures, and that choosing Auto or a model marked vision at the top will answer the question. If it is about something else, just answer it, without mentioning the ${it}.)`;
     else if (ask) ask.content += '\n\n(Note from A. I. Studio: you cannot see the picture in this chat. If this message asks about the picture, use no tool and do not ask for it again: say that this model cannot see pictures, and that choosing Auto or a model marked vision at the top will answer it. Otherwise just answer, without mentioning the picture.)';
   }
   return out;

@@ -116,7 +116,7 @@ async function remove(file, trash) {
 function own(data, name) {
   const buf = Buffer.from(String(data || '').replace(/^data:[^,]*,/, ''), 'base64');
   if (buf.length > 40 * 1024 * 1024) throw new Error('That picture is too large (40 MB at most).');
-  const file = `photo-${name || require('crypto').createHash('sha256').update(buf).digest('hex').slice(0, 24)}.jpg`; // the same picture is copied once
+  const file = name ? `photo-${name}.jpg` : require('./album').copyName(buf); // the same picture is copied once
   if (!name && fs.existsSync(path.join(dir(), file))) return { file };
   let img = require('electron').nativeImage.createFromBuffer(buf);
   if (img.isEmpty()) throw new Error('That file is not a picture A. I. Studio can read. Use a PNG or JPEG.');
@@ -126,7 +126,9 @@ function own(data, name) {
   return { file };
 }
 // the picture a chat is about now, or the one a request counts (“the first picture”); waiting: see album.js. fromChat: as a file in the images folder
-const meant = (chat, text, waiting) => require('./album').current(chat, (f) => KIND(plain(f)) === 'image' && fs.existsSync(path.join(dir(), plain(f))), text, waiting);
+const there = (f) => KIND(plain(f)) === 'image' && fs.existsSync(path.join(dir(), plain(f)));
+const madeFrom = (clip) => { for (let i = about(clip), n = 0; i?.source && i.op !== 'clip' && n < 30; i = about(i.source), n++) if (there(i.source)) return plain(i.source); return ''; }; // a clip that was continued goes back to an earlier one
+const meant = (chat, text, waiting) => require('./album').current(chat, there, text, waiting, madeFrom);
 function fromChat(chat, text, waiting) { const p = meant(chat, text, waiting); return p && { file: p.file ? plain(p.file) : own(p.b64).file }; }
 // the same picture for the card that asks for the user's OK: which one it is, and a small copy to look at. Nothing is written into the images folder
 function card(chat, text) {

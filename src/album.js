@@ -2,17 +2,25 @@
 // Colibri keeps what it has read of a chat, but not while there is a picture in it: then every question and every step reads
 // all of it again (measured: 7 s instead of 0.3 s for 4,900 tokens, up to 90 s in long chats). So in a long chat with Colibri
 // a picture is put away once the talk has moved on. A question about it brings it back, and the model can look again with a tool.
+const crypto = require('crypto');
 const Wish = require('./renderer/wish.js');
 const MOVED_ON = 2; // the user's questions since the picture came
 const MOST = 4; // pictures at once; Colibri gets several as one sheet
 
 const isPicture = (m) => !!m.images?.length && (m.role === 'user' || m.role === 'tool');
+// A photo from the phone or a picture from the Gallery that was changed or set in motion is not attached to a message, it only stands
+// there as what was worked on. For the user it is a picture of the chat like the others
+const worked = (m) => (m.role === 'user' && Wish.STILLS.test(m.source || '') ? m.source : '');
+const copyName = (buf) => `photo-${crypto.createHash('sha256').update(buf).digest('hex').slice(0, 24)}.jpg`; // the file an attached picture is copied to when it is worked on, see gallery.js
+const same = (p, file) => p.file === file || (!!p.b64 && /^photo-[0-9a-f]{24}\./.test(file) && copyName(Buffer.from(p.b64, 'base64')) === file);
 // The pictures of a chat, in the order the user sees and counts them. id: the message it stands in; file: it was made here (agent.js
-// shows it to the model when a question is about it); frames: parts of a clip that was watched, which count as one for the model and not at all for the user
-const pictures = (chat) => chat.messages.flatMap((m) => [
-  ...(!isPicture(m) ? [] : m.role === 'user' || m.pic ? m.images.map((b64) => ({ id: m.id, b64 })) : [{ id: m.id, frames: true }]),
-  ...(m.gen || []).filter((g) => g.file && g.kind !== 'video').map((g) => ({ id: m.id, file: g.file })),
-]);
+// shows it to the model when a question is about it) or, with own, came to be worked on; frames: parts of a clip that was watched,
+// which count as one for the model and not at all for the user
+const pictures = (chat) => chat.messages.reduce((all, m) => {
+  const from = worked(m); if (from && !all.some((p) => same(p, from))) all.push({ id: m.id, file: from, own: true });
+  if (isPicture(m)) all.push(...(m.role === 'user' || m.pic ? m.images.map((b64) => ({ id: m.id, b64 })) : [{ id: m.id, frames: true }]));
+  return all.concat((m.gen || []).filter((g) => g.file && g.kind !== 'video').map((g) => ({ id: m.id, file: g.file })));
+}, []);
 // The one that is counted. After several at once (four versions, three photos) “the second one” is the second of those
 const nth = (all, n) => { const own = all.filter((p) => p.id === all.at(-1).id); return (own.length > 1 && own[n - 1]) || all[n - 1]; };
 const numbersOf = (all, id) => all.flatMap((p, i) => (p.id === id && !p.file ? [i + 1] : []));
@@ -32,10 +40,11 @@ function putAway(chat) {
   return away;
 }
 
-// The picture a chat is about now: the newest one attached, made here, opened or taken out again. { file } in the Gallery or
-// { b64 }; there(file): is it still on the disk. text: a request that may count one (“the first picture”, as the user sees
-// them), unless a newer one was made for it already. waiting: the request is not in the chat yet
-function current(chat, there, text = '', waiting = false) {
+// The picture a chat is about now: the newest one attached, made here, worked on, opened or taken out again. { file } in the Gallery
+// or { b64 }; there(file): is it still on the disk. text: a request that may count one (“the first picture”, as the user sees
+// them), unless a newer one was made for it already. waiting: the request is not in the chat yet. madeFrom(clip): the picture a clip
+// began with, for a chat that has only clips, such as one from the Gallery that was continued
+function current(chat, there, text = '', waiting = false, madeFrom = () => '') {
   const still = (m) => (m.gen || []).filter((g) => g.file && g.kind !== 'video' && there(g.file)).map((g) => ({ file: g.file }));
   const said = [...String(text).matchAll(COUNTED)].find((x) => !/video|clip/i.test(x[0]));
   if (said && (waiting || !chat.messages.slice(chat.messages.indexOf(newest(chat)) + 1).some((m) => m.pic || still(m).length))) {
@@ -44,14 +53,17 @@ function current(chat, there, text = '', waiting = false) {
   for (const m of [...(chat?.messages || [])].reverse()) {
     const made = still(m).at(-1); if (made) return made;
     const own = m.role === 'user' || m.pic ? (m.images?.length ? m.images : shownBy(chat, m)).at(-1) : null; if (own) return { b64: own };
+    const from = worked(m); if (from && there(from)) return { file: from };
   }
+  if (chat && !pictures(chat).some((p) => !p.frames)) for (const m of [...chat.messages].reverse()) { const file = madeFrom(m.gen?.at(-1)?.file || m.source || ''); if (file) return { file }; }
   return null;
 }
 
 // Which of them that is, in words, for the card that asks for the user's OK. p: what current() gave
 function called(chat, p) {
-  const all = pictures(chat).filter((x) => !x.frames), i = all.findLastIndex((x) => (p.file ? x.file === p.file : x.b64 === p.b64)), whose = p.file ? 'made here' : 'you attached';
-  return all.length > 1 && i >= 0 ? `picture ${i + 1} of ${all.length}, ${p.file ? '' : 'which '}${whose}` : `the picture ${whose}`;
+  const all = pictures(chat).filter((x) => !x.frames), i = all.findLastIndex((x) => (p.file ? same(x, p.file) : x.b64 === p.b64)), it = all[i] || { ...p, own: true };
+  const whose = it.b64 ? 'you attached' : !it.own ? 'made here' : /^photo-/.test(it.file) ? 'you added' : 'from the Gallery';
+  return all.length > 1 && i >= 0 ? `picture ${i + 1} of ${all.length}, ${/^you/.test(whose) ? 'which ' : ''}${whose}` : `the picture ${whose}`;
 }
 
 const KIND = '(?:pictures?|images?|photos?|photographs?|screenshots?|drawings?|paintings?|videos?|clips?)', NAMED = new RegExp(`\\b${KIND}\\b`, 'i');
@@ -95,7 +107,7 @@ const tool = (chat) => ({
     connectorId: 'pictures', connectorName: 'Pictures', tool: 'look_at_picture', risk: 'read', approval: 'auto',
     run: async (args = {}) => {
       const all = pictures(chat), can = all.flatMap((p, i) => (p.file ? [] : [i + 1])), asked = [...new Set([args.numbers ?? args.number ?? []].flat().map(Number))], want = asked.filter((n) => can.includes(n)).map((n) => all[n - 1].id);
-      if (!want.length) return `${asked.some((n) => all[n - 1]) ? 'That picture was made in this chat from a description, and you cannot look at it.' : can.length ? 'There is no such picture.' : 'There are no pictures in this chat.'}${can.length ? ` You can look at ${can.length === 1 ? `one, number ${can[0]}` : `${can.length}: numbers ${can.join(', ')}`}.` : ''}`;
+      if (!want.length) return `${asked.some((n) => all[n - 1]) ? `${asked.some((n) => all[n - 1]?.own) ? 'That picture is not attached to a message' : 'That picture was made in this chat from a description'}, and you cannot look at it.` : can.length ? 'There is no such picture.' : 'There are no pictures in this chat.'}${can.length ? ` You can look at ${can.length === 1 ? `one, number ${can[0]}` : `${can.length}: numbers ${can.join(', ')}`}.` : ''}`;
       const there = chat.messages.slice(chat.messages.indexOf(newest(chat))).flatMap(ids), look = [...new Set([...there, ...want])].slice(-MOST); // what this question has in front of it stays there
       const numbers = look.flatMap((id) => numbersOf(all, id)), text = list(numbers);
       return { text: `${text[0].toUpperCase()}${text.slice(1)} ${numbers.length > 1 ? 'are in front of you, in this order' : 'is in front of you again'}.`, look, pic: true };
@@ -103,4 +115,4 @@ const tool = (chat) => ({
   },
 });
 
-module.exports = { pictures, current, called, putAway, bringBack, shownBy, notes, tool };
+module.exports = { copyName, pictures, current, called, putAway, bringBack, shownBy, notes, tool };

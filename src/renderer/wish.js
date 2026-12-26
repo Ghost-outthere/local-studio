@@ -48,15 +48,16 @@ const Wish = (() => {
   const justMade = (chat) => { const m = chat?.messages || []; return m.slice(m.findLastIndex((x) => x.role === 'user') + 1).some((x) => x.gen?.some((g) => g.file && g.kind !== 'video')); };
   // a picture that is named is to be changed or set in motion, whichever it is: “turn the first picture into a video”
   const works = (text) => { const t = uncount(text).replace(new RegExp(`\\b(${STILL}) \\d{1,2}\\b`, 'gi'), 'the $1'); return t.length <= 400 && new RegExp(`\\b${THE_PIC}`, 'i').test(t) && [...REMAKE, ...CHANGE, MADE_OF].some((r) => r.test(t)); };
-  // how many questions ago the newest picture of a chat came: attached, made there, or opened. null: it has none
+  const STILLS = /\.(?:png|jpe?g|webp|gif)$/i;
+  // how many questions ago the newest picture of a chat came: attached, made there, worked on, or opened. null: it has none
   function since(chat) {
     let n = 0;
     for (const m of [...(chat?.messages || [])].reverse()) {
-      if (m.gen?.some((g) => g.file && g.kind !== 'video') || (m.images?.length && (m.role === 'user' || m.pic))) return n;
+      if (m.gen?.some((g) => g.file && g.kind !== 'video') || (m.images?.length && (m.role === 'user' || m.pic)) || (m.role === 'user' && STILLS.test(m.source || ''))) return n;
       if (m.role === 'user') n++;
     }
     return null;
   }
-  return { MEDIA, REMAKE, CHANGE, pictureWish, follows, justMade, works, uncount, since };
+  return { STILLS, MEDIA, REMAKE, CHANGE, pictureWish, follows, justMade, works, uncount, since };
 })();
 if (typeof module !== 'undefined') module.exports = Wish;

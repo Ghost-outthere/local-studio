@@ -3,7 +3,7 @@
 // what was used since the app was opened comes next, because it loads from memory instead of the disk.
 // Nothing is sent anywhere to decide this: it goes by the words, their number, and what is attached.
 'use strict';
-const { modelCategories } = require('./renderer/categories.js');
+const { modelCategories } = require('./renderer/categories.js'), { STILLS } = require('./renderer/wish.js');
 const NAME = 'auto';
 
 const CODE = /```|\b(code|coding|function|method|class(es)? in|bug|debug|script|program|compile|stack ?trace|exception|syntax|regex|sql|query|python|javascript|typescript|java|c\+\+|c#|rust|golang|php|html|css|react|node(\.js)?|powershell|bash|git|api|json|yaml|docker|unit tests?|refactor)\b/i;
@@ -14,7 +14,8 @@ const BACK = /^\W*(and|but|so|then|now|why|how come|also|or|continue|go on|more|
 const words = (t) => (String(t || '').match(/\S+/g) || []).length;
 
 // The picture or video that the app made in this chat and that the newest message asks about, if any: "what do you see in
-// the picture?", "is it too dark?". Models are not sent every picture made, only the one in question.
+// the picture?", "is it too dark?". Models are not sent every picture made, only the one in question. own: nothing came of it yet
+// (stopped, or it failed), so it is the photo or clip that was to be worked on.
 const NAMED = /\b(pictures?|images?|photos?|drawings?|paintings?|videos?|clips?)\b/i, POINTS = /\b(it|its|this|that|there|they|he|she|these|those|colou?rs?|left|right|background|behind)\b/i;
 // several versions made at once are also asked about in these words: “which one is best?”, “is the second sharper?”
 const PICKS = /\b(which|ones?|first|second|third|fourth|last|best|worst|better|both|all|two|three|four|[1-4](st|nd|rd|th)?|versions?|options?|compare)\b/i;
@@ -27,6 +28,7 @@ function shown(chat) {
     const m = ms[j], g = m.gen?.at(-1);
     if (g?.file && !named && m.gen.length < 2) return null;
     if (g?.file) return { file: g.file, files: m.gen.filter((x) => x?.file).map((x) => x.file), kind: g.kind === 'video' ? 'video' : 'image' };
+    if (m.source && m.role === 'user') return named ? { file: m.source, files: [m.source], kind: STILLS.test(m.source) ? 'image' : 'video', own: true } : null;
     if (m.images?.length && m.role === 'user') return null; // their own picture is newer, and the model has that one already
     if (m.role === 'user' && !m.imageRequest) asked++;
   }
