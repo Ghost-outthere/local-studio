@@ -143,11 +143,11 @@ async function madePicture(chat) {
       const { width: w, height: h } = img.getSize(); if (Math.max(w, h) > most) img = img.resize({ ...(w >= h ? { width: most } : { height: most }), quality: 'good' });
       data.push(img.toJPEG(88).toString('base64'));
     }
-    return data.length ? { kind: 'image', data, own: s.own } : null;
+    return data.length ? { kind: 'image', data, own: s.own, files: s.files } : null;
   } catch { return null; }
 }
 const WHICH = (own) => (own ? 'this chat is working on' : 'that was made above');
-// away: the messages whose pictures are put away (see album.js)
+// away: the messages whose pictures are put away (see album.js). The one that was made goes along with the question only for the first steps
 function toWire(chat, canSee = true, blind = false, made = null, tools = false, away = null, draws = false) {
   const out = [];
   let note = '';
@@ -159,7 +159,7 @@ function toWire(chat, canSee = true, blind = false, made = null, tools = false, 
     else out.push({ role: 'user', content: note });
     note = '';
   };
-  let frames = [], picNote = false;
+  let frames = [], picNote = false, atTool = false; // atTool: the model has taken the one that was made out again
   // Old tool results are shortened once room is needed, up to the one named in chat.short; not bit by bit, see setClock. Old pictures are dropped.
   const toolMsgs = chat.messages.filter((x) => x.role === 'tool'), upTo = chat.short ? toolMsgs.findIndex((x) => x.id === chat.short) + 1 : 0;
   const old = new Set(toolMsgs.slice(0, upTo)), faded = new Set(toolMsgs.slice(0, Math.max(0, toolMsgs.length - RECENT_TOOLS)));
@@ -196,8 +196,9 @@ function toWire(chat, canSee = true, blind = false, made = null, tools = false, 
     } else if (m.role === 'tool') {
       let tc = String(m.content || '').replace(/\u0000/g, '');
       if (old.has(m)) tc = tc.slice(0, OLD_KEEP) + (tc.length > OLD_KEEP ? `\n…[older tool result shortened to save room: ${tc.length - OLD_KEEP} more characters not shown]` : '');
-      const seen = album.shownBy(chat, m), hid = canSee ? away?.get(m.id) : null;
-      if (hid) tc += album.notes.away(hid);
+      const again = m.look?.includes(album.MADE), here = again && !!made && !!away?.near.has(m.id); if (here) atTool = true;
+      const seen = album.shownBy(chat, m, here ? made.data : []), hid = canSee ? away?.get(m.id) : null;
+      if (hid) tc += album.notes.away(hid); else if (again && !here) tc += album.notes.again(!!away);
       if (seen.length && !canSee) tc += '\n(This model cannot see pictures, so the picture was not shown to it. Tell the user to pick a model marked vision.)';
       out.push(from({ role: 'tool', tool_name: m.name, content: tc }, m));
       if (seen.length && canSee && !hid && !faded.has(m)) { frames.push(...seen); if (m.pic) picNote = true; }
@@ -205,7 +206,11 @@ function toWire(chat, canSee = true, blind = false, made = null, tools = false, 
   }
   showFrames();
   for (const o of out) { delete o.appNote; if (typeof o.content === 'string') o.content = o.content.replace(/\u0000/g, ''); } // the model refuses NUL bytes, e.g. from a binary file read earlier
-  if (made && canSee) {
+  const q = made && canSee && away ? chat.messages.findLast((m) => m.role === 'user') : null;
+  if (q && !away.near.has(q.id)) {
+    const ask = out.find((m) => m.role === 'user' && m.of === q.id), n = made.data.length;
+    if (ask) ask.content += album.notes.made(made.kind === 'video' ? `one still from the video ${WHICH(made.own)}` : n > 1 ? `the ${n} pictures that were made above` : `the picture ${WHICH(made.own)}`, n);
+  } else if (made && canSee && !atTool) {
     const ask = out.filter((m) => m.role === 'user').at(-1);
     if (ask) { ask.images = [...(ask.images || []), ...made.data]; ask.content += made.kind === 'video' ? `\n\n(Note from A. I. Studio: one still from the video ${WHICH(made.own)} is attached, so you can see what it shows, but not how it moves.)` : made.data.length > 1 ? `\n\n(Note from A. I. Studio: the ${made.data.length} pictures that were made above are attached in the order they are shown, first to last, so you can see them.)` : `\n\n(Note from A. I. Studio: the picture ${WHICH(made.own)} is attached, so you can see it.)`; }
   }
@@ -335,14 +340,17 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
 
   // Colibri reads every tool description before its first word, 15 seconds for a full set of connectors, so its chats
   // only get the ones the user needs (see named.js). Looking at every message keeps them for the follow-ups.
-  let away = null; // pictures from further up are not in front of Colibri any more, see album.js
+  let away = null, made = null; // away: the pictures that are not in front of Colibri any more, see album.js. made: see madePicture
+  const shelve = () => { // before every step: a long job moves on from its pictures as well, and a chat can get long during it
+    if (!(backends.owns(chat.model) && info?.vision && canTools && (away || isLong(chat)))) return;
+    const first = !away; away = album.putAway(chat); if (first) { album.bringBack(chat, away); away = album.putAway(chat); }
+    const t = album.tool(chat, made), q = chat.messages.findLast((m) => m.role === 'user');
+    if (!reg.byName[t.def.name] && (away.size || (made && !away.near.has(q?.id)))) { reg.defs.push({ type: 'function', function: t.def }); reg.byName[t.def.name] = t.entry; }
+  };
   const buildReg = async () => {
     const said = chat.messages.filter((m) => m.role === 'user');
     const only = backends.owns(chat.model) ? (c) => wantsConnector(c, said, tools.toolNames(c)) : undefined;
     reg = await tools.build({ chat, warn: (text) => emit({ type: 'notice', text }), only, without });
-    away = backends.owns(chat.model) && info?.vision && canTools && isLong(chat) ? album.putAway(chat) : null;
-    if (away) album.bringBack(chat, away);
-    if (away?.size) { const t = album.tool(chat); reg.defs.push({ type: 'function', function: t.def }); reg.byName[t.def.name] = t.entry; }
   };
   let partial = null;
   let sources = [];
@@ -361,12 +369,13 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
       catch (e) { emit({ type: 'notice', text: 'Document search failed: ' + (e.message || e) }); }
       if (sources.length) emit({ type: 'sources', sources: sources.map((s) => ({ name: s.name, score: s.score })) });
     }
-    const made = info?.vision ? await madePicture(chat) : null; let remind = '', held = null; // held: an answer that says a file was saved when it was not. It is shown only if nothing better comes
+    made = info?.vision ? await madePicture(chat) : null; let remind = '', held = null; // held: an answer that says a file was saved when it was not. It is shown only if nothing better comes
     let proj = tools.projectContext(chat, setClock(chat)); // both stay the same during a reply
     const most = unattended ? FEW_STEPS : MAX_STEPS, seen = new Set(); let stale = 0, nudge = '', paused; // stale: steps in a row that brought nothing new
     for (let step = 0; step < most; step++) {
       // a tool (a picture or video job) may have unloaded Colibri to free the graphics card: bring it back for this step
       if (step > 0 && backends.owns(chat.model)) await ready();
+      shelve();
       let sys = systemPrompt(chat, settings, reg, canTools, sources, proj);
       const make = () => { const w = toWire(chat, info ? !!info.vision : false, !!info && !info.vision, made, canTools && reg.defs.length > 0, canTools ? away : null, canTools && reg.defs.some((d) => /generate_image$/.test(d.function?.name))); if (remind || nudge) w.push({ role: 'user', content: remind || nudge }); return w; };
       let numCtx = backends.owns(chat.model) ? (info?.ctx || 8192) : Math.min(chat.numCtx || settings.numCtx || 8192, info?.ctx || 1e9);

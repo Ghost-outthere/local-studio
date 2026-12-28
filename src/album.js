@@ -2,9 +2,12 @@
 // Colibri keeps what it has read of a chat, but not while there is a picture in it: then every question and every step reads
 // all of it again (measured: 7 s instead of 0.3 s for 4,900 tokens, up to 90 s in long chats). So in a long chat with Colibri
 // a picture is put away once the talk has moved on. A question about it brings it back, and the model can look again with a tool.
+// A job of many steps moves on as well: a picture that belonged to a question stood in front of all its 150 steps, 88 s each.
 const crypto = require('crypto');
 const Wish = require('./renderer/wish.js');
 const MOVED_ON = 2; // the user's questions since the picture came
+const STEPS = 3; // the model's own steps since then: it has seen the picture in each of them
+const MADE = 'made'; // in look: the picture made here that the question is about (agent.js puts it there). Number 0 for the model
 const MOST = 4; // pictures at once; Colibri gets several as one sheet
 
 const isPicture = (m) => !!m.images?.length && (m.role === 'user' || m.role === 'tool');
@@ -26,15 +29,19 @@ const nth = (all, n) => { const own = all.filter((p) => p.id === all.at(-1).id);
 const numbersOf = (all, id) => all.flatMap((p, i) => (p.id === id && !p.file ? [i + 1] : []));
 const newest = (chat) => chat.messages.findLast((m) => m.role === 'user');
 // What a message shows: its own pictures, and those taken out again (look: the ids of the messages they came with)
-const ids = (m) => [...(isPicture(m) ? [m.id] : []), ...(m.look || [])];
-const shownBy = (chat, m) => [...(m.images || []), ...(m.look || []).flatMap((id) => chat.messages.find((x) => x.id === id)?.images || [])];
+const ids = (m) => [...(isPicture(m) ? [m.id] : []), ...(m.look || []).filter((id) => id !== MADE)];
+const shownBy = (chat, m, made = []) => [...(m.images || []), ...(m.look || []).flatMap((id) => (id === MADE ? made : chat.messages.find((x) => x.id === id)?.images || []))];
 
-// The messages whose pictures are put away, with their numbers: Map of message id → numbers
+// The messages whose pictures are put away, with their numbers: Map of message id → numbers. near: the ids of the newest question
+// and of what came after it, as far as pictures there are still in front of the model
 function putAway(chat) {
-  const all = pictures(chat), away = new Map(); let since = 0;
+  const all = pictures(chat), away = new Map(), q = newest(chat); let since = 0, steps = 0, asked = !q; away.near = new Set();
   for (const m of [...chat.messages].reverse()) {
-    const numbers = since >= MOVED_ON ? ids(m).flatMap((id) => numbersOf(all, id)) : [];
+    const past = steps >= STEPS, numbers = since >= MOVED_ON || past ? ids(m).flatMap((id) => numbersOf(all, id)) : [];
     if (numbers.length) away.set(m.id, numbers);
+    if (!asked && !past) away.near.add(m.id);
+    if (m === q) asked = true;
+    if (m.role === 'assistant' && m.tool_calls?.length) steps++;
     if (m.role === 'user' && !m.imageRequest) since++;
   }
   return away;
@@ -98,21 +105,28 @@ const list = (numbers) => (numbers.length > 1 ? `pictures ${numbers.slice(0, -1)
 const notes = {
   away: (n) => `\n\n(Note from A. I. Studio: ${list(n)} of this chat ${n.length > 1 ? 'were' : 'was'} shown here and ${are(n)} put away now, so you do not see ${them(n)}. If a question needs something you have not written down about ${them(n)}, call look_at_picture with numbers [${n.join(', ')}] first. Do not guess.)`,
   back: (chat, m) => { const all = pictures(chat), n = m.look.flatMap((id) => numbersOf(all, id)); return n.length ? `\n\n(Note from A. I. Studio: ${list(n)} of this chat ${are(n)} here again${m.images?.length ? ', after what was just attached' : n.length > 1 ? ', in this order' : ''}.)` : ''; },
+  // the picture made here that the question is about; what: how it is called there
+  made: (what, n) => `\n\n(Note from A. I. Studio: ${what} ${n > 1 ? 'were' : 'was'} shown here for your first steps and ${n > 1 ? 'are' : 'is'} put away now, so you do not see ${n > 1 ? 'them' : 'it'}. If you need something you have not written down about ${n > 1 ? 'them' : 'it'}, call look_at_picture with numbers [0] first. Do not guess.)`,
+  again: (can) => `\n\n(Note from A. I. Studio: it is put away again now.${can ? ' If you need it once more, call look_at_picture again.' : ''})`,
   remind: (n) => `\n\n(Note from A. I. Studio: ${list(n)} ${are(n)} put away. If this is about what can be seen there, look again with look_at_picture before you answer.)`,
 };
 
-const tool = (chat) => ({
+// made: what the app put beside the question (see madePicture in agent.js), or null
+const tool = (chat, made = null) => ({
   def: { name: 'look_at_picture', description: 'Look again at pictures of this chat that were put away. Use it whenever a question is about something in a picture that is not written down in the chat already.', parameters: { type: 'object', properties: { numbers: { type: 'array', items: { type: 'integer' }, description: 'The numbers of the pictures, for example [1], or [1, 2] to compare two' } }, required: ['numbers'] } },
   entry: {
     connectorId: 'pictures', connectorName: 'Pictures', tool: 'look_at_picture', risk: 'read', approval: 'auto',
     run: async (args = {}) => {
       const all = pictures(chat), can = all.flatMap((p, i) => (p.file ? [] : [i + 1])), asked = [...new Set([args.numbers ?? args.number ?? []].flat().map(Number))], want = asked.filter((n) => can.includes(n)).map((n) => all[n - 1].id);
+      if (made && asked.some((n) => n === 0 || made.files?.includes(all[n - 1]?.file))) want.push(MADE);
       if (!want.length) return `${asked.some((n) => all[n - 1]) ? `${asked.some((n) => all[n - 1]?.own) ? 'That picture is not attached to a message' : 'That picture was made in this chat from a description'}, and you cannot look at it.` : can.length ? 'There is no such picture.' : 'There are no pictures in this chat.'}${can.length ? ` You can look at ${can.length === 1 ? `one, number ${can[0]}` : `${can.length}: numbers ${can.join(', ')}`}.` : ''}`;
-      const there = chat.messages.slice(chat.messages.indexOf(newest(chat))).flatMap(ids), look = [...new Set([...there, ...want])].slice(-MOST); // what this question has in front of it stays there
-      const numbers = look.flatMap((id) => numbersOf(all, id)), text = list(numbers);
-      return { text: `${text[0].toUpperCase()}${text.slice(1)} ${numbers.length > 1 ? 'are in front of you, in this order' : 'is in front of you again'}.`, look, pic: true };
+      const { near } = putAway(chat), q = newest(chat), there = chat.messages.filter((m) => near.has(m.id)).flatMap((m) => [...(made && (m === q || m.look?.includes(MADE)) ? [MADE] : []), ...ids(m)]);
+      const some = [...new Set([...there, ...want])].slice(-MOST), look = some.includes(MADE) ? [MADE, ...some.filter((id) => id !== MADE)] : some; // what is still in front of the model stays there
+      const numbers = look.flatMap((id) => numbersOf(all, id)), it = look.includes(MADE) ? (made.kind === 'video' ? 'the still from the video this question is about' : made.data.length > 1 ? `the ${made.data.length} pictures this question is about` : 'the picture this question is about') : '';
+      const text = [it, numbers.length ? list(numbers) : ''].filter(Boolean).join(', then '), many = numbers.length + (it ? made.data.length : 0) > 1;
+      return { text: `${text[0].toUpperCase()}${text.slice(1)} ${many ? 'are in front of you, in this order' : 'is in front of you again'}.`, look, pic: true };
     },
   },
 });
 
-module.exports = { copyName, pictures, current, called, putAway, bringBack, shownBy, notes, tool };
+module.exports = { MADE, copyName, pictures, current, called, putAway, bringBack, shownBy, notes, tool };
