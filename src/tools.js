@@ -8,6 +8,7 @@ const skills = require('./skills');
 const plugins = require('./plugins');
 const textfile = require('./textfile');
 const { asksHelper, fileNames } = require('./named');
+const secrets = require('./secrets');
 
 const runShell = ({ command, cwd }, { signal } = {}) => new Promise((resolve) => {
   const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { cwd: cwd || process.env.USERPROFILE, windowsHide: true });
@@ -124,6 +125,7 @@ function safePath(p, chat) {
     return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
   });
   if (!ok) throw new Error('Path is outside the shared folders.');
+  if (secrets.is(abs)) throw new Error(secrets.WHY);
   return abs;
 }
 
@@ -322,8 +324,8 @@ const BUILTIN = {
           if (own) return out.join('\n') || 'No matches.';
           try { root = safePath(p, ctx?.chat); if (!here) throw new Error('That folder does not exist. Use list_dir on "." to see the real folders.'); } catch (e) { if (out.length) return out.join('\n'); throw e; }
           const SKIP = /^(node_modules|\.git|dist|build|out|__pycache__|\.venv|venv|target|\.next)$/i;
-          const inFile = (fp, name) => {
-            let text; try { if (fs.statSync(fp).size > 1_500_000) return; const t = textfile.decode(fs.readFileSync(fp)); if (!t) return; text = t.text; } catch { return; }
+          const shut = secrets.marks(), inFile = (fp, name) => {
+            let text; try { if (fs.statSync(fp).size > 1_500_000 || secrets.is(fp, shut)) return; const t = textfile.decode(fs.readFileSync(fp)); if (!t) return; text = t.text; } catch { return; }
             find(name, text);
           };
           if (fs.statSync(root).isFile()) { inFile(root, path.basename(root)); return out.join('\n') || 'No matches.'; }
@@ -435,7 +437,7 @@ const BUILTIN = {
   shell: {
     name: 'Shell', icon: '⌨️', description: 'Run PowerShell commands on this PC. Powerful and risky: every command asks first.',
     tools: [{
-      name: 'run_command', risk: 'act', description: 'Run a PowerShell command and return its output.',
+      name: 'run_command', risk: 'act', check: secrets.command, description: 'Run a PowerShell command and return its output.',
       parameters: { type: 'object', properties: { command: { type: 'string' }, cwd: { type: 'string', description: 'Working directory (optional)' } }, required: ['command'] },
       run: async ({ command, cwd }, ctx) => {
         const snap = require('./undo').shellBefore({ chat: ctx?.chat, turn: ctx?.turn, command, cwd: cwd || ctx?.chat?.project });
@@ -444,12 +446,12 @@ const BUILTIN = {
         return saved ? { text, undoGroup: saved.group, undoCount: saved.count } : text;
       },
     }, {
-      name: 'run_gpu_job', risk: 'act',
+      name: 'run_gpu_job', risk: 'act', check: secrets.command,
       description: 'Run a long PowerShell job that needs the graphics card for ComfyUI (making pictures or video clips). The card is shared with the chat model, so A. I. Studio first unloads the chat model (Colibri), starts ComfyUI, runs your command, closes ComfyUI, and the chat model reloads by itself before your next step. Put the whole batch in ONE command (for example every shot of an episode), because each switch costs a minute or two. Use this instead of run_command for anything that uses ComfyUI. Do not start or stop Colibri or ComfyUI yourself.',
       parameters: { type: 'object', properties: { command: { type: 'string', description: 'The PowerShell command for the whole job' }, cwd: { type: 'string', description: 'Working directory (optional)' }, start_comfyui: { type: 'boolean', description: 'Start ComfyUI first (default true). Use false if the command starts its own ComfyUI.' }, minutes: { type: 'number', description: 'Longest it may run, default 60, at most 240' } }, required: ['command'] },
       run: (args, { signal, chat, notice }) => require('./gpu').runJob(args, { signal, chat, notice, clip }),
     }, {
-      name: 'start_gpu_job', risk: 'act',
+      name: 'start_gpu_job', risk: 'act', check: secrets.command,
       description: 'Like run_gpu_job, but the job runs in the background and this returns at once. It starts when your current reply is finished: A. I. Studio then unloads the chat model, runs ComfyUI and the command, gives the card back, and tells the user (and adds a note to this chat) when it is done. Use it for long batches (many minutes) so the user is not left waiting. Tell the user what you started and that they can watch it in the GPU panel. Use gpu_job_status to check on it later.',
       parameters: { type: 'object', properties: { start_at: { type: 'string', description: 'Hold the job until a time: "tonight" (the overnight hour set in A. I. Studio), "2am", "23:30" or a date. Use it for long batches the user does not need now.' }, after_previous: { type: 'boolean', description: 'Run only after the most recent unfinished GPU job ends successfully (a chain: render, then voice, then compose)' }, command: { type: 'string', description: 'The PowerShell command for the whole job' }, title: { type: 'string', description: 'A short name for the job' }, cwd: { type: 'string' }, start_comfyui: { type: 'boolean', description: 'Start ComfyUI first (default true)' }, minutes: { type: 'number', description: 'Longest it may run, default 60, at most 240' } }, required: ['command'] },
       run: (args, { chat }) => {
@@ -557,7 +559,7 @@ async function build({ chat, warn = () => {}, only, without = [] }) {
       for (const t of c._tools || []) {
         const ro = t.annotations?.readOnlyHint === true;
         add(`${safeName(c.name)}__${safeName(t.name)}`, { description: t.description || t.title, parameters: t.inputSchema }, {
-          connectorId: c.id, connectorName: c.name, tool: t.name, risk: ro ? 'read' : 'act', approval: c.approval,
+          connectorId: c.id, connectorName: c.name, tool: t.name, risk: ro ? 'read' : 'act', approval: c.approval, check: secrets.args,
           run: async (args) => {
             const r = await mcp.call(c, t.name, args);
             return r.isError ? 'Error: ' + r.text : r.text;

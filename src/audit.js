@@ -31,6 +31,7 @@ function flagOf(e) {
   if (e.tool === 'run_command' || e.tool === 'run_gpu_job' || e.tool === 'start_gpu_job') {
     const cmd = String(e.args?.command || '');
     for (const [re, label] of RISKY) if (re.test(cmd)) why.add(label);
+    if (require('./secrets').command(e.args)) why.add('touches keys or passwords');
     if (e.project && cmd) {
       // an absolute path on a drive that is not the project folder
       const proj = String(e.project).toLowerCase().replace(/\//g, '\\');

@@ -5,7 +5,7 @@ Desktop chat app for every model in your local Ollama install.
 - **Model dropdown** – all installed models, searchable, with vision / tools / thinking badges and memory warnings.
 - **Auto** – the first entry in the model menu picks a model for each message: a quick one for simple questions, one that can see for pictures, your big one for hard questions. It prefers what is loaded already, says under each answer which model it was and why, and never picks a cloud model by itself. Settings → *Models for tasks* sets your own choices.
 - **Separate chats** – one JSON file per chat, own model, system prompt and connector set.
-- **Connectors** – built-in Time, Web, Files, Shell plus any MCP server (stdio or HTTP). Actions ask for approval.
+- **Connectors** – built-in Time, Web, Files, Shell plus any MCP server (stdio or HTTP). Actions ask for approval. A model that says a tool is missing although it is there is told so, and goes on with it. The files with your sign-ins and connector keys stay closed to every file and shell tool.
 - **Skills** – SKILL.md folders; use `/skill-name` in a message or let tool-capable models load them.
 - **Plugins** – folders bundling skills + connectors (own `plugin.json` or Claude-style layout).
 - **Library (RAG)** – index folders/PDF/DOCX/text/code with a local embedding model; attach libraries per chat (or per schedule) and answers cite their sources.
