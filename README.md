@@ -35,7 +35,7 @@ Run: double-click `A. I. Studio.vbs`, or `npm start`. Test: see `test/e2e.js`
 - **Models screen** shows Colibri's status with Start / Stop buttons (it uses the `coli` launcher that Colibri's setup installed).
 - **Settings → Colibri** sets the address, an optional API key (`COLI_API_KEY`) and an on/off switch.
 - Colibri serves one request at a time, so a second chat waits or gets a "busy" message.
-- Colibri reads every tool description before its first word, so its chats only get the connectors you ask for: "search the web for…", "which files are in my folder?", "draw me…", or a connector by name. They stay for the rest of the chat.
+- Colibri reads every tool description before its first word, so its chats only get the connectors you ask for: "search the web for…", "which files are in my folder?", "draw me…", "schedule my short for Friday" (Metricool), or a connector by name. They stay for the rest of the chat.
 - It goes on from what it has read of a chat. A picture stops that, so in long chats a picture is put away two questions later, or after three steps of a longer job. It comes back when a question is about it, and the model can take it out again itself.
 - Colibri keeps the share of the graphics card that was free when it was loaded. If another program had the card then, the chat says so, and the app loads Colibri again as soon as there is room.
 - Colibri and Ollama models take turns, because they rarely fit on the graphics card together. An Ollama chat waits for the step Colibri is on, not for its whole reply. Then Colibri makes room, and loads again when the other chat is answered. If another program pushes Colibri off the card in the middle of a step, the app loads it again once there is room and repeats that step.

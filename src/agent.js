@@ -239,7 +239,7 @@ function roomForTools(numCtx, toolTokens, sysTokens, modelMax) {
 
 // When even the largest window we will use cannot hold every tool, send whole connectors: the ones your messages name
 // first, then as many others as fit, smallest first. Returns the definitions to send and the connectors left out.
-function pickTools(reg, budget, userText) {
+function pickTools(reg, budget, userText, meant = () => false) {
   const size = (d) => estTokens(JSON.stringify(d));
   if (reg.defs.reduce((n, d) => n + size(d), 0) <= budget) return { defs: reg.defs, dropped: [] };
   const groups = new Map();
@@ -249,7 +249,7 @@ function pickTools(reg, budget, userText) {
     g.defs.push(d); g.size += size(d);
   }
   const said = String(userText || '').toLowerCase();
-  const named = (g) => { const n = g.name.toLowerCase(); const first = n.split(/[^a-z0-9]+/)[0]; return said.includes(n) || (first.length >= 5 && said.includes(first)); };
+  const named = (g) => { const n = g.name.toLowerCase(); const first = n.split(/[^a-z0-9]+/)[0]; return said.includes(n) || (first.length >= 5 && said.includes(first)) || meant(g); };
   const order = [...groups.values()].sort((a, b) => named(b) - named(a) || a.size - b.size);
   let used = 0; const keep = new Set(), dropped = [];
   for (const g of order) {
@@ -388,7 +388,8 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
       if (!backends.owns(chat.model) && chat.messages.some((m) => m.role === 'tool' && m.images?.length)) numCtx = Math.max(numCtx, Math.min(16384, info?.ctx || 16384));
       let sendDefs = canTools ? reg.defs : [];
       if (!backends.owns(chat.model) && sendDefs.length) {
-        const picked = pickTools(reg, Math.floor(Math.min(MAX_GROWN_CTX, info?.ctx || MAX_GROWN_CTX) * 0.65), chat.messages.filter((m) => m.role === 'user').map((m) => m.content).join('\n'));
+        const picked = pickTools(reg, Math.floor(Math.min(MAX_GROWN_CTX, info?.ctx || MAX_GROWN_CTX) * 0.65), chat.messages.filter((m) => m.role === 'user').map((m) => m.content).join('\n'),
+          (g) => { const e = reg.byName[g.defs[0].function.name]; return !tools.BUILTIN[e?.connectorId] && wantsConnector({ id: e?.connectorId, name: g.name }, chat.messages.filter((m) => m.role === 'user'), g.defs.map((d) => reg.byName[d.function.name]?.tool || '')); });
         sendDefs = picked.defs;
         if (step === 0 && picked.dropped.length) emit({ type: 'notice', text: `Too many connector tools for this model, so these were left out of this reply: ${picked.dropped.join(', ')}. To use one, name it in your message, or switch others off under Connectors.` });
       }

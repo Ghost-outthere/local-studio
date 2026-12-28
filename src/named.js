@@ -59,17 +59,49 @@ function meansFiles(text, given) {
   return (text.match(FILE_NAME) || []).some((n) => !given.some((f) => String(f.name || '').toLowerCase().endsWith(n.toLowerCase())));
 }
 
+// A service that schedules posts, such as Metricool: known by its tools, or by its name while it is not connected yet
+const plansPosts = (c, toolNames = []) => c.catalogId === 'metricool' || /\b(?:metricool|buffer|hootsuite|publer|postiz)\b/i.test(c.name || '') || toolNames.some((t) => /(?:^|__|_)(?:create|update|add|get)_?(?:scheduled?_?posts?)|(?:^|_)schedule_?posts?(?:$|_)/i.test(t));
+// It is meant when a post is to be scheduled, without naming the service. “Schedule a meeting about the video” and “every day at 9 tell me …” are something else
+const DAY = '(?:mon|tues|wednes|thurs|fri|satur|sun)day', SITE = '(?:youtube|tiktok|instagram|insta|facebook|linkedin|pinterest|bluesky|twitter)';
+const POST = '(?:(?:posts?|videos?|shorts|reels?|clips?|tiktoks?|carousels?|uploads|tweets?)(?!-| (?:calls?|chats?|meetings?|shoots?|shooting|conferences?|interviews?|sessions?|edit\\w*|office|tasks?|jobs?|runs?)\\b)|short(?=\\s*(?:$|[,;:()"”]|(?:on|for|at|to|in|and|that|we|you|i|this|next|tomorrow|tonight|videos?|about|from|by|now|please|with|after|before|as|then)\\b)))\\b';
+const WHEN = '(?:tomorrow|tonight|later|next (?:week|month|' + DAY + ')|(?:on|this|for|coming) ' + DAY + '|(?:on|for) the \\d{1,2}(?:st|nd|rd|th)|(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]* \\d{1,2}|at (?:noon|midnight|\\d{1,2}(?::\\d\\d)?)|in (?:\\w+ ){1,2}(?:hours?|days?|weeks?))\\b';
+const IT = '(?:it|this|that|them|these|those|both|all of (?:it|them))', re = (s) => new RegExp(s, 'i');
+const VERB = '(?<!\\b(?:an?|the|my|our|your|his|her|their|this|that|tight|busy|daily|weekly|on|not|never|don[’\']t|without|posting|release|content)\\s)\\b(?:re)?schedul(?:e|ing)';
+const GAP = '(?:(?!(?:meetings?|calls?|appointments?|reminders?|tasks?|jobs?|runs?|interviews?|backups?|shoots?|visits?|lessons?|class(?:es)?|flights?|dates?|events?|time|breaks?|work)\\b)[\\w’\'“"-]+\\s+)';
+const PLAN = {
+  named: re('\\b' + SITE + '\\b|\\b' + POST),
+  thing: re(VERB + '\\s+' + GAP + '{0,6}?["“]?(?:' + POST + '|' + SITE + '\\b)'), // schedule the 1904 baseball short
+  itTo: re(VERB + '\\s+' + IT + '\\b[^\\n]{0,60}?\\b(?:to (?:post|publish|upload|go (?:out|live|up)|be (?:posted|published|uploaded))\\b|' + SITE + '\\b)'), it: re(VERB + '\\s+' + IT + '\\b'),
+  other: /\b(?:every|daily|weekly|hourly|tasks?|remind\w*|meetings?|calls?|prompts?|summar\w+|reports?|news)\b/i, // then “schedule it” is about a task of the app
+  post: re('(?<!\\b(?:i|i[’\']ll|we|we[’\']ll|they|he|she|people|will|not|don[’\']t|never|an?|the|my|our|your|blog)\\s)\\b(?:post|publish|upload|share|release)\\s+(?:' + IT + '\\b|(?:[\\w’\'“"-]+\\s+){1,6}?["“]?' + POST + ')'), when: re('\\b' + WHEN),
+  asked: /\b(?:what|which|anything|something|show|check|see|list|look|how many|do i have)\b/i, set: /\b(?:scheduled|queued up|lined up)\b/i,
+  calendar: /\b(?:check|show|open|see|add|put|what|look|fill)\b[^\n]{0,60}\b(?:my|our) (?:content|posting|social(?: media)?) (?:calendar|planner|schedule)\b/i,
+  move: re('\\b(?:move|push|shift|postpone|delay)\\s+' + GAP + '{0,6}?' + POST + '[^\\n]{0,40}?\\b(?:to|until|till|by) (?:the )?(?:' + DAY + '|tomorrow|next (?:week|month)|\\d{1,2}(?:st|nd|rd|th)\\b|\\d{1,2}(?::\\d\\d)? ?(?:am|pm)\\b|(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]* \\d)'),
+  // a question about how such things are done, or something to write
+  none: /\bremind (?:me|us)\b|\bhow (?:do|does|can|could|would|should|to)\b(?![^\n]*\b(?:my|this|these|it|them)\b)|\b(?:apps?|tools?|software|ways?|sites?|websites?|services?|scripts?|programs?|code|functions?|bots?|articles?|guides?|essays?|tips|ideas)\s+(?:to|that|which|for|about|on how)\b/i,
+};
+const TOPIC = re('\\b' + SITE + '\\b|\\b(?:my|our|the|an?|this|these|new|\\d+) (?:[\\w-]+ ){0,3}?(?:shorts|reels?|tiktoks?|posts?|carousels?)\\b|\\b(?:make|create|edit|render|generate|produce)\\b[^.?!\\n]{0,50}\\b(?:videos?|clips?|' + POST + ')|\\b(?:my|our|this|the|an?) (?:[\\w-]+ ){0,3}?short(?=\\s*(?:$|[.,;:!?]|(?:on|for|about|video)\\b))');
+const bare = (text) => String(text || '').replace(/(?:https?:\/\/|www\.)\S+/gi, ' ').replace(/\b([ap])\.m\./gi, '$1m');
+// about: this chat is about a post, a short or the like, so “schedule it” means that
+function asksPlan(text, about = false) {
+  return bare(text).split(/[.?!]+(?=\s|$)|\n+/).some((s) => {
+    if (PLAN.none.test(s)) return false; const named = PLAN.named.test(s);
+    return PLAN.thing.test(s) || PLAN.itTo.test(s) || PLAN.move.test(s) || PLAN.calendar.test(s) || (about && PLAN.it.test(s) && !PLAN.other.test(s))
+      || ((named || about) && PLAN.post.test(s) && PLAN.when.test(s)) || (named && PLAN.asked.test(s) && PLAN.set.test(s)) || (about && /\b(?:what|which|show|check|see)\b/i.test(s) && PLAN.set.test(s) && !PLAN.other.test(s));
+  });
+}
+
 // c: a connector; messages: what the user wrote, oldest first. One message that needs it is enough: it stays for the follow-ups.
 const LONG = 1500; // characters; in a longer message the request stands at the start or the end, and the rest is mostly pasted
 function wantsConnector(c, messages, toolNames = []) {
-  const builtin = c.kind === 'builtin', given = []; let seen = false; // a picture so far
+  const builtin = c.kind === 'builtin', given = [], plans = !builtin && plansPosts(c, toolNames); let seen = false, about = false; // a picture so far; whether it is about a post
   return messages.some((m) => {
-    if (m.imageRequest) { seen = true; return builtin && c.id === 'image'; } // made with /image: what follows is often about it, but its words ask for nothing else
+    if (m.imageRequest) { seen = about = true; return builtin && c.id === 'image'; } // made with /image: what follows is often about it, but its words ask for nothing else
     given.push(...(m.files || [])); seen ||= !!m.images?.length;
     const text = String(m.content || ''), ask = text.length <= LONG ? text : `${text.slice(0, 500)}\n${text.slice(-500)}`;
     const known = builtin && (c.id === 'time' || c.id === 'files' || (c.id === 'image' && m.images?.length)); // their names are everyday words
     if (namesConnector(known ? `${c.name.replace(/ ?\(.*/, '')} connector` : c.name, text, toolNames, known)) return true;
-    if (!builtin) return false;
+    if (!builtin) { if (!plans) return false; about ||= TOPIC.test(bare(ask)); return asksPlan(ask, about); }
     return c.id === 'files' ? meansFiles(ask, given) : c.id === 'image' ? [...MEANT.image, ...(seen ? CHANGE : [])].some((r) => r.test(uncount(ask))) : (MEANT[c.id] || []).some((r) => r.test(ask));
   });
 }
@@ -85,4 +117,4 @@ function asksHelper(text, names = []) {
   return HELPER.some((r) => r.test(text)) || names.flatMap((n) => [n.split(':')[0].split('/').pop(), n.split('::')[1]]).map(bare).some((n) => n.length > 3 && said.includes(n));
 }
 
-module.exports = { namesConnector, wantsConnector, asksPlace, asksHelper, fileNames };
+module.exports = { namesConnector, wantsConnector, plansPosts, asksPlace, asksHelper, fileNames };
