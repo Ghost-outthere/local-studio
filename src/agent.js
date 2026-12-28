@@ -301,7 +301,7 @@ function fit(chat, make, room) {
 // Summarise the messages that no longer fit, so the model keeps the gist instead of losing it. known: the summary of those
 // left out before. A lot can go at once, so it is folded in in parts that fit the window. Kept on the chat with where it ends.
 // job: they are the first steps of the request being worked on, so what was done counts as well.
-async function summarize(chat, fresh, known, numCtx, signal, job) {
+async function summarize(chat, fresh, known, numCtx, signal, job, seat) {
   const most = Math.max(14000, Math.min(60000, Math.floor(numCtx * 1.2))), words = numCtx >= 32768 ? 400 : 200, parts = [];
   for (const m of fresh) {
     const t = `${m.role.toUpperCase()}: ${(m.content || JSON.stringify(m.tool_calls || '')).slice(0, 2500)}`;
@@ -316,7 +316,7 @@ async function summarize(chat, fresh, known, numCtx, signal, job) {
     };
     if (!backends.owns(chat.model) || backends.info(chat.model)?.thinking) body.think = false;
     let out = '';
-    for await (const part of ollama.chat(body, signal)) { if (part.message?.content) out += part.message.content; }
+    for await (const part of ollama.chat(body, signal, { seat })) { if (part.message?.content) out += part.message.content; }
     if (!out.trim()) throw new Error('empty summary');
     text = out.trim();
   }
@@ -346,10 +346,13 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
   };
   let partial = null;
   let sources = [];
+  // Colibri and an Ollama model take turns (turns.js). A Colibri reply gives its seat back after every step, an Ollama reply keeps it
+  const seat = ollama.seat(chat.model, { label: chat.title, kept: true, linger: backends.owns(chat.model) ? 0 : 30000 });
+  const ready = () => gpu.ready(seat, { signal, notice: (text) => emit({ type: 'notice', text }), status: (text) => emit({ type: 'status', text }) });
 
   try {
     if (String(chat.model).startsWith('comfy::')) throw new Error('This chat uses a video model, which makes videos instead of text replies. Describe the video you want and send it, or pick a language model from the model menu to chat.');
-    if (backends.owns(chat.model)) { await gpu.waitIdle({ signal, notice: (text) => emit({ type: 'notice', text }) }); await backends.ensureRunning((text) => emit({ type: 'notice', text }), signal); }
+    if (backends.owns(chat.model)) await ready();
     await buildReg();
     if (canTools && reg.left.length) emit({ type: 'notice', text: 'Connectors are left out of Colibri chats until you ask for what they do (for example “search the web” or “look in my folder”), to keep them quick.' });
     if (chat.library?.length) {
@@ -363,7 +366,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
     const most = unattended ? FEW_STEPS : MAX_STEPS, seen = new Set(); let stale = 0, nudge = '', paused; // stale: steps in a row that brought nothing new
     for (let step = 0; step < most; step++) {
       // a tool (a picture or video job) may have unloaded Colibri to free the graphics card: bring it back for this step
-      if (step > 0 && backends.owns(chat.model)) { await gpu.waitIdle({ signal, notice: (text) => emit({ type: 'notice', text }) }); await backends.ensureRunning((text) => emit({ type: 'notice', text }), signal); }
+      if (step > 0 && backends.owns(chat.model)) await ready();
       let sys = systemPrompt(chat, settings, reg, canTools, sources, proj);
       const make = () => { const w = toWire(chat, info ? !!info.vision : false, !!info && !info.vision, made, canTools && reg.defs.length > 0, canTools ? away : null, canTools && reg.defs.some((d) => /generate_image$/.test(d.function?.name))); if (remind || nudge) w.push({ role: 'user', content: remind || nudge }); return w; };
       let numCtx = backends.owns(chat.model) ? (info?.ctx || 8192) : Math.min(chat.numCtx || settings.numCtx || 8192, info?.ctx || 1e9);
@@ -386,7 +389,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
       let sum = was.length ? chat.summary.text : '', fresh = '';
       if (now.length) {
         emit({ type: 'status', text: 'Making room: the older part of this chat is being summarised…' });
-        try { fresh = await summarize(chat, tell, sum, numCtx, signal, job); if (fresh && job) fresh += '\n(The first steps on the request that is being worked on are in here too. They are done: do not do them again.)'; } catch (e) { if (signal.aborted) throw e; } finally { emit({ type: 'status', text: '' }); }
+        try { fresh = await summarize(chat, tell, sum, numCtx, signal, job, seat); if (fresh && job) fresh += '\n(The first steps on the request that is being worked on are in here too. They are done: do not do them again.)'; } catch (e) { if (signal.aborted) throw e; } finally { emit({ type: 'status', text: '' }); }
         if (fresh) { sum = fresh; chat.summary = { n: gone, next, text: sum }; store.saveChat(chat); }
         emit({ type: 'notice', text: fresh ? `Long conversation: the ${gone} oldest message(s) were summarised to fit the ${numCtx}-token context window.` : `Conversation is longer than the ${numCtx}-token context window; ${gone} oldest message(s) were left out of this reply. Raise the context length in Settings if you need more.` });
         chat.clock = Date.now(); proj = tools.projectContext(chat); sys = systemPrompt(chat, settings, reg, canTools, sources, proj); wire = leaveOut(make, gone); // it is all read again anyway
@@ -404,9 +407,12 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
       partial = { content: '', thinking: '', calls: [], final: null, t0: Date.now(), tFirst: 0 };
       const unwatch = backends.owns(chat.model) ? backends.watch((text) => emit({ type: 'status', text })) : null;
       try {
-        for await (const part of ollama.chat(body, signal)) {
+        for await (const part of ollama.chat(body, signal, { seat, fresh: true })) {
           const m = part.message || {};
           if (part.notice) emit({ type: 'notice', text: part.notice });
+          if (part.status !== undefined) emit({ type: 'status', text: part.status });
+          if (part.waited) partial.t0 = Date.now(); // waiting for its turn is not the time the answer took
+          if (part.fresh) { partial = { content: '', thinking: '', calls: [], final: null, t0: partial.t0, tFirst: 0 }; emit({ type: 'delta', fresh: true }); } // it starts over
           if (!partial.tFirst && (m.content || m.thinking || m.tool_calls)) partial.tFirst = Date.now();
           if (m.thinking && !partial.tThink0) partial.tThink0 = Date.now();
           if (m.content && partial.tThink0 && !partial.tThink1) partial.tThink1 = Date.now();
@@ -491,7 +497,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
           else if (no) { result = 'Error: ' + no; status = 'error'; }
           else {
             emit({ type: 'toolRunning', callId: tc.id });
-            try { const rr = await t.run(tc.args || {}, { signal, chat, turn, numCtx, notice: (text) => emit({ type: 'notice', text }), progress: (p) => emit({ type: 'progress', ...p }) }); if (rr && typeof rr === 'object' && 'text' in rr) { gen = rr.gen; undo = rr.undo; ugroup = rr.undoGroup; ucount = rr.undoCount; frames = rr.images?.length ? rr.images : undefined; look = rr.look; result = tools.capResult(String(rr.text), toolCap()); picFrames = !!rr.pic; } else result = tools.capResult(String(rr), toolCap()); }
+            try { const rr = await t.run(tc.args || {}, { signal, chat, turn, numCtx, seat, notice: (text) => emit({ type: 'notice', text }), progress: (p) => emit({ type: 'progress', ...p }) }); if (rr && typeof rr === 'object' && 'text' in rr) { gen = rr.gen; undo = rr.undo; ugroup = rr.undoGroup; ucount = rr.undoCount; frames = rr.images?.length ? rr.images : undefined; look = rr.look; result = tools.capResult(String(rr.text), toolCap()); picFrames = !!rr.pic; } else result = tools.capResult(String(rr), toolCap()); }
             catch (e) { if (signal.aborted) throw e; result = 'Error: ' + (e.message || e); status = 'error'; }
           }
         }
@@ -523,7 +529,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
       emit({ type: 'error', message: msg });
     }
     emit({ type: 'done' });
-  }
+  } finally { seat.end(); }
 }
 
 function friendly(msg, model) {

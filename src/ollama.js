@@ -3,6 +3,7 @@ const os = require('os');
 const store = require('./store');
 const backends = require('./backends');
 const longFetch = require('./longfetch');
+const turns = require('./turns');
 
 let host = 'http://127.0.0.1:11434';
 const setHost = (h) => { host = (h || host).replace(/\/+$/, ''); };
@@ -52,11 +53,20 @@ async function* ndjson(path, body, signal) {
 
 let beforeChat = async () => {};
 const setBeforeChat = (fn) => { beforeChat = fn; };
-async function* own(body, signal) { await beforeChat().catch(() => {}); yield* ndjson('/api/chat', { stream: true, ...body }, signal); }
-const chat = (body, signal) => (backends.owns(body.model) ? backends.chat(body, signal) : own(body, signal));
+const full = (name) => (/:[^/]*$/.test(name) ? name : name + ':latest');
+const asked = new Set(), used = (name) => (name ? asked.has(full(name)) : asked.size > 0), forget = () => asked.clear(); // models of this app that may still be loaded
+// Its turn beside Colibri, see turns.js. Whoever asks several times, or has a time limit, takes the seat first and passes it on
+const seat = (model, o) => (backends.owns(model) ? turns.seat('colibri', o) : modelsCache.find((m) => m.name === full(model))?.cloud ? turns.FREE : turns.seat('ollama', o));
+async function* own(body, signal, { seat: mine = seat(body.model) } = {}) {
+  try { yield* mine.turn(signal); asked.add(full(body.model)); await beforeChat().catch(() => {}); yield* ndjson('/api/chat', { stream: true, ...body }, signal); } finally { mine.rest(); }
+}
+const chat = (body, signal, o) => (backends.owns(body.model) ? backends.chat(body, signal, o) : own(body, signal, o));
 // text to speech, for the models that can: answers with a WAV
 async function speak(body, signal) {
-  await beforeChat().catch(() => {});
+  const mine = seat(body.model);
+  try { await mine.wait({ signal }); asked.add(full(body.model)); await beforeChat().catch(() => {}); return await spoken(body, signal); } finally { mine.rest(); }
+}
+async function spoken(body, signal) {
   const r = await longFetch(host + '/v1/audio/speech', { method: 'POST', body: JSON.stringify({ response_format: 'wav', ...body }), signal, headers: { 'content-type': 'application/json' } });
   if (!r.ok) { let t = await r.text(); try { t = JSON.parse(t).error?.message || JSON.parse(t).error || t; } catch {} throw new Error('The voice could not speak this: ' + String(t || 'HTTP ' + r.status).slice(0, 200)); }
   return Buffer.from(await r.arrayBuffer());
@@ -125,4 +135,4 @@ async function modelInfo(name) {
 const markNoTools = (name) => { if (backends.owns(name)) return backends.markNoTools(name); const m = modelsCache.find((x) => x.name === name); if (m) m.tools = false; };
 const markNoThinking = (name) => { if (backends.owns(name)) return backends.markNoThinking(name); const m = modelsCache.find((x) => x.name === name); if (m) m.thinking = false; };
 
-module.exports = { setBeforeChat, setHost, getHost, chat, speak, embed, pull, ps, version, remove, unload, listModels, modelInfo, markNoTools, markNoThinking };
+module.exports = { seat, used, forget, setBeforeChat, setHost, getHost, chat, speak, embed, pull, ps, version, remove, unload, listModels, modelInfo, markNoTools, markNoThinking };

@@ -17,6 +17,7 @@ const scheduler = require('./scheduler');
 const icon = require('./icon');
 const rag = require('./rag');
 const voice = require('./voice');
+const turns = require('./turns');
 const updater = require('./updater');
 const postqueue = require('./postqueue');
 const catalog = require('./catalog');
@@ -137,13 +138,14 @@ async function pickModel(chat, { emit, signal }) {
   let got = automodel.choose(chat, facts);
   const take = () => { chat.model = got.name; chat.autoKind = got.kind; chat.autoWhy = got.why; emit({ type: 'auto', model: got.name, why: got.why }); notice(`Auto chose ${got.display}: ${got.why}.`); };
   take();
-  if (backends.owns(got.name)) try { await gpu.waitIdle({ signal, notice }); await backends.ensureRunning(notice, signal); }
+  const seat = backends.owns(got.name) && ollama.seat(got.name, { label: chat.title });
+  if (seat) try { await gpu.ready(seat, { signal, notice, status: (text) => emit({ type: 'status', text }) }); }
   catch (e) {
     if (signal.aborted) return;
     const skip = facts.models.filter((m) => backends.owns(m.name)).map((m) => m.name); // the engine itself did not start, so none of its models will do
     try { got = automodel.choose(chat, { ...facts, skip }); } catch { throw e; }
     notice(`Colibri did not start (${String(e.message || e).slice(0, 160)}), so another model answers.`); take();
-  }
+  } finally { seat.end(); }
 }
 async function runAgent(o) {
   const { chat, signal, emit } = o;
@@ -241,17 +243,18 @@ handle('compare:run', ({ runId, prompt, models }) => {
   const settings = store.getSettings();
   const answer = async ({ model, i, first }) => {
     const notice = (text) => send('compare:event', { runId, i, type: 'notice', text });
-    let t0 = Date.now(), tFirst = 0, loadMs = 0, final = null, content = ''; // loading is told apart, or a fast model that had to load looks slow
+    const seat = ollama.seat(model); let t0 = Date.now(), tFirst = 0, loadMs = 0, final = null, content = ''; // loading is told apart, or a fast model that had to load looks slow
     try {
       if (ac.signal.aborted) throw new Error('Stopped');
       send('compare:event', { runId, i, type: 'turn' });
-      if (backends.owns(model)) { await gpu.waitIdle({ signal: ac.signal, notice }); t0 = Date.now(); await backends.ensureRunning(notice, ac.signal); loadMs = Date.now() - t0; }
+      if (backends.owns(model)) { await gpu.waitIdle({ signal: ac.signal, notice }); await seat.wait({ signal: ac.signal, notice, status: (t) => t && notice(t) }); t0 = Date.now(); await backends.ensureRunning(notice, ac.signal); loadMs = Date.now() - t0; }
       else if (first) { await gpu.clearColibri({ signal: ac.signal, notice, usedByChat: colibriInUse }); t0 = Date.now(); }
       const info = await ollama.modelInfo(model);
       const body = { model, messages: [...(settings.systemPrompt ? [{ role: 'system', content: settings.systemPrompt }] : []), { role: 'user', content: prompt }], options: { temperature: settings.temperature, num_ctx: backends.owns(model) ? undefined : Math.min(settings.numCtx || 8192, info?.ctx || 1e9) }, keep_alive: settings.keepAlive || '10m' };
-      for await (const part of ollama.chat(body, ac.signal)) {
+      for await (const part of ollama.chat(body, ac.signal, { seat })) {
         const m = part.message || {};
-        if (part.notice) notice(part.notice);
+        if (part.notice || part.status) notice(part.notice || part.status);
+        if (part.waited) t0 = Date.now();
         if (!tFirst && (m.content || m.thinking)) tFirst = Date.now();
         if (m.thinking) send('compare:event', { runId, i, type: 'thinking', text: m.thinking });
         if (m.content) { content += m.content; send('compare:event', { runId, i, type: 'delta', text: m.content }); }
@@ -261,7 +264,7 @@ handle('compare:run', ({ runId, prompt, models }) => {
       send('compare:event', { runId, i, type: 'done', content, stats: { tokens: final?.eval_count || 0, tps: genMs > 0 && final.eval_count > 1 ? +(final.eval_count / (genMs / 1000)).toFixed(1) : 0, loadMs, firstMs: tFirst ? Math.max(0, tFirst - t0 - loadMs) : 0, totalMs: Date.now() - t0 } });
     } catch (e) {
       send('compare:event', { runId, i, type: ac.signal.aborted ? 'stopped' : 'error', text: String(e.message || e) });
-    }
+    } finally { seat.rest(); }
   };
   // Two models on one graphics card slow each other down, and then their speeds mean nothing: they take turns.
   // A Colibri that is already loaded goes first, otherwise last. Cloud models do not use the card.
@@ -1339,7 +1342,8 @@ handle('library:search', ({ ids, query }) => rag.search(ids, query));
 handle('library:embedModels', async () => { try { return { models: (await ollama.listModels()).filter((m) => m.embedding).map((m) => m.name), picked: await rag.pickEmbedModel().catch(() => '') }; } catch { return { models: [], picked: '' }; } });
 
 // voice
-handle('voice:transcribe', ({ wav, engine }) => voice.transcribe({ wav, engine }));
+// what is said has to be there at once: while a Colibri reply is under way, Windows listens instead of a model that would have to wait for its turn
+handle('voice:transcribe', ({ wav, engine }) => voice.transcribe({ wav, engine: turns.inReply() ? 'windows' : engine }));
 
 // schedules
 handle('schedules:list', () => scheduler.list());
@@ -1542,15 +1546,18 @@ handle('say:write', async ({ about, secs, parts }) => {
 // one question to a model that is answered in JSON. “auto” takes the model that Auto would use for writing, or one that can see
 async function askModel(prompt, { model = 'auto', schema, images = [], signal, notice = () => {}, temperature = 0.7 } = {}) {
   if (!model || model === 'auto') model = automodel.choose({ messages: [{ role: 'user', content: images.length ? 'What is this?' : 'Write a script', images }] }, await autoFacts()).name;
-  const own = backends.owns(model); if (own) { await gpu.waitIdle({ signal, notice }); await backends.ensureRunning(notice, signal); }
-  const info = await ollama.modelInfo(model), settings = store.getSettings(), sig = AbortSignal.any([signal, AbortSignal.timeout(15 * 60000)].filter(Boolean)), sees = images.length && info?.vision;
-  const body = { model, messages: [{ role: 'user', content: prompt, ...(sees ? { images: images.map((b) => (Buffer.isBuffer(b) ? b.toString('base64') : b)) } : {}) }], options: { temperature, num_ctx: own ? undefined : Math.min(8192, info?.ctx || 1e9) }, keep_alive: settings.keepAlive || '10m', ...(schema && !own ? { format: schema } : {}) };
-  if (info?.thinking) body.think = false;
-  for (let go = 0; ; go++) {
-    let out = ''; for await (const part of ollama.chat(body, sig)) out += part.message?.content || '';
-    try { return JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)); } catch {}
-    if (go) throw Object.assign(new Error('The model did not answer in the expected form. Try again, or choose another model.'), { code: 'FORM' });
-  }
+  const own = backends.owns(model), seat = ollama.seat(model);
+  try {
+    if (own) await gpu.ready(seat, { signal, notice }); else await seat.wait({ signal, notice });
+    const info = await ollama.modelInfo(model), settings = store.getSettings(), sig = AbortSignal.any([signal, AbortSignal.timeout(15 * 60000)].filter(Boolean)), sees = images.length && info?.vision;
+    const body = { model, messages: [{ role: 'user', content: prompt, ...(sees ? { images: images.map((b) => (Buffer.isBuffer(b) ? b.toString('base64') : b)) } : {}) }], options: { temperature, num_ctx: own ? undefined : Math.min(8192, info?.ctx || 1e9) }, keep_alive: settings.keepAlive || '10m', ...(schema && !own ? { format: schema } : {}) };
+    if (info?.thinking) body.think = false;
+    for (let go = 0; ; go++) {
+      let out = ''; for await (const part of ollama.chat(body, sig, { seat })) out += part.message?.content || '';
+      try { return JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)); } catch {}
+      if (go) throw Object.assign(new Error('The model did not answer in the expected form. Try again, or choose another model.'), { code: 'FORM' });
+    }
+  } finally { seat.rest(); }
 }
 motion.init({ ask: askModel, facts: autoFacts, log });
 // ---- the best moments of a long video ----
@@ -1942,18 +1949,21 @@ handle('queue:pickFile', async () => {
 // a model writes a title and caption for each chosen account, from your description (it cannot watch the video)
 handle('queue:draft', async ({ model, about, targets }) => {
   if (!String(about || '').trim()) throw new Error('Say what is in the video first.');
-  if (backends.owns(model)) await backends.ensureRunning(() => {});
-  const info = await ollama.modelInfo(model);
-  const settings = store.getSettings();
-  const ask = `Write a title and a caption for posting one short video to these accounts:\n${targets.map((t, i) => `${i}: ${t.platform} account "${t.label}"`).join('\n')}\n\nWhat is in the video: ${String(about).slice(0, 2000)}\n\nSuit each platform. Title under 90 characters. Caption of one to three sentences with a few hashtags. Do not invent facts that are not in the description. Answer with JSON only, keyed by the account number: {"0":{"title":"...","caption":"..."}}`;
-  const body = { model, messages: [{ role: 'user', content: ask }], options: { temperature: 0.7, num_ctx: backends.owns(model) ? undefined : Math.min(settings.numCtx || 8192, info?.ctx || 1e9) }, keep_alive: settings.keepAlive || '10m' };
-  if (info?.thinking) body.think = false;
-  let out = '';
-  for await (const part of ollama.chat(body, AbortSignal.timeout(6 * 60000))) out += part.message?.content || '';
-  let j = null;
-  try { j = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)); } catch {}
-  if (!j) throw new Error('The model did not answer in the expected form. Try again or pick another model.');
-  return targets.map((t, i) => ({ title: String(j[i]?.title || ''), caption: String(j[i]?.caption || '') }));
+  const seat = ollama.seat(model);
+  try {
+    await seat.wait(); if (backends.owns(model)) await backends.ensureRunning(() => {});
+    const info = await ollama.modelInfo(model);
+    const settings = store.getSettings();
+    const ask = `Write a title and a caption for posting one short video to these accounts:\n${targets.map((t, i) => `${i}: ${t.platform} account "${t.label}"`).join('\n')}\n\nWhat is in the video: ${String(about).slice(0, 2000)}\n\nSuit each platform. Title under 90 characters. Caption of one to three sentences with a few hashtags. Do not invent facts that are not in the description. Answer with JSON only, keyed by the account number: {"0":{"title":"...","caption":"..."}}`;
+    const body = { model, messages: [{ role: 'user', content: ask }], options: { temperature: 0.7, num_ctx: backends.owns(model) ? undefined : Math.min(settings.numCtx || 8192, info?.ctx || 1e9) }, keep_alive: settings.keepAlive || '10m' };
+    if (info?.thinking) body.think = false;
+    let out = '';
+    for await (const part of ollama.chat(body, AbortSignal.timeout(6 * 60000), { seat })) out += part.message?.content || '';
+    let j = null;
+    try { j = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)); } catch {}
+    if (!j) throw new Error('The model did not answer in the expected form. Try again or pick another model.');
+    return targets.map((t, i) => ({ title: String(j[i]?.title || ''), caption: String(j[i]?.caption || '') }));
+  } finally { seat.rest(); }
 });
 
 // ---------- phone access ----------

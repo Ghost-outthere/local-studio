@@ -5,6 +5,7 @@ const { spawn, execFile } = require('child_process');
 const store = require('./store');
 const backends = require('./backends');
 const comfy = require('./comfy');
+const turns = require('./turns');
 
 const enabled = () => store.getSettings().gpuHandoff !== false;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -34,6 +35,16 @@ async function waitIdle({ signal, notice } = {}) {
     if (!said) { said = true; notice?.(`Waiting for the graphics card: ${holderLabel()} is using it. Colibri comes back when it finishes. Press stop to give up waiting.`); }
     await sleep(1000);
   }
+}
+
+// before a question to Colibri: it waits for a job that has the card and for an Ollama reply, and Colibri is loaded. seat: see turns.js
+async function ready(seat, { signal, notice, status } = {}) {
+  for (;; seat.pause()) {
+    await waitIdle({ signal, notice });
+    await seat.wait({ signal, notice, status });
+    if (!busy()) break; // the reply it waited for can leave a job behind that starts at once
+  }
+  await backends.ensureRunning(notice, signal);
 }
 
 // ---- keeping ComfyUI warm between pictures ----
@@ -67,6 +78,16 @@ async function clearOllama() {
   if (loaded.length) { vramAt = 0; await sleep(500); }
   return loaded.length;
 }
+// Before a question to a Colibri that is loaded already: a model that this app used in Ollama is still there, for hours if that is
+// how Settings has it, and Windows gives the card and the memory to both. Small ones, such as the one that searches documents, may stay
+async function clearOurs() {
+  const ollama = require('./ollama'); if (!enabled() || !frees() || !ollama.used()) return;
+  const ours = async () => ((await ollama.ps()).models || []).filter((m) => ollama.used(m.name) && !(m.size < 1e9));
+  let loaded = await ours(); if (loaded.length) vramAt = 0;
+  for (const m of loaded) await ollama.unload(m.name).catch(() => {});
+  for (let i = 0; i < 16 && loaded.length; i++) { await sleep(250); loaded = await ours(); }
+  if (!loaded.length) ollama.forget(); // nothing to look for before the next step
+}
 // Colibri is at work for somebody. A question that was stopped does not count, although the engine may still be reading it
 const atWork = (st) => !!(st.health?.active || st.health?.queued) && !backends.abandoned(st.health);
 // The other way round, for a comparison: a Colibri nobody is using gives the card to an Ollama model. It reloads by itself when it is needed.
@@ -80,6 +101,14 @@ async function clearColibri({ signal, notice, usedByChat = () => false } = {}) {
   vramAt = 0; await sleep(1500);
   return true;
 }
+// An Ollama reply has its turn while a Colibri reply is under way: Colibri goes, and comes back before its next step (turns.js)
+let going = null;
+const makeRoomForOllama = (signal) => (going ||= (async () => {
+  for (let i = 0; i < 12; i++) { const st = await backends.status({ quick: true }).catch(() => null); if (!st?.running || !atWork(st)) break; await sleep(500); } // the step has just ended: it takes a moment until Colibri says so
+  await clearColibri({ signal });
+})().catch(() => {}).finally(() => { going = null; }));
+turns.setup({ on: enabled, makeRoom: makeRoomForOllama });
+backends.setBeforeAsk(() => Promise.race([clearOurs().catch(() => {}), sleep(8000)]));
 backends.setBeforeStart(async () => { if (!busy()) await endSession(); await Promise.race([clearOllama().catch(() => {}), sleep(8000)]); });
 backends.setRoom(async () => (busy() || !enabled() ? null : vram()));
 require('./ollama').setBeforeChat(yieldToChat);
@@ -276,4 +305,4 @@ async function selfTest({ chatRunning = () => false, notice } = {}) {
   return { ok: steps.every((s) => s.ok !== false), steps };
 }
 
-module.exports = { clearColibri, onChange, endSession, keepMin, quit, selfTest, idleCheck, enabled, makeRoom, withGpu, summary, runCommand, runJob, acquire, waitIdle, busy, holderLabel, status, freeNow };
+module.exports = { clearColibri, onChange, endSession, keepMin, quit, selfTest, idleCheck, enabled, makeRoom, withGpu, summary, runCommand, runJob, acquire, waitIdle, ready, busy, holderLabel, status, freeNow };

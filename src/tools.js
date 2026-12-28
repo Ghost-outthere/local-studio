@@ -387,7 +387,7 @@ const BUILTIN = {
         name: 'delegate_task', risk: 'act', when: helping,
         description: 'Give a self-contained task to another local model (a helper agent) and get its answer back. It gets only the words you write: it cannot see this conversation, or the pictures and files in it, so give it all the context it needs. The helper has no tools. Use list_models to see the model names. Use it when the user asks for another model or a second opinion, not for what you can answer yourself.',
         parameters: { type: 'object', properties: { model: { type: 'string', description: 'Its name, exactly as list_models gives it' }, task: { type: 'string', description: 'The full task, with all needed context' }, role: { type: 'string', description: 'Optional role for the helper, e.g. "You are a careful code reviewer."' } }, required: ['model', 'task'] },
-        run: async ({ model, task, role }, { signal, chat, numCtx }) => {
+        run: async ({ model, task, role }, { signal, chat, numCtx, notice, seat }) => {
           const ollama = require('./ollama'), backends = require('./backends');
           if (!model || !task) throw new Error('Both model and task are required.');
           const list = await chatModels(), good = list.filter((m) => !tooBig(m)).map((m) => m.name), all = [...good, ...list.filter(tooBig).map((m) => m.name)];
@@ -401,7 +401,8 @@ const BUILTIN = {
           const body = { model: pick, stream: false, messages: [...(role ? [{ role: 'system', content: String(role) }] : []), { role: 'user', content: String(task) }], options: { temperature: st.temperature, ...(backends.owns(pick) ? {} : { num_ctx: (pick === chat?.model && numCtx) || Math.min(it.ctx || 1e9, Math.max(8192, Math.ceil(String(task).length / 3) + 4096)) }) }, keep_alive: st.keepAlive || '10m' }; // room for this task, not for the longest chat: that alone can take more memory than the model
           if (!backends.owns(pick) || backends.info(pick)?.thinking) body.think = false;
           let text = '';
-          for await (const part of ollama.chat(body, signal)) if (part.message?.content) text += part.message.content;
+          if (backends.owns(pick)) seat?.pause(); // or the helper would wait for the one who asked it
+          for await (const part of ollama.chat(body, signal)) { if (part.notice) notice?.(part.notice); if (part.message?.content) text += part.message.content; }
           return `Answer from ${pick}:\n\n${text.trim() || '(the helper returned nothing)'}`;
         },
       },

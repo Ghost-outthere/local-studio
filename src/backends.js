@@ -8,6 +8,7 @@ const path = require('path');
 const { spawn, execFile } = require('child_process');
 const store = require('./store');
 const share = require('./share');
+const turns = require('./turns');
 
 const PREFIX = 'colibri::';
 const owns = (name) => typeof name === 'string' && name.startsWith(PREFIX);
@@ -111,6 +112,7 @@ async function ensureRunning(notice, signal) {
   const st = loading ? {} : await status({ quick: true });
   if (st.running) {
     if (abandoned(st.health)) return past(notice, signal);
+    await beforeAsk().catch(() => {}); // an Ollama model that is still loaded gives the card and the memory back
     if (!got) weighRunning(); // it was loaded before this app was opened: looked up meanwhile
     else if (tight() && !st.health?.active && !st.health?.queued && await roomy()) await again(notice, signal, 'Colibri was loaded while another program had the graphics card, so it was slow. Now there is room: it loads again first, which takes a minute or two…');
     return;
@@ -138,7 +140,7 @@ const plan = (id) => new Promise((resolve) => { // it only calculates and loads 
 async function weigh(id, fresh) {
   const mine = ++turn; got = near = null; if (fresh) stuck = ''; // started from here, so it can be stopped from here
   if (!id || setup().backend !== 'cuda') return;
-  const r = await share.look(path.dirname(installInfo().cmd || '')).catch(() => null); if (!r) return;
+  const r = await share.look(path.dirname(installInfo().cmd || '')).catch(() => null); if (!r?.mb) return;
   const hope = best(id) ? 0 : share.hope(await plan(id)), held = share.pushed(r, best(id) || hope), moved = share.moved(r, sizeMB(id)); if (mine !== turn) return; // stopped or started again meanwhile
   if (fresh && r.mb > best(id) && !held && !share.little(r.mb, hope / 2)) setBest(id, r.mb); // compared is always the moment after loading: at work it may take more
   got = { id, ...r, hope, held, moved }; near = { ...r, at: Date.now() };
@@ -151,41 +153,81 @@ const tight = () => !!got && got.id !== stuck && !got.moved && share.little(got.
 // Another program at work on the card makes every answer slow, for as long as it is there. Loading again would not help, but the line says
 // why it takes so long. So when a question takes longer than 15 seconds, the app looks who is there, and now and then again
 let near = null, looks = false; // the last look: { mb, other, ram, name, at }
+function glance() {
+  if (looks) return; looks = true; const mine = turn;
+  share.look(path.dirname(installInfo().cmd || '')).catch(() => null).then((r) => { looks = false; if (mine === turn) near = { ...r, at: Date.now() }; });
+}
+// it had enough, and the last look says that Windows has given most of it to somebody else meanwhile
+const want = () => best(got.id) || got.mb;
+const lost = () => !!got && got.id !== stuck && got.id === chosenId() && !tight() && share.lost(near, want());
 function beside(secs) {
   if (!got || tight()) return '';
-  const age = near ? Date.now() - near.at : Infinity, there = age < 45000 && near.other > 1000 && share.pushed(near, best(got.id) || got.hope), mine = turn;
-  if (!looks && age > (there ? 15000 : 30000) && (there || secs >= 15)) { looks = true; share.look(path.dirname(installInfo().cmd || '')).catch(() => null).then((r) => { looks = false; if (mine === turn) near = { ...r, at: Date.now() }; }); }
-  return there ? ` · slower than usual, because ${share.who(near.name)} is using the graphics card too` : '';
+  const age = near ? Date.now() - near.at : Infinity, there = age < 45000 && near.other > 1000 && share.pushed(near, best(got.id) || got.hope);
+  if (age > (there ? 15000 : 30000) && (there || secs >= 15)) glance();
+  return there ? ` · slower than usual, because ${share.who(near.name)} is using the graphics card too` : secs >= 15 && age < 45000 && lost() ? ' · very slow, because it was pushed off the graphics card. It loads again by itself if that stays so' : '';
 }
-async function roomy() { const c = await room().catch(() => null); return !!c && !!got && share.enough(c.totalMB - c.usedMB, got.mb, best(got.id) || got.hope); }
+async function roomy(mb = got?.mb, most = got && (best(got.id) || got.hope)) { const c = await room().catch(() => null); return !!c && !!got && share.enough(c.totalMB - c.usedMB, mb, most); }
 async function again(notice, signal, text, more = true) { // more: because it can get more of the card now
   const id = got?.id || chosenId(), mb = got?.mb || 0; notice?.(text);
   const r = await orStopped(track(id, async () => { await halt(); return launch({ quiet: true }); }), signal);
-  if (r?.already) { if (more) stuck = id; return; } // started from an administrator window, for example: it cannot be stopped from here
+  if (r?.already) { stuck = id; return; } // started from an administrator window, for example: it cannot be stopped from here
   if (!more || got?.id !== id || got.mb >= mb * 1.3) vain = 0;
   else if (!got.held) return setBest(id, got.mb); // it takes no more than before, and nobody else has the card: so this is what it gets
   else if (++vain > 1) { stuck = id; return; } // another program was quicker twice: left as it is until the next start
   if (tight()) notice?.(share.why(got));
 }
-// A question that is still being read when there is room on the card again: starting over takes minutes instead of an hour
-async function* chat(body, signal) {
-  const own = new AbortController(); let begun = false, over = false, seen = 0, looking = false;
-  const alone = async () => { const s = await getJson('/health', 3000).catch(() => null), l = s?.live?.[0]; return s?.scheduler?.active === 1 && !s.scheduler.queued && l?.state === 'reading' && !l.tokens; };
-  const t = setInterval(async () => {
-    if (looking || begun || over || loading || !tight()) return;
-    looking = true; try { seen = (await roomy()) && (await alone()) ? seen + 1 : 0; } finally { looking = false; }
-    if (seen > 1 && !begun && !over) { over = true; own.abort(); } // twice in a row: not just a gap between two jobs of the other program
-  }, LOOK);
-  t.unref?.();
-  try {
-    for await (const part of ask(body, AbortSignal.any([signal, own.signal].filter(Boolean)))) { if (over) break; if (part.message) begun = true; yield part; }
-    if (!over) return;
-  } catch (e) { if (!over || signal?.aborted) throw e; } finally { clearInterval(t); }
-  yield { notice: 'There is room on the graphics card again. Colibri loads again, so it answers at full speed. Your message is sent again by itself…' };
-  await again(null, signal);
-  yield* ask(body, signal);
+// A question that is still being read when there is room on the card again: starting over takes minutes instead of an hour.
+// There are two kinds. An engine that got too little when it loaded keeps to that. And one that had enough can lose it in the middle
+// of a question, to a program that needs a lot of memory: it goes on without the card then, also when that program has gone, and
+// took over an hour and a half for a step of a minute and a half. That one starts over as well when it has begun to write and gets no
+// further, if whoever asked can take back what is shown already (fresh).
+const TRIES = 2; // for one question. After that it goes on as it is
+async function* steady(body, signal, fresh) {
+  for (let n = 0; ; n++) {
+    const own = new AbortController(), asked = Date.now(); let begun = false, over = false, done = false, seen = 0, looking = false, poor = false, last = 0;
+    const alone = async () => {
+      const s = await getJson('/health', 3000).catch(() => null), l = s?.live?.[0]; if (s?.scheduler?.active !== 1 || s.scheduler.queued || !l) return false;
+      return (l.state === 'reading' && !l.tokens) || (!poor && l.state === 'writing' && l.tok_s_now < 1 && l.elapsed_s - l.read_s > 10 && (!begun || fresh));
+    };
+    const t = n < TRIES && setInterval(async () => {
+      if (looking || over || done || loading || !got) return;
+      looking = true;
+      try {
+        poor = tight();
+        if (poor ? begun : !missing()) return;
+        seen = (await roomy(poor ? got.mb : near.mb || 0, poor ? undefined : want())) && (await alone()) ? seen + 1 : 0;
+      } finally { looking = false; }
+      if (seen > 1 && !over && !done && !(poor && begun)) { over = true; own.abort(); } // twice in a row: not just a gap between two jobs of the other program
+    }, LOOK);
+    // the same, but Windows needs seconds to tell what the engine has. So it is asked now and then, and every answer counts once
+    const missing = () => {
+      const at = near?.at > asked ? near.at : 0, now = Date.now();
+      if (now - asked > LATE && now - at > (at && lost() ? LATE : 2 * LATE)) glance();
+      if (!at || !lost()) { seen = 0; return false; }
+      if (at === last) return false;
+      last = at; if (near.other > 1000) beforeAsk().catch(() => {}); return true;
+    };
+    if (t) t.unref?.();
+    try {
+      for await (const part of ask(body, AbortSignal.any([signal, own.signal].filter(Boolean)))) { if (over) break; if (part.message) begun = true; if (part.done) done = true; yield part; }
+      if (!over) return;
+    } catch (e) { if (!over || signal?.aborted) throw e; } finally { clearInterval(t); }
+    if (begun) yield { fresh: true };
+    yield { notice: poor ? 'There is room on the graphics card again. Colibri loads again, so it answers at full speed. Your message is sent again by itself…'
+      : 'Another program had pushed Colibri off the graphics card, and it didn’t come back by itself. Now there is room, so Colibri loads again, which takes a minute or two. Then it does this step once more…' };
+    await again(null, signal, undefined, poor);
+  }
 }
-let LOOK = 5000; const setLook = (ms) => { LOOK = ms; };
+// seat: its turn beside Ollama models, see turns.js. Whoever asks several times has taken it already
+async function* chat(body, signal, { seat = turns.seat('colibri'), fresh = false } = {}) {
+  const was = halts;
+  try {
+    yield* seat.turn(signal);
+    if (halts !== was) { yield { notice: 'Colibri made room for another model. It loads again now, which takes a minute or two…' }; await ensureRunning(null, signal); }
+    yield* steady(body, signal, fresh);
+  } finally { seat.rest(); }
+}
+let LOOK = 5000, LATE = 15000; const setLook = (ms, late = LATE) => { LOOK = ms; LATE = late; };
 
 // ---------------- idle tracking (so Colibri can be unloaded after a quiet spell) ----------------
 let lastUsed = Date.now();
@@ -277,7 +319,7 @@ async function readError(r) {
 // Colibri's server stays up when its engine goes, and starts a new one. Until it has noticed, it drops a request or fails it
 // at once, and right after a start it can do the same. Nothing of the reply has been written then, so the question is asked again.
 const ASK_AGAIN = [1500, 3000, 6000];
-let halted = 0; // when this app last stopped Colibri: a request that ended with it is not asked again
+let halts = 0, halted = 0; // how often, and when this app last stopped Colibri: a request that ended with it is not asked again
 const serverThere = () => fetch(cfg().url + '/health', brief(3000)).then((r) => r.text()).then(() => true, () => false);
 
 async function* ask(body, signal) {
@@ -499,8 +541,8 @@ const run = (cmd, args) => new Promise((resolve) => {
   let out = ''; p.stdout.on('data', (d) => (out += d)); p.stderr.on('data', (d) => (out += d));
   p.on('close', (code) => resolve({ code, out: out.trim() })); p.on('error', (e) => resolve({ code: -1, out: String(e) }));
 });
-let beforeStart = async () => {}; // the picture side gives the card back first
-const setBeforeStart = (fn) => { beforeStart = fn; };
+let beforeStart = async () => {}, beforeAsk = async () => {}; // the picture side, and the models in Ollama, give the card back first
+const setBeforeStart = (fn) => { beforeStart = fn; }, setBeforeAsk = (fn) => { beforeAsk = fn; };
 function start(opts) {
   if (loading) return loading.promise; // e.g. a chat asking while the Models screen is loading one
   const chosen = modelsOnDisk().find((m) => m.id === store.getSettings().colibriModel) || modelsOnDisk().find((m) => m.isDefault);
@@ -574,7 +616,7 @@ function stop() {
 async function halt() {
   const inst = installInfo();
   if (!inst.installed) throw new Error('Colibri isn’t installed.');
-  halted = Date.now(); got = null; turn++; left = 0;
+  halts++; halted = Date.now(); got = null; turn++; left = 0;
   const r = await run(inst.cmd, ['stop']);
   // `coli stop` can return before the server has gone: wait until it stops answering
   for (let i = 0; i < 30; i++) { if (!(await status({ quick: true })).running) break; await new Promise((x) => setTimeout(x, 1000)); }
@@ -583,4 +625,4 @@ async function halt() {
   return { code: r.code, output: r.out.slice(-300) };
 }
 
-module.exports = { setBeforeStart, setRoom, abandoned, waitedFor: () => open > 0, _setLook: setLook, _share: () => got, _plan: plan, touch, idleFor, ensureRunning, isLoading, settled, PREFIX, owns, bare, listModels, info, markNoTools, markNoThinking, chat, status, start, stop, use, setOnLoad, setOnState, _track: track, modelsOnDisk, installInfo, toOpenAI, watch, describe };
+module.exports = { setBeforeStart, setBeforeAsk, setRoom, abandoned, waitedFor: () => open > 0, _setLook: setLook, _share: () => got, _plan: plan, touch, idleFor, ensureRunning, isLoading, settled, PREFIX, owns, bare, listModels, info, markNoTools, markNoThinking, chat, status, start, stop, use, setOnLoad, setOnState, _track: track, modelsOnDisk, installInfo, toOpenAI, watch, describe };

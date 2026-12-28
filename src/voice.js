@@ -38,10 +38,14 @@ function windowsEngine(wavPath, signal) {
 const most = (secs) => Math.ceil(60 + secs * 15);
 async function modelEngine(model, b64, { secs = 60, signal, ctx } = {}) {
   let text = ''; const thinks = (await ollama.modelInfo(model).catch(() => null))?.thinking; // one that thinks about what it hears can go on for minutes and then has nothing to say
-  for await (const part of ollama.chat({
-    model, stream: true, ...(thinks ? { think: false } : {}), options: { temperature: 0, num_predict: most(secs), num_ctx: ctx || store.getSettings().numCtx || 8192 }, keep_alive: store.getSettings().keepAlive || '10m',
-    messages: [{ role: 'user', content: 'Transcribe this audio verbatim. Output only the spoken words, with normal punctuation and no commentary.', images: [b64] }],
-  }, AbortSignal.any([signal, AbortSignal.timeout(420000)].filter(Boolean)))) text += part.message?.content || '';
+  const seat = ollama.seat(model); // its turn beside Colibri comes first: the time limit is for the listening
+  try {
+    await seat.wait({ signal });
+    for await (const part of ollama.chat({
+      model, stream: true, ...(thinks ? { think: false } : {}), options: { temperature: 0, num_predict: most(secs), num_ctx: ctx || store.getSettings().numCtx || 8192 }, keep_alive: store.getSettings().keepAlive || '10m',
+      messages: [{ role: 'user', content: 'Transcribe this audio verbatim. Output only the spoken words, with normal punctuation and no commentary.', images: [b64] }],
+    }, AbortSignal.any([signal, AbortSignal.timeout(420000)].filter(Boolean)), { seat })) text += part.message?.content || '';
+  } finally { seat.rest(); }
   return text.trim().replace(/^["“]|["”]$/g, '');
 }
 
