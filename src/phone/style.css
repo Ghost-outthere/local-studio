@@ -25,6 +25,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 input[type=text], input[type=search], input[type=datetime-local], select, textarea { width: 100%; min-height: 44px; padding: 10px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
 textarea { resize: none; }
 input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); }
+.branched { display: flex; align-items: center; gap: 8px; margin: 14px 0; color: var(--muted); font-size: 0.8125rem; } .branched::before, .branched::after { content: ''; flex: 1 0 12px; height: 1px; background: var(--border); } .branched span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 12px; margin-bottom: 10px; }
 .card.tap { display: block; width: 100%; text-align: left; }
 .row { display: flex; align-items: center; gap: 8px; }
@@ -70,7 +71,7 @@ mark { background: #f5d76e; color: #1a1a1a; border-radius: 3px; padding: 0 2px; 
 .flash { animation: flash 2.4s ease-out 1; }
 @keyframes flash { 0%, 40% { box-shadow: 0 0 0 3px #e07f5a; } 100% { box-shadow: 0 0 0 0 transparent; } }
 button.listening { background: #7a2b2b; border-color: #c0504d; }
-[data-chatbar] { margin: 0 0 8px; gap: 8px; }
+[data-chatbar] { margin: 0 0 8px; gap: 8px; flex-wrap: wrap; } [data-chatbar] .btn { white-space: nowrap; flex: none; }
 #foot .row > .btn:not(.primary):not(.danger) { padding-left: 10px; padding-right: 10px; min-width: 0; }
 #foot .row > .btn.primary:last-child, #foot .row > .btn.danger:last-child { margin-left: auto; }
 

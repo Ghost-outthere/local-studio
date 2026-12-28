@@ -25,6 +25,7 @@ const backends = require('./backends');
 const notes = require('./notes');
 const activity = require('./activity');
 const summary = require('./summary');
+const branch = require('./branch');
 const besttime = require('./besttime');
 const disk = require('./disk');
 const comfy = require('./comfy');
@@ -827,18 +828,13 @@ handle('models:pullCancel', ({ name }) => pulls.get(name)?.abort());
 handle('chats:list', () => store.listChats());
 handle('chats:get', ({ id }) => store.getChat(id));
 handle('chats:create', ({ model, id }) => { const c = store.createChat({ model, ...(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) && !store.getChat(id) ? { id } : {}) }); send('chats:changed'); return c; });
-handle('chats:branch', ({ id, msgId }) => {
+handle('chats:branch', ({ id, msgId, asked, name }) => {
   const src = store.getChat(id);
   if (!src) throw new Error('Chat not found');
-  const i = src.messages.findIndex((m) => m.id === msgId);
-  if (i < 0) throw new Error('Message not found');
-  const msgs = JSON.parse(JSON.stringify(src.messages.slice(0, i + 1)));
-  // the branch keeps everything that shapes a reply: model, instructions, documents, tools, project and model settings, and how the chat is
-  // cut and dated, so that the model can go on from what it has read already
-  const kept = Object.fromEntries(['model', 'auto', 'system', 'library', 'toolsOff', 'think', 'project', 'temperature', 'numCtx', 'clock', 'short', 'summary'].filter((k) => src[k] !== undefined).map((k) => [k, JSON.parse(JSON.stringify(src[k]))]));
-  const c = store.createChat({ ...kept, title: 'Branch: ' + src.title.slice(0, 44), messages: msgs });
+  const { init, back } = branch.make(src, { msgId, asked, name, busy: runs.has(id), titles: store.listChats().map((c) => c.title) }), c = store.createChat(init);
+  if (allowed.get(id)?.size) allowed.set(c.id, new Set(allowed.get(id))); // what was allowed “for this chat” holds in its copy as well
   send('chats:changed');
-  return c;
+  return { id: c.id, title: c.title, auto: !!c.auto, back };
 });
 handle('chat:star', ({ chatId, msgId, starred }) => {
   const c = store.getChat(chatId);

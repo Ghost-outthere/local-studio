@@ -215,8 +215,8 @@ const routes = {
       const i = c.messages.findIndex((m) => m.role !== 'tool' && m.role !== 'error' && String(m.content || '').toLowerCase().includes(q));
       if (i >= 0) start = Math.max(0, Math.min(i - 3, n - 60));
     }
-    const end = Math.min(n, start + 60);
-    return { id: c.id, title: c.title, model: c.model, auto: !!c.auto, pinned: !!c.pinned, updated: c.updated, taskId: c.scheduleId || '', messages: c.messages.slice(start, end).map(message), earlier: start, later: n - end };
+    const end = Math.min(n, start + 60), b = c.branchOf, from = b && deps.chat(b.id);
+    return { id: c.id, title: c.title, model: c.model, auto: !!c.auto, pinned: !!c.pinned, updated: c.updated, taskId: c.scheduleId || '', ...(b ? { branch: { id: from ? b.id : '', title: clip(from?.title || b.title, 120), after: b.msg } } : {}), messages: c.messages.slice(start, end).map(message), earlier: start, later: n - end };
   },
   // rename, pin, delete and the model, from the phone
   chatDelete: async ({ id }) => { chatOf(id); if (deps.runningIds().includes(id)) throw new Refused(409, 'Wait for the reply to finish, or press Stop first.'); await deps.call('chats:delete', { id }); return true; },
@@ -231,6 +231,8 @@ const routes = {
     await deps.call('chats:update', { id, patch: { title: t } });
     return { title: t };
   },
+  // a copy of a chat, up to one of its messages or as far as it is now; the original stays as it is
+  chatBranch: async ({ id, msgId }) => { const c = chatOf(id); if (msgId !== undefined && !c.messages.some((m) => m.id === msgId)) throw new Refused(404, 'That message is no longer there.'); if (!c.messages.length) throw new Refused(400, 'There is nothing in this chat to branch yet.'); const r = await deps.call('chats:branch', { id, msgId }); return { id: r.id, title: r.title }; },
   chatPin: async ({ id, pinned }) => { chatOf(id); await deps.call('chats:update', { id, patch: { pinned: !!pinned } }); return { pinned: !!pinned }; },
   chatModel: async ({ id, model }) => {
     const c = chatOf(id); if ((c.auto ? 'auto' : c.model) === model) return { model }; // a message for it was quicker

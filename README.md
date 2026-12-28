@@ -21,7 +21,8 @@ Run: double-click `A. I. Studio.vbs`, or `npm start`. Test: see `test/e2e.js`
 - **Context meter** next to the model name; when a chat outgrows the model's context, older messages are summarised instead of dropped.
 - **Memory & prompts** (left bar): facts every chat should know, and prompts you reuse. Click the bulb under a message to remember it.
 - **Search**: the sidebar search looks inside messages; **Ctrl+F** finds text in the open chat; **Ctrl+K** opens a command palette for chats, models, prompts and screens.
-- **Star** messages and jump between them, or **branch** a chat from any message. Code blocks have Copy and Save.
+- **Star** messages and jump between them. Code blocks have Copy and Save.
+- **Branch** a chat to try something else: a copy goes on by itself and the original stays as it is, also while a reply is being written. Use the icon under a message, *Branch this chat* in the ⋯ menu, or the button on the phone. From one of your questions, the words come back into the box to be changed. The copy keeps the model, connectors, project and what you allowed for the chat, and a line in it leads back to the original. `/branch name` gives it a name; `/fork write the caption` starts a copy on that task while you stay where you are.
 - **Recently deleted** – deleted chats stay for 30 days and can be put back.
 - **Compare**: send one prompt to up to three models and read the answers side by side, with speed numbers. Models on your PC take turns, so each runs at its full speed.
 - **Usage**: replies, tokens and average speed per model, from your own chats.

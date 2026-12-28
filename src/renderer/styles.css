@@ -285,6 +285,7 @@ table.t tr:hover td { background: var(--panel); }
 .attachments { justify-content: flex-start; margin: 0; max-height: 96px; overflow-y: auto; padding-top: 6px; }
 .att { position: relative; } .att img { height: 58px; border-radius: 9px; border: 1px solid var(--border); display: block; }
 .att button { position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; border-radius: 50%; border: 0; background: var(--text); color: var(--bg); font-size: 11px; line-height: 1; }
+.branched { display: flex; align-items: center; gap: 8px; margin: 18px 0; color: var(--faint); font-size: 12.5px; } .branched::before, .branched::after { content: ''; flex: 1; height: 1px; background: var(--border); } .branched span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .branched .mini { flex: none; }
 .foot-hint { text-align: center; font-size: 11.5px; color: var(--faint); margin-top: 7px; }
 .slash { position: absolute; z-index: 5; }
 .dropzone { position: fixed; inset: 0; z-index: 70; background: rgba(0,0,0,.55); display: none; place-items: center; font-size: 22px; font-family: Georgia, serif; color: #fff; pointer-events: none; }

@@ -101,7 +101,7 @@ function meta(c) {
   const last = [...(c.messages || [])].reverse().find((m) => m.role === 'assistant' && m.content);
   return {
     id: c.id, title: c.title, model: c.model, ...(c.auto ? { auto: true } : {}), updated: c.updated, created: c.created,
-    pinned: !!c.pinned, scheduleId: c.scheduleId || null,
+    pinned: !!c.pinned, scheduleId: c.scheduleId || null, ...(c.branchOf ? { branch: true } : {}),
     preview: last ? oneLine(last.content) : '',
     count: (c.messages || []).length,
   };

@@ -28,7 +28,7 @@ let metaAt = 0, metaMap = new Map();
 function meta(force) {
   if (!force && Date.now() - metaAt < 30000) return metaMap;
   const m = new Map();
-  for (const c of store.listChats()) {
+  for (const c of [...store.listChats()].sort((a, b) => a.created - b.created)) { // one that is in a branch as well belongs to the chat it was made in
     let chat; try { chat = store.getChat(c.id); } catch { continue; }
     for (const msg of chat?.messages || []) for (const g of msg.gen || []) {
       if (g && g.file && !m.has(plain(g.file))) m.set(plain(g.file), { ...asked(g), chatId: chat.id, chat: chat.title || '' });

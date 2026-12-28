@@ -179,7 +179,7 @@ async function setIn(id, patch) {
 
 async function newChat() {
   const mine = ++S.moves;
-  const reuse = S.chats.find((c) => c.count === 0 && !c.scheduleId && !S.running.has(c.id)); // an empty one, but not the one whose first message is just being answered
+  const reuse = S.chats.find((c) => c.count === 0 && !c.scheduleId && !c.branch && !S.running.has(c.id)); // an empty one, but not the one whose first message is just being answered
   if (reuse) return openChat(reuse.id);
   const c = await api('chats:create', { model: S.settings.defaultModel === 'auto' ? 'auto' : pickDefaultModel() });
   await refreshChats();
@@ -213,6 +213,7 @@ function renderChat() {
   const more = h('button', { class: 'icon-btn', title: 'More' }, icon('dots'));
   more.onclick = () => menu(more, [
     ((on) => ({ label: on ? 'Unpin' : 'Pin chat', icon: 'pin', onclick: async () => { await setIn(chat.id, { pinned: !on }); refreshChats(); } }))(!!S.chats.find((c) => c.id === chat.id)?.pinned), // it may have been pinned in the list
+    { label: 'Branch this chat', icon: 'branch', onclick: () => branchFrom() },
     { label: 'Export as Markdown', icon: 'download', onclick: () => api('chats:export', { id: chat.id }).then((ok) => ok && toast('Exported')) },
     { label: 'Export as PDF', icon: 'download', onclick: () => exportDoc('pdf') },
     { label: 'Export as web page (HTML)', icon: 'download', onclick: () => exportDoc('html') },
@@ -625,7 +626,8 @@ async function slashCheck(all) {
   if (!S.skills.length) S.skills = await api('skills:list');
   if (C !== at) return;
   const q = m[1].toLowerCase();
-  const found = [{ name: 'image', description: 'Draw a picture with ComfyUI: /image a red fox in snow. For four to choose from: /image x4 a red fox in snow', enabled: true }, { name: 'video', description: 'Make a short video with ComfyUI — /video a fox running through snow', enabled: true }, ...S.skills].filter((s) => s.enabled && s.name.toLowerCase().includes(q)).slice(0, 30);
+  const found = [{ name: 'image', description: 'Draw a picture with ComfyUI: /image a red fox in snow. For four to choose from: /image x4 a red fox in snow', enabled: true }, { name: 'video', description: 'Make a short video with ComfyUI — /video a fox running through snow', enabled: true },
+    { name: 'branch', description: 'Go on in a copy of this chat, with a name if you like: /branch another idea', enabled: true }, { name: 'fork', description: 'A copy of this chat starts on a task while you stay here: /fork write the caption', enabled: true }, ...S.skills].filter((s) => s.enabled && s.name.toLowerCase().includes(q)).slice(0, 30);
   if (!found.length) return closePopover();
   const list = h('div', { class: 'picker-list', style: { width: '420px' } }, found.map((s, i) => h('button', { class: 'pick' + (i === 0 ? ' sel' : ''), onclick: () => insertSkill(s.name) },
     h('div', { class: 'main' }, h('div', { class: 'nm' }, '/' + s.name), h('div', { class: 'sub' }, (s.description || '').slice(0, 110))))));
@@ -664,10 +666,10 @@ async function refused(e, id, back) {
 async function post(id, model, { text, attach = [], files = [], skills = [] }, back) {
   const images = attach.map((a) => a.b64);
   begin(id, { content: text, images: images.length ? images : undefined, files: files.length ? files : undefined, _shown: attach.map((a) => a.url), skills: skills.length ? skills : undefined });
-  try { await api('chat:send', { chatId: id, text, images, files, model, skills }); } catch (e) { await refused(e, id, back); }
+  try { return await api('chat:send', { chatId: id, text, images, files, model, skills }); } catch (e) { await refused(e, id, back); }
 }
-async function onSendClick() {
-  if (S.running.has(S.chat.id)) return stopChat();
+async function onSendClick(e) {
+  if (S.running.has(S.chat.id) && (e || !BRANCH.test(C.ta.value.trim()))) return stopChat(); // the button stops. Enter after /fork … makes a copy, and the reply goes on
   return sendMessage();
 }
 const stopChat = () => api('chat:stop', { chatId: S.chat.id });
@@ -676,6 +678,7 @@ async function sendMessage() {
   const at = C, chat = S.chat, id = chat.id;
   let text = C.ta.value.trim();
   if (!text && !S.attach.length && !S.files.length) return;
+  const copy = text.match(BRANCH); if (copy) return branchCommand(id, copy);
   if (!modelOf(chat)) { toast('Choose a model first.', 'err'); return openModelPicker(C.modelBtn, { current: '', onPick: setModel, video: true }); }
   const isVideoChat = String(modelOf(chat)).startsWith('comfy::');
   if (isVideoChat && !/^\//.test(text)) { if (S.settings.comfyEnabled === false) { toast('ComfyUI is turned off in Settings.', 'err'); return; } text = '/video ' + text; C.ta.value = text; }
@@ -716,16 +719,18 @@ async function sendMessage() {
     try { await api('image:generate', { chatId: id, prompt, kind, ...(four ? { count: 4 } : {}), ...(kind === 'video' && isVideoChat ? { preset: chat.model.slice(7) } : {}) }); } catch (e) { await refused(e, id, back); }
     return;
   }
-  // leading /skill-name tokens force-load that skill
+  await post(id, modelOf(chat), { ...back, ...(await takeSkills(text)) }, back);
+}
+// leading /skill-name tokens force-load that skill
+async function takeSkills(text) {
   if (/^\//.test(text) && !S.skills.length) S.skills = await api('skills:list').catch(() => []);
   const skills = [];
   for (;;) {
     const m = text.match(/^\/(\S+)\s*/);
     const s = m && S.skills.find((x) => x.enabled && x.name.toLowerCase() === m[1].toLowerCase());
-    if (!s) break;
+    if (!s) return { text, skills };
     skills.push(s.name); text = text.slice(m[0].length);
   }
-  await post(id, modelOf(chat), { ...back, text, skills }, back);
 }
 
 // ---------- edit a reply ----------
@@ -847,11 +852,34 @@ async function retryImage(m) {
 }
 
 // ---------- branch & star ----------
-async function branchFrom(m) {
-  if (!m.id || String(m.id).startsWith('tmp')) return toast('Wait for the reply to finish first.', 'err');
-  const from = S.moves;
-  try { const c = await api('chats:branch', { id: S.chat.id, msgId: m.id }); await openMade(from, c.id, 'Branched into a new chat.'); }
-  catch (e) { toast(cleanErr(e), 'err'); }
+// A branch is a copy of this chat; this one stays as it is. m: the message to branch from. Without one it is all of the chat so far, also while a
+// reply is being written. From a question the copy ends before it, and the words come back into the box, to ask it differently (see branch.js)
+async function branchFrom(m, name) {
+  const from = S.moves, sent = m?.id && !String(m.id).startsWith('tmp'); // the PC knows a message that was only just sent by another name
+  try {
+    const r = await api('chats:branch', { id: S.chat.id, name, ...(sent ? { msgId: m.id } : { asked: m?.role === 'user' }) });
+    await openMade(from, r.id, r.back ? 'This is a copy. Change your question and send it again.' : 'You are in a copy now. The original stays as it is.');
+    if (r.back) askAgain(r.id, r.back);
+    return r;
+  } catch (e) { toast(cleanErr(e), 'err'); }
+}
+// /branch [name]: go on in a copy of this chat. /fork [task]: the copy starts on the task at once, and this chat stays open
+const BRANCH = /^\/(branch|fork)(?:\s+([\s\S]+))?$/i;
+async function branchCommand(id, [text, cmd, words = '']) {
+  if (!S.chat.messages.length) return toast('There is nothing in this chat to branch yet.', 'err');
+  const model = modelOf(S.chat), task = /^fork$/i.test(cmd) && !!words, back = { text, ...(task ? { attach: S.attach, files: S.files } : {}) };
+  C.ta.value = S.drafts[id] = ''; if (task) { S.attach = []; S.files = []; renderAttachments(); }
+  autosize(); closePopover();
+  if (!task) { if (!(await branchFrom(null, words))) giveBack(id, back); return; }
+  if (String(model).startsWith('comfy::') || /^\/(image|video)\b/i.test(words)) { const r = await branchFrom(); return giveBack(r ? r.id : id, r ? { ...back, text: words } : back); } // a picture or a video is asked for in the copy itself
+  let r; try { r = await api('chats:branch', { id }); } catch (e) { toast(cleanErr(e), 'err'); return giveBack(id, back); }
+  await refreshChats(); const it = { ...back, ...(await takeSkills(words)) };
+  if (await post(r.id, model, it, { ...back, text: words })) toast(`“${r.title}” is working on it. This chat stays as it is.`);
+}
+// where a branch leaves its original, with the way back
+function branchLine(b) {
+  const src = S.chats.find((c) => c.id === b.id);
+  return h('div', { class: 'branched', dataset: { branched: b.id } }, icon('branch', 13), h('span', {}, `Branched from “${src?.title || b.title}”`), src ? h('button', { class: 'mini', onclick: () => openChat(b.id) }, 'Open the original') : h('span', {}, '(deleted)'));
 }
 async function toggleStar(m, btn) {
   if (!m.id || String(m.id).startsWith('tmp')) return;
@@ -862,7 +890,7 @@ async function toggleStar(m, btn) {
   syncControls();
 }
 const starBtn = (m) => h('button', { class: 'icon-btn star' + (m.starred ? ' on' : ''), title: 'Star this message', onclick: (e) => toggleStar(m, e.currentTarget) }, icon('star', 14));
-const branchBtn = (m) => h('button', { class: 'icon-btn', title: 'Branch: continue from here in a new chat', onclick: () => branchFrom(m) }, icon('branch', 14));
+const branchBtn = (m) => h('button', { class: 'icon-btn', title: m.role === 'user' ? 'Branch: ask this differently in a copy of the chat' : 'Branch: go on from here in a copy of the chat', onclick: () => branchFrom(m) }, icon('branch', 14));
 let starIdx = -1;
 function jumpStar() {
   const els = $$('.msg.starred', C.thread);
@@ -965,7 +993,8 @@ function renderThread(forceBottom) {
   const lastAsst = [...msgs].map((m, i) => (m.role === 'assistant' && m.content ? i : -1)).filter((i) => i >= 0).pop();
   const running = S.running.has(chat.id);
   if (!msgs.length && !running) { C.thread.append(welcome()); }
-  msgs.forEach((m, i) => { const el = renderMsg(m, i, results, i === lastAsst); if (el) C.thread.append(el); });
+  const of = chat.branchOf, line = of ? (of.msg ? msgs.findIndex((m) => m.id === of.msg) : -1) : null; if (line === -1) C.thread.append(branchLine(of));
+  msgs.forEach((m, i) => { const el = renderMsg(m, i, results, i === lastAsst); if (el) C.thread.append(el); if (i === line) C.thread.append(branchLine(of)); });
   for (const a of S.approvals.filter((x) => x.chatId === chat.id)) C.thread.append(approvalCard(a));
   const last = msgs.at(-1);
   if (!running && last?.imageRequest) C.thread.append(h('div', { class: 'row', dataset: { unfinished: '1' }, style: { justifyContent: 'flex-end', gap: '8px', marginTop: '4px' } }, h('span', { class: 'faint' }, 'Stopped before it was finished.'), last.ask ? h('button', { class: 'mini', dataset: { retry: '1' }, onclick: () => retryImage(last) }, 'Try again') : null));
@@ -1049,6 +1078,11 @@ async function editFrom(i) {
   if (!(await api('chat:truncate', { chatId: id, index: i }))) return toast('Stop the current reply first.');
   const c = S.chats.find((x) => x.id === id); if (c) c.count = i;
   C.stick = true; await reloadChat(id);
+  askAgain(id, m);
+}
+// a question comes back into the box, with its pictures, files and skills
+function askAgain(id, m) {
+  if (m.source) { if (C.of === id && m.ask?.op !== 'upscale') editModal(m.source, m.ask?.op || (m.videoRequest ? 'animate' : 'edit'), { chatId: id, words: m.ask?.prompt || '' }); return; } // a change to a picture has its own dialog
   const cmd = m.imageRequest ? `/${m.videoRequest ? 'video' : 'image'} ${m.ask?.count === 4 ? 'x4 ' : ''}` : (m.skills || []).map((s) => `/${s} `).join('');
   giveBack(id, { text: cmd + (m.content || ''), attach: (m.images || []).map((b64) => ({ url: 'data:image/png;base64,' + b64, b64 })), files: m.files });
 }
