@@ -5,6 +5,7 @@ const { spawn, execFile } = require('child_process');
 const store = require('./store');
 const backends = require('./backends');
 const comfy = require('./comfy');
+const psh = require('./psh');
 const turns = require('./turns');
 
 const enabled = () => store.getSettings().gpuHandoff !== false;
@@ -178,10 +179,10 @@ function runCommand({ command, cwd, minutes = 60, signal, onOutput, onChunk, onS
   return new Promise((resolve) => {
     const mins = Math.max(1, Math.min(240, Math.round(+minutes || 60)));
     if (signal?.aborted) return resolve({ out: 'Stopped before the job started.', code: -1, timedOut: false, mins });
-    const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { cwd: cwd || process.env.USERPROFILE, windowsHide: true, env: env ? { ...process.env, ...env } : process.env });
+    const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psh.ready(command)], { cwd: cwd || process.env.USERPROFILE, windowsHide: true, env: psh.env(env) });
     let out = '', over = false;
-    const add = (d) => { try { onChunk?.(d.toString()); } catch {} out += d.toString(); if (out.length > 60000) out = out.slice(-60000); try { onOutput?.(out); } catch {} };
-    ps.stdout.on('data', add); ps.stderr.on('data', add);
+    const add = (t) => { try { onChunk?.(t); } catch {} out += t; if (out.length > 60000) out = out.slice(-60000); try { onOutput?.(out); } catch {} };
+    for (const s of [ps.stdout, ps.stderr]) { const read = psh.reader(); s.on('data', (d) => add(read(d))); }
     const kill = () => killTree(ps.pid);
     let endAt = Date.now() + mins * 60000, t = setTimeout(() => { over = true; kill(); }, mins * 60000);
     // time spent frozen by the GPU guard does not count against the job's time limit

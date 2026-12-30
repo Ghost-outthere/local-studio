@@ -96,7 +96,7 @@ function setSettings(patch) {
 
 // ---- chats ----
 // one plain line of a reply for the chat lists: no code blocks, bold marks or headings
-const oneLine = (t) => String(t || '').replace(/```[\s\S]*?(```|$)/g, ' ').replace(/^\s*(#{1,6}|>|[-*])\s+/gm, '').replace(/\*\*|__|`/g, '').replace(/\s+/g, ' ').trim().slice(0, 110);
+const oneLine = (t, most = 110) => String(t || '').replace(/```[\s\S]*?(```|$)/g, ' ').replace(/^\s*(#{1,6}|>|[-*])\s+/gm, '').replace(/\*\*|__|`/g, '').replace(/\s+/g, ' ').trim().slice(0, most);
 function meta(c) {
   const last = [...(c.messages || [])].reverse().find((m) => m.role === 'assistant' && m.content);
   return {

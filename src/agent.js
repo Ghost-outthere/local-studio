@@ -212,7 +212,7 @@ function toWire(chat, canSee = true, blind = false, made = null, tools = false, 
       const seen = album.shownBy(chat, m, here ? made.data : []), hid = canSee ? away?.get(m.id) : null;
       if (hid) tc += album.notes.away(hid); else if (again && !here) tc += album.notes.again(!!away);
       if (seen.length && !canSee) tc += '\n(This model cannot see pictures, so the picture was not shown to it. Tell the user to pick a model marked vision.)';
-      if (before) { tc += `\n\n(Note from A. I. Studio: this is what you thought before this call, so you need not think it through again: “${before.length > THOUGHTS ? '…' + before.slice(-THOUGHTS) : before}”)`; before = ''; } // the end: what it had come to
+      if (before) { tc += `\n\n(Note from A. I. Studio: this is what you thought before this call, so you need not think it through again: “${before.length > THOUGHTS ? '…' + before.slice(-THOUGHTS) : before}”)`; before = ''; } // the end: what it had come to. Put before the answer, the same call is made again less often, but then everything is thought through anew, and that takes far longer
       out.push(from({ role: 'tool', tool_name: m.name, content: tc }, m));
       if (seen.length && canSee && !hid && !faded.has(m)) { frames.push(...seen); if (m.pic) picNote ||= 'pic'; if (m.shot) picNote = 'shot'; }
     }

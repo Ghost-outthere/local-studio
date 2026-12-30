@@ -9,7 +9,7 @@ const { Readable } = require('stream');
 const store = require('./store');
 const ollama = require('./ollama');
 const agent = require('./agent'), automodel = require('./automodel'), screenask = require('./screenask');
-const tools = require('./tools');
+const tools = require('./tools'), psh = require('./psh');
 const mcp = require('./mcp');
 const skills = require('./skills');
 const plugins = require('./plugins');
@@ -230,13 +230,13 @@ async function runScheduled(s, { manual, without } = {}) {
   try {
     const last = [...chat.messages].reverse().find((m) => m.role === 'assistant' && m.content);
     const st = store.getSettings();
-    store.setSettings({ digest: [{ id: store.uid(), name: s.name, chatId: chat.id, ts: Date.now(), error: error || '', snippet: (last?.content || '').replace(/\s+/g, ' ').slice(0, 300), seen: false }, ...(st.digest || [])].slice(0, 60) });
+    store.setSettings({ digest: [{ id: store.uid(), name: s.name, chatId: chat.id, ts: Date.now(), error: error || '', snippet: store.oneLine(last?.content, 300), seen: false }, ...(st.digest || [])].slice(0, 60) });
     if (error) log('ERROR', `schedule "${s.name}": ${error}`);
     send('schedules:changed');
     activity.add('task', error ? `Task “${s.name}” failed` : `Task “${s.name}” finished`, chat.id);
     remote.alert('tasks', error ? `${s.name} failed` : s.name, error ? 'It did not finish. Open the task to see why.' : 'Finished.', { chatId: chat.id, failed: !!error });
     if (Notification.isSupported() && !quietHeld('tasks', error ? `${s.name} failed` : s.name, error ? 'It did not finish.' : 'Finished.', { failed: !!error })) {
-      const n = new Notification({ title: error ? `${s.name} failed` : s.name, body: error || (last?.content || 'Finished').replace(/\s+/g, ' ').slice(0, 160), icon: appIcon() });
+      const n = new Notification({ title: error ? `${s.name} failed` : s.name, body: error || store.oneLine(last?.content || 'Finished', 160), icon: appIcon() });
       n.on('click', () => { showWin(); send('navigate', { chat: chat.id }); });
       n.show();
     }
@@ -249,7 +249,7 @@ let goalsUp = false;
 const autogoals = require('./autogoals');
 // a line in “Recent results”; the same chat has only one
 function taskOver(name, chatId, error, snippet = '') {
-  const st = store.getSettings(); store.setSettings({ digest: [{ id: store.uid(), name, chatId, ts: Date.now(), error: error || '', snippet: String(snippet).replace(/\s+/g, ' ').slice(0, 300), seen: false }, ...(st.digest || []).filter((x) => (chatId ? x.chatId !== chatId : x.chatId || x.name !== name || x.error !== error))].slice(0, 60) });
+  const st = store.getSettings(); store.setSettings({ digest: [{ id: store.uid(), name, chatId, ts: Date.now(), error: error || '', snippet: store.oneLine(snippet, 300), seen: false }, ...(st.digest || []).filter((x) => (chatId ? x.chatId !== chatId : x.chatId || x.name !== name || x.error !== error))].slice(0, 60) });
   send('schedules:changed');
 }
 autogoals.init({
@@ -257,9 +257,10 @@ autogoals.init({
   over: (job, { chatId, state, why, error }) => {
     if (job.from === 'schedule') scheduler.note(job.of, { chatId, state, error });
     if (error && !chatId) { taskOver(job.name, '', error); activity.add('task', `“${job.name}” could not start: ${error}`); tellPc(`${job.name} could not start`, error, 'schedules'); remote.alert('tasks', `${job.name} could not start`, 'Open the app to see why.', { failed: true }); return; }
-    if (state === 'working') { activity.add('task', `Goal “${job.name}” started by itself`, chatId); send('schedules:changed'); return; }
+    const name = job.file ? `${job.name} · ${path.basename(job.file)}` : job.name; // several files of one folder can be told apart
+    if (state === 'working') { activity.add('task', `Goal “${name}” started by itself`, chatId); send('schedules:changed'); return; }
     const chat = store.getChat(chatId), last = chat?.messages.findLast((m) => m.role === 'assistant' && m.content);
-    if (chat && state !== 'stopped') taskOver(job.name, chatId, state === 'paused' ? error || 'It is paused. Open it to see why.' : '', why === 'ask' ? `Asks you: ${chat.goal.ask}` : last?.content);
+    if (chat && state !== 'stopped') taskOver(name, chatId, state === 'paused' ? error || 'It is paused. Open it to see why.' : '', why === 'ask' ? `Asks you: ${chat.goal.ask}` : last?.content);
   },
 });
 
@@ -752,17 +753,16 @@ handle('code:run', async ({ lang, code }) => {
   const dir = path.join(os.tmpdir(), 'local-studio-run-' + store.uid().slice(0, 8));
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, kind === 'py' ? 'snippet.py' : kind === 'js' ? 'snippet.js' : 'snippet.ps1');
-  fs.writeFileSync(file, String(code || ''));
+  fs.writeFileSync(file, (kind === 'ps' ? '\ufeff' : '') + String(code || '')); // without the mark Windows PowerShell reads “ü” and “€” as other signs
   let cmd, args, env = { ...process.env };
   if (kind === 'js') { cmd = process.execPath; args = [file]; env.ELECTRON_RUN_AS_NODE = '1'; }
   else if (kind === 'py') { cmd = 'python'; args = ['-X', 'utf8', file]; env.PYTHONIOENCODING = 'utf-8'; }
-  else { cmd = 'powershell.exe'; args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', file]; }
+  else { cmd = 'powershell.exe'; args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psh.ready(`& '${file.replace(/'/g, "''")}'; exit $LASTEXITCODE`)]; }
   const t0 = Date.now();
   return new Promise((resolve) => {
     let out = '', done = false;
     const p = spawn(cmd, args, { cwd: dir, env, windowsHide: true });
-    const add = (d) => { if (out.length < 24000) out += d.toString('utf8'); };
-    p.stdout.on('data', add); p.stderr.on('data', add);
+    for (const s of [p.stdout, p.stderr]) { const read = psh.reader(); s.on('data', (d) => { if (out.length < 24000) out += read(d); }); }
     const finish = (code, note) => { if (done) return; done = true; clearTimeout(timer); try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} resolve({ code, out: out.slice(0, 24000) + (note || ''), ms: Date.now() - t0 }); };
     const timer = setTimeout(() => { try { p.kill(); } catch {} finish(null, '\n[stopped after 30 seconds]'); }, 30000);
     p.on('error', (e) => finish(-1, (kind === 'py' && e.code === 'ENOENT') ? 'Python was not found on this PC. Install it from python.org and try again.' : String(e.message || e)));

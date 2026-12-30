@@ -109,6 +109,7 @@ async function listModels() {
   });
   if (dirty) store.saveModelCache(cache);
   const ram = os.totalmem();
+  const title = titles(t.models.map((m) => m.name));
   modelsCache = t.models.map((m) => {
     const caps = Array.isArray(m.capabilities) ? m.capabilities : (cache[m.digest]?.caps || ['completion']);
     const embedding = caps.includes('embedding') && !caps.includes('completion');
@@ -116,7 +117,7 @@ async function listModels() {
     const cloud = !!(m.remote_host || m.remote_model);
     return {
       name: m.name,
-      display: m.name.replace(/:latest$/, ''),
+      display: title(m.name),
       size: m.size, sizeGB: +(m.size / GB).toFixed(1),
       digest: m.digest, family: d.family || '', params: d.parameter_size || '', quant: d.quantization_level || '',
       ctx: d.context_length || cache[m.digest]?.ctx || 0,
@@ -141,7 +142,15 @@ async function takesThoughts(name) {
   if (!takes.has(name)) { try { const s = await post('/api/show', { model: name }); takes.set(name, !!s.renderer || /\.Thinking\b/.test(s.template || '')); } catch { return false; } }
   return takes.get(name);
 }
+// What is shown for a name. “huggingface.co/owner/Some-Model-GGUF:latest” says nothing where there is little room, as on the phone, so
+// only its last part is shown. Two that would then look the same keep their whole names
+const HUB = /^(?:huggingface\.co|hf\.co)\/[^/]+\/(?=[^/])/i;
+function titles(names) {
+  const whole = (n) => n.replace(/:latest$/, ''), short = (n) => (HUB.test(n) ? whole(n).replace(HUB, '').replace(/[-_.]GGUF(?=:|$)/i, '') : whole(n)), seen = new Map();
+  for (const n of names) { const k = short(n).toLowerCase(); seen.set(k, (seen.get(k) || 0) + 1); }
+  return (n) => (seen.get(short(n).toLowerCase()) > 1 ? whole(n) : short(n));
+}
 const markNoTools = (name) => { if (backends.owns(name)) return backends.markNoTools(name); const m = modelsCache.find((x) => x.name === name); if (m) m.tools = false; };
 const markNoThinking = (name) => { if (backends.owns(name)) return backends.markNoThinking(name); const m = modelsCache.find((x) => x.name === name); if (m) m.thinking = false; };
 
-module.exports = { seat, used, forget, setBeforeChat, setHost, getHost, chat, speak, embed, pull, ps, version, remove, unload, listModels, modelInfo, takesThoughts, markNoTools, markNoThinking };
+module.exports = { seat, used, forget, setBeforeChat, setHost, getHost, chat, speak, embed, pull, ps, version, remove, unload, listModels, modelInfo, takesThoughts, titles, markNoTools, markNoThinking };

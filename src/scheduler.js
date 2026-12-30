@@ -3,13 +3,15 @@ const store = require('./store');
 
 const pad = (n) => String(n).padStart(2, '0');
 
+// “Run now” before its time does not count, and a later date makes it due again
+const ranOnce = (s) => s.kind === 'once' && !!s.lastRun && !(new Date(s.at) > new Date(s.lastRun));
 // kinds: interval {everyMin} | daily {time} | weekly {time, days[0-6]} | once {at}
 function computeNext(s, from = new Date()) {
   if (s.kind === 'interval') {
     const base = s.lastRun ? new Date(s.lastRun) : from;
     return new Date(base.getTime() + Math.max(1, s.everyMin || 60) * 60000);
   }
-  if (s.kind === 'once') return s.at && !s.lastRun ? new Date(s.at) : null;
+  if (s.kind === 'once') return s.at && !ranOnce(s) ? new Date(s.at) : null;
   const [hh, mm] = (s.time || '09:00').split(':').map(Number);
   const days = s.kind === 'weekly' && s.days?.length ? s.days : [0, 1, 2, 3, 4, 5, 6];
   for (let i = 0; i < 8; i++) {
@@ -44,7 +46,7 @@ function normalize(s) {
 }
 
 function list() {
-  return store.schedules().map((s) => ({ ...s, describe: describe(s), running: running.has(s.id) }));
+  return store.schedules().map((s) => ({ ...s, describe: describe(s), running: running.has(s.id), finished: ranOnce(s) }));
 }
 function save(s) {
   const all = store.schedules();

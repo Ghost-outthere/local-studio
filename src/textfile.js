@@ -47,10 +47,13 @@ function added(file, content, first) {
   return first ? joined(more, file.text) : joined(file.text, more);
 }
 // Its text with one piece replaced, and how often that piece is there. Models write \n where a Windows file has \r\n
+// there: what is to be written stands in that place already, so the same change was asked for twice, and would add the new part a second time
 function changed(file, was, now) {
   if (!was) return { n: 0 };
+  const t = flat(file.text), a = flat(was), b = flat(now), at = t.indexOf(a); let there = at < 0 && b.trim().length > 11 && t.includes(b);
+  for (let i = b.indexOf(a); at >= 0 && i >= 0 && !there; i = b.indexOf(a, i + 1)) there = at >= i && t.startsWith(b, at - i);
   const re = new RegExp(flat(was).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\n/g, '\\r?\\n'), 'g'), n = (file.text.match(re) || []).length;
-  return { n, text: n === 1 ? file.text.replace(re, () => ends(now, file.nl)) : '' };
+  return { n, there, text: n === 1 ? file.text.replace(re, () => ends(now, file.nl)) : '' };
 }
 // Would this content, saved in its place, throw away what is in the file? With half of the words still there it was changed, not thrown away
 function loses(text, content) {

@@ -59,7 +59,7 @@ function openModelPicker(anchor, { current, onPick, video = false, auto = false 
   const render = () => {
     const q = input.value.trim().toLowerCase();
     const terms = q.split(/\s+/).filter(Boolean);
-    const match = (m) => terms.every((t) => (m.display + ' ' + m.family + ' ' + m.params + ' ' + m.quant + ' ' + m.caps.join(' ') + ' ' + modelCategories(m).map((c) => Object.fromEntries(CATEGORIES)[c]).join(' ')).toLowerCase().includes(t));
+    const match = (m) => terms.every((t) => (m.display + ' ' + m.name + ' ' + m.family + ' ' + m.params + ' ' + m.quant + ' ' + m.caps.join(' ') + ' ' + modelCategories(m).map((c) => Object.fromEntries(CATEGORIES)[c]).join(' ')).toLowerCase().includes(t));
     clear(list);
     rows = [];
     const row = (m) => {
@@ -121,7 +121,7 @@ function openModelPicker(anchor, { current, onPick, video = false, auto = false 
 function modelButton(model, onclick) {
   const m = modelByName(model);
   const label = m ? m.display : model || 'Choose a model';
-  return h('button', { class: 'model-btn', onclick, title: m ? `${m.display} — ${modelSub(m)}` : 'Choose a model' },
+  return h('button', { class: 'model-btn', onclick, title: m ? `${m.provider || m.auto || m.video ? m.display : m.name.replace(/:latest$/, '')} — ${modelSub(m)}` : 'Choose a model' },
     icon('cpu', 16), h('span', { class: 'nm' }, label),
     m ? h('span', { class: 'muted', style: { fontSize: '12px' } }, m.params) : null,
     model && !m && S.models.length ? h('span', { class: 'pill warn' }, 'not installed') : null,

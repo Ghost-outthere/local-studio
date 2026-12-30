@@ -185,8 +185,10 @@ function ran(chat, g) {
   const command = String(chat.messages.findLast((x) => x.tool_calls?.some((c) => c.id === m.callId))?.tool_calls.find((c) => c.id === m.callId).args?.command || '');
   return RUNS.test(command) && !/[;|\n]/.test(command.trim()) && !/\s(--?v(?:ersion)?|--?h(?:elp)?)\s*$/i.test(command) && !require('./undo').forTurns(g.turns).some((r) => r.t > m.ts && !r.undone) ? command : '';
 }
+// The file a step is about, if it was written in this step: that shows more than anything else that happened meanwhile
+const named = (g, s) => { const f = CHECKS.test(s.text) ? [] : made(g).map((x) => path.basename(x)).filter((x) => s.text.toLowerCase().includes(x.toLowerCase())); return f.length ? `${f.slice(0, 3).join(', ')} ${f.length > 1 ? 'were' : 'was'} written` : ''; };
 // A program that still runs: that is what a step such as “Start the server” wants, but not “Run the tests”
-const STARTS = /\b(?:start|run|launch|boot)(?:s|ed|ing)?\b[^.;,]{0,40}\b(?:server|app|application|service|site|website|program|backend|frontend)\b/i;
+const STARTS = /(?<!\bhow to )\b(?:start|run|launch|boot)(?:s|ed|ing)?\b(?:[^.;,]|\.(?=\w)){0,40}\b(?:server|app|application|service|site|website|program|backend|frontend)\b/i;
 const kept = (chat, g, s) => { const r = STARTS.test(s.text) && require('./programs').list(chat.id).findLast((x) => x.state === 'running' && (x.goal || g.id) === g.id); return r ? `program ${r.n} (${r.name}) is running${r.url ? ` at ${r.url}` : ''}` : ''; };
 // A page that comes from a program this chat keeps running, such as a small web server: its address, when a page answers there
 async function served(chat, signal) {
@@ -254,6 +256,10 @@ function setPlan(chat, args) {
 }
 // a step that only finds something out: there a command may well end with an error, as when the tests are run to see what is wrong
 const LOOKS = /\b(see|find|look|read|identify|understand|reproduce|inspect|analy[sz]e|review|investigate|determine|diagnose|current|which|what|why)\b/i;
+// a step that only checks: that something was written meanwhile does not show that the check was made
+const CHECKS = /^\s*(?:finally,?\s+|then\s+)?(?:double-?\s?check|re-?check|check|verify|validate|confirm|compare|proofread|make sure|ensure|test)\b/i;
+// what it started is closed with the goal, so the report must not say that it still runs
+const shut = (chat, g) => { const l = require('./programs').list(chat.id).filter((r) => r.state === 'running' && (r.goal || g.id) === g.id).map((r) => r.name); return l.length ? ` ${l.join(', ')} ${l.length > 1 ? 'are' : 'is'} closed as soon as this goal is over: do not write that ${l.length > 1 ? 'they are' : 'it is'} still running, but how the user can start ${l.length > 1 ? 'them' : 'it'}.` : ''; };
 async function stepDone(chat, args, ctx) {
   const g = active(chat); if (!g) return OVER;
   if (!g.steps.length) throw new Error('There is no plan yet. Call goal__set_plan first.');
@@ -272,10 +278,11 @@ async function stepDone(chat, args, ctx) {
     else if (!said) throw new Error('Say in “result” what came of this step.');
     else got = { ok: true, says: `${said} (“${s.broke}” did not pass)`, own: true };
   }
+  else if (all.length === 1 && (own = named(g, s))) got = { ok: true, says: own };
   else if (all.length === 1 && (own = kept(chat, g, s))) got = { ok: true, says: own };
   else if (all.length > 1) throw new Error('Several steps at once need something that shows all of them: name a “command”, a “file” or a “page”. Otherwise call it for one step after the other.');
   else {
-    const files = made(g); // named nothing, but something was written: that can be looked at all the same
+    const files = CHECKS.test(s.text) ? [] : made(g); // named nothing, but something was written: that can be looked at all the same
     if (files.length) { const names = files.slice(0, 3).map((f) => path.basename(f)).join(', '); got = { ok: true, says: `${names}${files.length > 3 ? ` and ${files.length - 3} more` : ''} ${files.length > 1 ? 'were' : 'was'} written` }; }
     else if (!s.asked) { s.asked = true; throw new Error('Name what shows that this step is done: “file” (one you made), “command” (one that only works if the step worked) or “page”. Only if there is really nothing to look at, such as when you found something out, call it again with what you found in “result”.'); }
     else if (!said) throw new Error('Say in “result” what came of this step.');
@@ -293,7 +300,7 @@ async function stepDone(chat, args, ctx) {
   }
   for (const x of all) { Object.assign(x, { state: 'done', proof: one(got.says, 300), checked: !got.own, ts: Date.now() }); delete x.asked; delete x.tries; delete x.broke; delete x.look; if (said && !got.own) x.said = said; }
   Object.assign(g, { mark: Date.now(), calls: 0, resumes: 0 });
-  return `${all.length > 1 ? `Steps ${n} to ${to} are` : `Step ${n} is`} done${got.own ? ' (not checked by the app)' : `: ${got.says}`}.\n\n${planText(g)}\n\n${next(g) < 0 ? 'All steps are done. Now answer the user with a short report: what is there now, where it is, and what could not be checked.' : `Go on with step ${next(g) + 1} now.`}`;
+  return `${all.length > 1 ? `Steps ${n} to ${to} are` : `Step ${n} is`} done${got.own ? ' (not checked by the app)' : `: ${got.says}`}.\n\n${planText(g)}\n\n${next(g) < 0 ? 'All steps are done. Now answer the user with a short report: what is there now, where it is, and what could not be checked.' + shut(chat, g) : `Go on with step ${next(g) + 1} now.`}`;
 }
 function askUser(chat, args) {
   const g = active(chat); if (!g) return OVER;

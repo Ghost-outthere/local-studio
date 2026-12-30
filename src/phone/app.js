@@ -1107,19 +1107,19 @@ async function viewTasks() {
   const t = await attempt(() => call('tasks'));
   if (!t || P.tab !== 'tasks') return;
   const main = frame('Tasks');
-  put(main, t.schedules.length ? h('div', { class: 'card' + (t.paused ? ' ask' : '') }, h('div', { class: 'row' }, h('b', { class: 'grow' }, t.paused ? 'Tasks are paused' : 'Tasks are on'),
+  put(main, t.schedules.length || t.watched?.length ? h('div', { class: 'card' + (t.paused ? ' ask' : '') }, h('div', { class: 'row' }, h('b', { class: 'grow' }, t.paused ? 'Tasks are paused' : 'Tasks are on'),
       h('button', { class: 'btn sm' + (t.paused ? ' primary' : ''), onclick: () => attempt(async () => { await call('setPause', { tasks: !t.paused }); await viewTasks(); }) }, t.paused ? 'Resume tasks' : 'Pause all tasks')),
-    h('div', { class: 'muted' }, t.paused ? 'None will start until you resume. Ones that came due meanwhile run when you resume. “Run now” still works.' : 'Pause holds every schedule without changing any.')) : null);
+    h('div', { class: 'muted' }, t.paused ? 'None will start until you resume. What came due or arrived meanwhile starts when you resume. “Run now” still works.' : 'Pause holds every schedule without changing any.')) : null);
   if (!t.schedules.length) main.append(h('div', { class: 'muted' }, 'No scheduled tasks. Make them on your PC.'));
   main.append(...t.schedules.map((s) => h('div', { class: 'card' },
-    h('b', {}, s.name), h('div', { class: 'muted' }, s.enabled ? s.describe : 'Switched off', s.goal ? ` · goal${{ working: ', at work now', queued: ', waits for its turn', waiting: ', needs you', paused: ', paused', done: ', last one done' }[s.goal] || ''}` : ''),
+    h('b', {}, s.name), h('div', { class: 'muted' }, s.enabled ? s.describe : s.finished ? 'Finished' : 'Switched off', s.goal ? ` · goal${{ working: ', at work now', queued: ', waits for its turn', waiting: ', needs you', paused: ', paused', done: ', last one done' }[s.goal] || ''}` : ''),
     h('div', { class: 'row', style: { marginTop: '8px' } },
       h('button', { class: 'btn sm primary', onclick: () => attempt(async () => { await call('runTask', { id: s.id }); toast('Started. It will appear in Chats.'); }) }, 'Run now'),
       h('button', { class: 'btn sm', onclick: () => attempt(async () => { await call('toggleTask', { id: s.id, enabled: !s.enabled }); await viewTasks(); }) }, s.enabled ? 'Switch off' : 'Switch on')))));
-  if (t.watched?.length) main.append(h('h3', {}, 'Watched folders'), ...t.watched.map((r) => h('div', { class: 'card', dataset: { watched: r.id } }, h('div', { class: 'row' }, h('div', { class: 'grow' }, h('b', {}, r.name), h('div', { class: 'muted' }, r.on ? `A new file starts this goal${r.waiting ? ` · ${r.waiting} waiting` : ''}` : 'Switched off')),
+  if (t.watched?.length) main.append(h('h3', {}, 'Watched folders'), ...t.watched.map((r) => h('div', { class: 'card', dataset: { watched: r.id } }, h('div', { class: 'row' }, h('div', { class: 'grow' }, h('b', {}, r.name), h('div', { class: 'muted' }, r.on ? `${t.paused ? 'New files wait until you resume' : 'A new file starts this goal'}${r.waiting ? ` · ${r.waiting} waiting` : ''}` : 'Switched off')),
     h('button', { class: 'btn sm', onclick: () => attempt(async () => { await call('toggleWatched', { id: r.id, on: !r.on }); await viewTasks(); }) }, r.on ? 'Switch off' : 'Switch on')))));
   if (t.digest.length) main.append(h('h3', {}, 'Recent results'), ...t.digest.map((d) => h('button', { class: 'card tap', onclick: () => d.chatId && openChat(d.chatId) },
-    h('div', { class: 'row' }, h('b', { class: 'grow one' }, d.name), h('span', { class: 'muted' }, ago(d.ts))), h('div', { class: d.error ? 'err' : 'muted' }, d.error || String(d.snippet || '').replace(/[*_`#]+/g, '')))));
+    h('div', { class: 'row' }, h('b', { class: 'grow one' }, d.name), h('span', { class: 'muted' }, ago(d.ts))), h('div', { class: d.error ? 'err' : 'muted' }, d.error || String(d.snippet || '').replace(/\*\*|__|`/g, '')))));
 }
 // connectors, skills and plugins: switch on and off. Adding, editing and signing in happen on the PC.
 const STATE = { connected: ['Ready', 'ok'], connecting: ['Starting', 'warn'], error: ['Problem', 'err'], idle: ['', ''] };

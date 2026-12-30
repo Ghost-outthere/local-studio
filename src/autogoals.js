@@ -61,7 +61,7 @@ async function next() {
     if (job.tries >= 2) throw new Error('The app was closed twice while this was starting.');
     save(load().map((j) => (j.id === job.id ? { ...j, tries: (j.tries || 0) + 1 } : j)));
     const folder = job.file ? await desk(job) : job.folder;
-    const r = await d.start({ text: wording(job), folder, minutes: job.minutes, allow: job.allow, model: job.model, without: job.without, title: `${job.name} · ${job.file ? path.basename(job.file).slice(0, 80) : when()}`, scheduleId: job.from === 'schedule' ? job.of : undefined, auto: { from: job.from, of: job.of, name: job.name } });
+    const r = await d.start({ text: wording(job), folder, minutes: job.minutes, allow: job.allow, model: job.model, without: job.without, title: `${job.name} · ${job.file ? path.basename(job.file).slice(0, 80) : when()}`, scheduleId: job.from === 'schedule' ? job.of : undefined, auto: { from: job.from, of: job.of, name: job.name, ...(job.file ? { file: path.basename(job.file) } : {}) } });
     out = { id: job.id, chatId: r.chatId }; d.log('INFO', `goal started by itself: ${job.name}`);
   } catch (e) { out = { id: job.id, error: String(e.message || e) }; d.log('WARN', `goal "${job.name}" could not start: ${out.error}`); }
   save(load().filter((j) => j.id !== job.id)); starting = null;

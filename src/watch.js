@@ -30,7 +30,7 @@ function listDir(rule) {
   for (const n of names) {
     if (!wanted(rule, n) || /^~|\.(tmp|part|crdownload)$/i.test(n)) continue;
     const f = path.join(rule.dir, n);
-    try { const st = fs.statSync(f); if (st.isFile()) out.push({ file: f, name: n, st }); } catch {}
+    try { const st = fs.statSync(f); if (st.isFile() && st.size) out.push({ file: f, name: n, st }); } catch {} // an empty one: browsers put it there under the final name while the download still runs
   }
   return out;
 }

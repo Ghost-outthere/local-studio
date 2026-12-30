@@ -9,18 +9,18 @@ const plugins = require('./plugins');
 const textfile = require('./textfile');
 const { asksHelper, fileNames } = require('./named');
 const secrets = require('./secrets');
+const psh = require('./psh');
 
 // curl is another command in Windows PowerShell, one that knows none of curl's options and asks questions nobody answers. Windows has the real one too
 const realCurl = (c) => (/(?:^|[\s;|&({])curl\s/i.test(c) && !/\s-(?:uri|usebasicparsing|method|outfile|infile|body|headers\s+@)/i.test(c) ? 'Remove-Item Alias:curl -Force -ErrorAction Ignore; ' + c : c);
 const runShell = ({ command, cwd, seconds = 60 }, { signal } = {}) => new Promise((resolve) => {
-  const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', realCurl(String(command))], { cwd: path.resolve(process.env.USERPROFILE, String(cwd || '')), windowsHide: true });
+  const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psh.ready(realCurl(String(command)))], { cwd: path.resolve(process.env.USERPROFILE, String(cwd || '')), windowsHide: true, env: psh.env() });
   let out = '';
-  const add = (d) => { out += d.toString(); if (out.length > 60000) out = out.slice(-60000); };
-  ps.stdout.on('data', add); ps.stderr.on('data', add);
+  for (const s of [ps.stdout, ps.stderr]) { const read = psh.reader(); s.on('data', (d) => { out += read(d); if (out.length > 60000) out = out.slice(-60000); }); }
   const kill = () => { execFile('taskkill', ['/F', '/T', '/PID', String(ps.pid)], { windowsHide: true, timeout: 8000 }, () => { try { ps.kill(); } catch {} }); }; // with what it started: a server would hold on to the output, and the reply would wait for it forever
   const t = setTimeout(() => { kill(); out += `\n[timed out after ${seconds}s. For something that keeps running or takes longer use start_program]`; }, seconds * 1000);
   signal?.addEventListener('abort', kill, { once: true });
-  ps.on('close', (code) => { clearTimeout(t); resolve(clip(out) + `\n[exit ${code}]`); });
+  ps.on('close', (code) => { clearTimeout(t); resolve((out.trim() ? clip(out) : '(It printed nothing.)') + `\n[exit ${code}]`); });
   ps.on('error', (e) => { clearTimeout(t); resolve('Error: ' + e.message); });
 });
 const clip = (s, n = 20000) => (s.length > n ? s.slice(0, n) + `\n…[truncated ${s.length - n} chars]` : s);
@@ -310,6 +310,7 @@ const BUILTIN = {
           if (AUD.test(abs)) return `This is an audio file. It can't be read as text.`;
           const t = textfile.part(abs, start, 60000);
           if (!t) return `This is a binary file (${path.extname(abs) || 'no extension'}, ${fs.statSync(abs).size} bytes), not text, so it can't be read as text. Use list_dir to see it; don't try to read pictures, videos or audio.`;
+          if (!t.text) { const { size } = fs.statSync(abs); return size ? `(That is the end of the file: it has ${size} bytes.)` : '(This file is empty: it has 0 bytes. Reading it again, or in another way, will not change that.)'; } // an answer without a word sends a model looking for it again and again
           return t.text;
         },
       },
@@ -361,7 +362,9 @@ const BUILTIN = {
         parameters: { type: 'object', properties: { path: { type: 'string' }, old_text: { type: 'string' }, new_text: { type: 'string' } }, required: ['path', 'old_text', 'new_text'] },
         run: async ({ path: p, old_text, new_text }, ctx) => {
           const own = attached(ctx?.chat, p); if (own && !onDisk(p, ctx?.chat)) throw new Error(`“${own.name}” is only attached to this chat, it is not a file in the shared folder. Put the new text in your answer, or save it with write_file if the user wants a file.`);
-          const abs = mustBe(p, ctx?.chat), old = textfile.open(abs), { n, text } = textfile.changed(old, old_text, new_text);
+          const abs = mustBe(p, ctx?.chat), old = textfile.open(abs), { n, text, there } = textfile.changed(old, old_text, new_text);
+          if (n === 1 && there) return `Nothing was changed in ${abs}: what you want to write there is in this place already, so this change was made before. Go on with the next one.`;
+          if (n === 0 && there) throw new Error('old_text is not in the file, but new_text is, so this change seems to be made already. Read the file again before you change more.');
           if (n === 0) throw new Error('old_text was not found in the file. Read the file again and copy the text exactly.');
           if (n > 1) throw new Error(`old_text appears ${n} times; add more surrounding lines so it matches once.`);
           const undo = require('./undo'), uid = undo.snap(abs, { chat: ctx?.chat, turn: ctx?.turn });

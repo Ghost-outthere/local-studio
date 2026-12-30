@@ -146,7 +146,7 @@ async function viewUsage() {
   if (!u.models.length) { box.append(h('div', { class: 'faint' }, 'No replies yet — chat with a model and the numbers will show up here.')); return; }
   const fastest = Math.max(1, ...u.models.map((m) => m.tps));
   box.append(h('table', { class: 't' }, h('thead', {}, h('tr', {}, ['Model', 'Replies', 'Tokens', 'Average speed', 'Last used'].map((t) => h('th', {}, t)))),
-    h('tbody', {}, u.models.map((m) => h('tr', {}, h('td', {}, h('b', {}, m.model.replace(/^colibri::/, 'Colibri · ').replace(/:latest$/, ''))), h('td', {}, String(m.replies)), h('td', {}, fmt(m.tokens)),
+    h('tbody', {}, u.models.map((m) => h('tr', {}, h('td', {}, h('b', { title: m.model }, m.model.startsWith('colibri::') ? 'Colibri · ' + m.model.slice(9) : modelByName(m.model)?.display || m.model.replace(/:latest$/, ''))), h('td', {}, String(m.replies)), h('td', {}, fmt(m.tokens)),
       h('td', {}, h('div', { class: 'row', style: { gap: '8px' } }, h('span', { style: { minWidth: '70px' } }, m.tps ? m.tps + ' tok/s' : '—'), h('div', { class: 'bar', style: { flex: 1, maxWidth: '140px' } }, h('i', { style: { width: Math.round((m.tps / fastest) * 100) + '%' } })))),
       h('td', { class: 'faint' }, m.last ? new Date(m.last).toLocaleDateString() : '—'))))));
 }
@@ -159,7 +159,7 @@ async function viewSchedules() {
   const holdBtn = h('button', { class: 'btn' + (held.tasks ? ' primary' : ''), title: held.tasks ? 'Let schedules run again' : 'Hold every schedule without changing any', onclick: async () => { await api('pause:set', { tasks: !held.tasks }); } }, held.tasks ? 'Resume tasks' : 'Pause all tasks');
   const el = page('Schedules', 'Run a prompt automatically — every few minutes, daily, weekly or once. Each run opens as its own separate chat, so results never mix. A. I. Studio has to be running (it keeps going in the tray when you close the window).', h('div', { class: 'row' }, holdBtn, add));
   const box = $('.page-in', el);
-  if (held.tasks) box.append(h('div', { class: 'notice', dataset: { held: '1' }, style: { marginBottom: '12px' } }, 'Scheduled tasks are paused. None will start until you resume. Ones that come due meanwhile run when you resume, as after a closed app, unless set not to catch up. “Run now” still works.'));
+  if (held.tasks) box.append(h('div', { class: 'notice', dataset: { held: '1' }, style: { marginBottom: '12px' } }, 'Scheduled tasks are paused. None will start until you resume. Ones that come due meanwhile run when you resume, as after a closed app, unless set not to catch up. New files in watched folders wait too. “Run now” still works.'));
   const dg = await api('digest:list');
   if (dg.length) {
     const unseen = dg.filter((d) => !d.seen).length;
@@ -188,7 +188,7 @@ async function viewSchedules() {
         h('button', { class: 'icon-btn danger', title: 'Delete', onclick: async () => { if (await confirmBox('Delete this schedule?', 'Past result chats are kept.')) { await api('schedules:delete', { id: s.id }); viewSchedules(); } } }, icon('trash', 15))),
       h('div', { class: 'ds', style: { margin: '8px 0 0 48px', whiteSpace: 'pre-wrap' } }, s.prompt.length > 200 ? s.prompt.slice(0, 200) + '…' : s.prompt),
       h('div', { class: 'meta', style: { marginLeft: '48px' } },
-        s.enabled && s.nextRun ? h('span', { class: 'pill acc' }, 'Next: ' + when(s.nextRun)) : h('span', { class: 'pill' }, s.enabled ? 'Finished' : 'Paused'),
+        s.enabled && s.nextRun ? h('span', { class: 'pill acc' }, 'Next: ' + when(s.nextRun)) : h('span', { class: 'pill' }, s.enabled || s.finished ? 'Finished' : 'Paused'),
         last ? h('span', { class: 'pill ' + (last.ok ? (last.goal ? GOAL_WAS[last.goal]?.[1] || '' : 'ok') : 'err'), dataset: { lastRun: last.goal || String(last.ok) } }, `${last.ok ? (last.goal ? GOAL_WAS[last.goal]?.[0] || 'Last goal' : 'Last run ok') : last.goal === 'paused' ? 'Last goal paused' : 'Last run failed'} · ${ago(last.ts)}`) : h('span', { class: 'pill' }, 'Never run'),
         s.goal ? h('span', { class: 'pill', dataset: { goalJob: s.id }, title: mayText(s.goal) }, icon('target', 11), s.goal.folder ? `Goal in ${Goals.base(s.goal.folder)}` : 'Goal') : null,
         s.useTools ? h('span', { class: 'pill' }, icon('plug', 11), s.allowActions ? 'Connectors + actions' : 'Connectors (read-only)') : null,
@@ -204,7 +204,7 @@ async function viewSchedules() {
       h('button', { class: 'icon-btn', title: 'Edit', onclick: () => watchGoalForm(r) }, icon('edit', 15)),
       h('button', { class: 'icon-btn danger', title: 'Delete', onclick: async () => { if (await confirmBox('Stop watching this folder?', 'The files, the results and the chats stay.')) { await api('watch:delete', { id: r.id }); viewSchedules(); } } }, icon('trash', 15))),
       h('div', { class: 'ds', style: { margin: '8px 0 0 48px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, r.goal.text.length > 200 ? r.goal.text.slice(0, 200) + '…' : r.goal.text),
-      h('div', { class: 'meta', style: { marginLeft: '48px' } }, h('span', { class: 'pill' + (r.on ? ' acc' : '') }, r.on ? 'Watching' : 'Off'), r.waiting ? h('span', { class: 'pill warn' }, `${r.waiting} wait${r.waiting === 1 ? 's' : ''} for ${r.waiting === 1 ? 'its' : 'their'} turn`) : null, h('span', { class: 'faint', style: { fontSize: '12px', overflowWrap: 'anywhere' } }, `Results in ${r.goal.folder}. ${mayText(r.goal)}`)),
+      h('div', { class: 'meta', style: { marginLeft: '48px' } }, h('span', { class: 'pill' + (r.on ? (held.tasks ? ' warn' : ' acc') : '') }, r.on ? (held.tasks ? 'Waits until you resume' : 'Watching') : 'Off'), r.waiting ? h('span', { class: 'pill warn' }, `${r.waiting} wait${r.waiting === 1 ? 's' : ''} for ${r.waiting === 1 ? 'its' : 'their'} turn`) : null, h('span', { class: 'faint', style: { fontSize: '12px', overflowWrap: 'anywhere' } }, `Results in ${r.goal.folder}. ${mayText(r.goal)}`)),
       r.error ? h('div', { class: 'errbox', style: { margin: '8px 0 0 48px', fontSize: '12.5px' } }, r.error) : null)));
 }
 const GOAL_WAS = { working: ['Goal at work', 'acc'], queued: ['Goal waits for its turn', 'warn'], waiting: ['Goal needs you', 'warn'], paused: ['Last goal paused', 'warn'], done: ['Last goal done', 'ok'], stopped: ['Last goal stopped', ''] };
@@ -296,7 +296,7 @@ async function scheduleForm(s) {
         ...(s ? { id: s.id } : {}), name: name.value.trim(), prompt: prompt.value.trim(), model, kind: kind.value,
         everyMin: Math.max(1, Math.round(+every.value * +unitSel.value)), time: time.value || '09:00', days: [...days].sort(), at: at.value ? new Date(at.value).toISOString() : null,
         library: [...libs].filter((id) => (S.library || []).some((l) => l.id === id)),
-        useTools: tools.checked, allowActions: tools.checked && acts.checked, catchUp: catchUp.checked, enabled: s ? s.enabled : true, lastRun: kind.value === 'once' ? null : s?.lastRun,
+        useTools: tools.checked, allowActions: tools.checked && acts.checked, catchUp: catchUp.checked, enabled: !s || s.enabled || !!s.finished && (kind.value !== 'once' || new Date(at.value) > new Date()), // one that has run and gets a new date is meant to run again
         goal: asGoal.checked ? { folder, minutes: Number(goalTime.value), allow: may.get() } : null,
       } }); } catch (e) { toast(cleanErr(e), 'err'); return false; }
       viewSchedules();
@@ -936,7 +936,7 @@ async function viewModels() {
   const draw = () => {
     f.q = search.value;
     const q = f.q.toLowerCase().split(/\s+/).filter(Boolean);
-    let rows = S.models.filter((m) => q.every((t) => (m.display + ' ' + m.family + ' ' + m.params).toLowerCase().includes(t)))
+    let rows = S.models.filter((m) => q.every((t) => (m.display + ' ' + m.name + ' ' + m.family + ' ' + m.params).toLowerCase().includes(t)))
       .filter((m) => f.cap === 'all' || (f.cap === 'chat' ? m.chat : f.cap === 'loaded' ? loadedNames.has(m.name) : m[f.cap]))
       .filter((m) => f.cat === 'all' || modelCategories(m).includes(f.cat));
     rows.sort((a, b) => f.sort === 'size' ? b.size - a.size : f.sort === 'recent' ? new Date(b.modified) - new Date(a.modified) : a.display.localeCompare(b.display));
@@ -944,12 +944,12 @@ async function viewModels() {
     if (!rows.length) body.append(h('tr', {}, h('td', { colspan: 5, class: 'muted', style: { textAlign: 'center', padding: '28px' } }, 'No models match.')));
     for (const m of rows) {
       body.append(h('tr', {},
-        h('td', {}, h('b', {}, m.display), loadedNames.has(m.name) ? h('span', { class: 'pill ok', style: { marginLeft: 8 } }, 'loaded') : null, h('div', { class: 'faint', style: { fontSize: 12 } }, [m.params, m.quant, m.family].filter(Boolean).join(' · ')), h('div', { class: 'faint', style: { fontSize: 12 } }, modelCategories(m).map((c) => catNames[c]).join(', '))),
+        h('td', {}, h('b', { title: m.name }, m.display), loadedNames.has(m.name) ? h('span', { class: 'pill ok', style: { marginLeft: 8 } }, 'loaded') : null, h('div', { class: 'faint', style: { fontSize: 12 } }, [m.params, m.quant, m.family].filter(Boolean).join(' · ')), h('div', { class: 'faint', style: { fontSize: 12 } }, modelCategories(m).map((c) => catNames[c]).join(', '))),
         h('td', {}, m.sizeLabel || (m.cloud ? 'cloud' : fmtSize(m.sizeGB))), h('td', {}, m.ctx ? Math.round(m.ctx / 1024) + 'K' : '—'), h('td', {}, h('div', { class: 'tags', style: { display: 'flex', gap: 6 } }, badges(m), m.embedding ? h('span', { class: 'pill' }, 'embedding') : null)),
         h('td', { style: { textAlign: 'right', whiteSpace: 'nowrap' } },
           loadedNames.has(m.name) && !m.provider ? h('button', { class: 'btn sm', onclick: async () => { await api('models:unload', { name: m.name }); viewModels(); } }, 'Unload') : null, ' ',
           m.chat ? h('button', { class: 'btn sm primary', onclick: async () => { const from = S.moves, c = await api('chats:create', { model: m.name }); await openMade(from, c.id); } }, icon('chat', 13), 'Chat') : null, ' ',
-          m.provider ? null : h('button', { class: 'icon-btn danger', title: 'Delete from disk', onclick: async () => { if (await confirmBox('Delete this model from disk?', `${m.display} (${fmtSize(m.sizeGB)}) will be removed. You can download it again later.`)) { await api('models:delete', { name: m.name }); await refreshModels(); viewModels(); } } }, icon('trash', 15)))));
+          m.provider ? null : h('button', { class: 'icon-btn danger', title: 'Delete from disk', onclick: async () => { if (await confirmBox('Delete this model from disk?', `${m.name.replace(/:latest$/, '')} (${fmtSize(m.sizeGB)}) will be removed. You can download it again later.`)) { await api('models:delete', { name: m.name }); await refreshModels(); viewModels(); } } }, icon('trash', 15)))));
     }
   };
   search.addEventListener('input', debounce(draw, 120));

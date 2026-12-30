@@ -3,7 +3,7 @@
 // to, and the user sees it in the chat with a Stop button. It never outlives what it was started for: the goal, the chat or the app.
 'use strict';
 const { spawn, spawnSync, execFile } = require('child_process'), path = require('path'), { StringDecoder } = require('string_decoder');
-const store = require('./store');
+const store = require('./store'), psh = require('./psh');
 
 const FILE = () => store.p('programs.json');
 const EACH = 4, ALL = 8;      // running at once: in one chat, altogether
@@ -69,7 +69,7 @@ const waited = (ms, signal, until) => new Promise((resolve, reject) => { // look
 function open({ command, name, cwd, chatId, goal, snap }) {
   const l = rows(), id = store.uid(), n = Math.max(0, ...l.filter((r) => r.chatId === chatId).map((r) => r.n)) + 1;
   // PYTHONUNBUFFERED: or Python keeps what it prints to itself until it ends
-  const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', require('./tools').realCurl(command)], { cwd, windowsHide: true, env: { ...process.env, PYTHONUNBUFFERED: '1', FORCE_COLOR: '0', BROWSER: 'none' } });
+  const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psh.ready(require('./tools').realCurl(command))], { cwd, windowsHide: true, env: psh.env({ PYTHONUNBUFFERED: '1', FORCE_COLOR: '0', BROWSER: 'none' }) });
   const me = { ps, out: '', from: 0, gone: 0, ended: false }; live.set(id, me);
   const r = { id, n, chatId, goal: goal || '', name: one(name || command, 60), command: String(command), cwd, pid: ps.pid || 0, state: 'running', ts: Date.now(), url: '' };
   put([...l, r]); tell(chatId);
