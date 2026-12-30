@@ -84,7 +84,7 @@ function renderSidebar() {
       const m = modelByName(modelOf(c));
       const item = h('div', { class: 'chat-item' + (S.view === 'chat' && c.id === S.chatId ? ' active' : ''), onclick: () => openChat(c.id), title: c.title },
         c.scheduleId ? icon('clock', 14) : null,
-        h('div', { class: 'body' }, h('div', { class: 't' }, c.title), h('div', { class: 's' }, m ? m.display : c.model || 'no model')),
+        h('div', { class: 'body' }, h('div', { class: 't' }, c.title), h('div', { class: 's' }, Goals.mark(c.goal), m ? m.display : c.model || 'no model')),
         S.running.has(c.id) ? h('span', { class: 'badge-run', title: 'Generating…' }) : null,
         h('div', { class: 'acts' },
           h('button', { class: 'icon-btn', title: c.pinned ? 'Unpin' : 'Pin', onclick: async (e) => { e.stopPropagation(); await api('chats:update', { id: c.id, patch: { pinned: !c.pinned } }); refreshChats(); } }, icon('pin', 14)),

@@ -168,7 +168,7 @@ async function reloadChat(id) {
   const chat = await api('chats:get', { id });
   if (!chat || C.of !== id) return;
   for (const k of Object.keys(S.chat)) if (!(k in chat)) delete S.chat[k];
-  Object.assign(S.chat, chat); renderThread(); syncControls();
+  Object.assign(S.chat, chat); renderGoal(); renderThread(); syncControls();
   return S.chat;
 }
 // a setting of one chat. null takes it away
@@ -222,6 +222,7 @@ function renderChat() {
   ]);
   main.append(h('div', { class: 'head' }, C.title, C.modelBtn, h('div', { class: 'spacer' }), C.projBtn, C.starNav, C.docsBtn, C.toolsBtn, C.sysBtn, C.tuneBtn, more));
 
+  C.goal = h('div', { class: 'goalplace' }); main.append(C.goal);
   C.thread = h('div', { class: 'thread' });
   C.scroller = h('div', { class: 'scroller' }, C.thread);
   C.stick = true;
@@ -245,7 +246,7 @@ function renderChat() {
     composerBox,
     C.foot = h('div', { class: 'foot-hint' }))));
 
-  renderThread(true);
+  renderGoal(); renderThread(true);
   renderAttachments();
   syncControls();
   autosize();
@@ -489,6 +490,7 @@ function openAddMenu() {
     item('frame', 'Part of your screen', m && !m.vision ? `${m.display} can’t see images` : 'Draw a box around something you see', pickScreen),
     h('div', { style: { height: '1px', background: 'var(--border)', margin: '4px 0' } }),
     item('speaker', 'Voice conversation', 'Talk to the model and hear it answer, hands-free', () => toggleConvo()),
+    item('target', 'Work on a goal', 'It makes a plan, checks each step and keeps going (type /goal and what you want)', () => goalModal(C.ta.value.trim())),
     item('image', 'Generate a video', 'Short clip with Wan or LTX (type /video and a description)', () => command('video')),
     item('image', 'Generate an image', 'Draw with ComfyUI (type /image and a description)', () => command('image')),
     item('folder', 'Work in a folder', S.chat.project ? 'Now: ' + S.chat.project.split(/[\\/]/).pop() : 'Let the model read, search and edit a project', () => pickProject()),
@@ -626,7 +628,7 @@ async function slashCheck(all) {
   if (!S.skills.length) S.skills = await api('skills:list');
   if (C !== at) return;
   const q = m[1].toLowerCase();
-  const found = [{ name: 'image', description: 'Draw a picture with ComfyUI: /image a red fox in snow. For four to choose from: /image x4 a red fox in snow', enabled: true }, { name: 'video', description: 'Make a short video with ComfyUI — /video a fox running through snow', enabled: true },
+  const found = [{ name: 'goal', description: 'Work on a goal until it is done, with a plan and a check of each step: /goal make a web page in this folder', enabled: true }, { name: 'image', description: 'Draw a picture with ComfyUI: /image a red fox in snow. For four to choose from: /image x4 a red fox in snow', enabled: true }, { name: 'video', description: 'Make a short video with ComfyUI — /video a fox running through snow', enabled: true },
     { name: 'branch', description: 'Go on in a copy of this chat, with a name if you like: /branch another idea', enabled: true }, { name: 'fork', description: 'A copy of this chat starts on a task while you stay here: /fork write the caption', enabled: true }, ...S.skills].filter((s) => s.enabled && s.name.toLowerCase().includes(q)).slice(0, 30);
   if (!found.length) return closePopover();
   const list = h('div', { class: 'picker-list', style: { width: '420px' } }, found.map((s, i) => h('button', { class: 'pick' + (i === 0 ? ' sel' : ''), onclick: () => insertSkill(s.name) },
@@ -674,11 +676,45 @@ async function onSendClick(e) {
 }
 const stopChat = () => api('chat:stop', { chatId: S.chat.id });
 
+// ---------- a goal ----------
+const goalOpen = {}; // chatId -> whether its plan is unfolded
+const goalTools = async () => (await api('connectors:list').catch(() => [])).filter((c) => c.enabled && !['files', 'shell', 'social'].includes(c.id)).map((c) => ({ id: c.id, name: c.name }));
+function renderGoal() {
+  if (!C.goal || !S.chat) return; const chat = S.chat, g = chat.goal, id = chat.id; clear(C.goal); if (!g) return;
+  const names = g.allow.tools.map((t) => (goalOpen.names || []).find((c) => c.id === t)?.name || t);
+  if (g.allow.tools.length && !goalOpen.names) goalTools().then((l) => { goalOpen.names = l; if (C.of === id) renderGoal(); });
+  const old = $('.goalsteps', C.goal)?.scrollTop;
+  C.goal.append(Goals.plan(g, { open: goalOpen[id] ?? true, onOpen: (v) => { goalOpen[id] = v; renderGoal(); }, folder: chat.project ? chat.project.split(/[\\/]/).pop() : '', names, act: (name) => (name === 'stop' ? stopGoal(id) : api('goal:' + name, { chatId: id })), change: () => changeGoal(chat), changed: g.turns.length > 0 && !g.undone, undo: () => undoGoal(chat) }));
+  if (old) { const s = $('.goalsteps', C.goal); if (s) s.scrollTop = old; }
+}
+async function stopGoal(id) { if (await confirmBox('Stop this goal for good?', 'What it made stays. To go on later, pause it instead.', 'Stop it')) await api('goal:stop', { chatId: id }); }
+async function changeGoal(chat) { Goals.change({ goal: chat.goal, folder: chat.project, tools: await goalTools(), save: (o) => api('goal:set', { chatId: chat.id, ...o }) }); }
+async function undoGoal(chat) {
+  const list = await api('goal:changes', { chatId: chat.id }); if (!list.length) return toast('It changed no files, or all of it is undone already.');
+  if (!(await confirmBox('Undo everything this goal changed?', `${list.length} file${list.length === 1 ? '' : 's'}: ${list.slice(0, 12).map((f) => f.file + (f.fresh ? ' (new, will be removed)' : '')).join(', ')}${list.length > 12 ? ` and ${list.length - 12} more` : ''}. They go back to how they were before it began.`, 'Undo all of it'))) return;
+  const r = await api('goal:undo', { chatId: chat.id }), since = r.skipped.filter((s) => s.changed);
+  toast(`${r.restored} change${r.restored === 1 ? '' : 's'} undone` + (r.skipped.length ? `, ${r.skipped.length} left alone (${r.skipped[0].error})` : ''), r.skipped.length ? 'err' : '');
+  if (since.length && await confirmBox('Files changed since', `${since.map((s) => s.file).slice(0, 8).join(', ')}: changed after the model wrote ${since.length === 1 ? 'it' : 'them'}. Undo anyway and lose those later changes?`, 'Undo anyway')) { await api('goal:undo', { chatId: chat.id, force: true }); toast('Undone'); }
+}
+async function goalModal(text) {
+  const chat = S.chat, id = chat.id; if (S.running.has(id)) return toast('Stop the current reply first, or start the goal in a new chat.', 'err');
+  if (['working', 'waiting'].includes(chat.goal?.state)) return toast('This chat has a goal already. Stop that one first, or start the new one in a new chat.', 'err');
+  if (!modelOf(chat)) { toast('Choose a model first.', 'err'); return openModelPicker(C.modelBtn, { current: '', onPick: setModel }); }
+  const m = modelByName(modelOf(chat)); if (m && m.tools === false) return toast(`${m.display} cannot use tools, and a goal needs them. Choose another model.`, 'err');
+  const tools = goalOpen.names = await goalTools(); if (C.of !== id) return;
+  Goals.start({ text, folder: chat.project || '', pick: () => api('pick:folder', { title: 'Choose the folder this goal may work in' }), tools, model: chat.auto ? 'Auto' : m?.display, start: async (o) => {
+    const x = held(id), images = x.attach.map((a) => a.b64), files = x.files; goalOpen[id] = true;
+    const r = await api('goal:start', { chatId: id, model: modelOf(chat), ...o, images, files }).catch((e) => { throw new Error(cleanErr(e)); });
+    x.attach = []; x.files = []; reword(id, () => ''); if (C.of === id) { S.chat.goal = r.goal; renderAttachments(); await reloadChat(id); C.stick = true; toBottom(); } refreshChats();
+  } });
+}
+
 async function sendMessage() {
   const at = C, chat = S.chat, id = chat.id;
   let text = C.ta.value.trim();
   if (!text && !S.attach.length && !S.files.length) return;
   const copy = text.match(BRANCH); if (copy) return branchCommand(id, copy);
+  const aim = text.match(/^\/goal\b\s*([\s\S]*)$/i); if (aim) return goalModal(aim[1].trim());
   if (!modelOf(chat)) { toast('Choose a model first.', 'err'); return openModelPicker(C.modelBtn, { current: '', onPick: setModel, video: true }); }
   const isVideoChat = String(modelOf(chat)).startsWith('comfy::');
   if (isVideoChat && !/^\//.test(text)) { if (S.settings.comfyEnabled === false) { toast('ComfyUI is turned off in Settings.', 'err'); return; } text = '/video ' + text; C.ta.value = text; }
@@ -921,10 +957,11 @@ function toolCard(tc, res, live, active) {
     h('summary', {}, icon('tool', 14), h('span', { class: 'nm' }, prettyTool(tc.name)), h('span', { class: 'ar' }, argPreview(tc.args)), h('span', { class: 'pill ' + pill[0] }, pill[1])),
     h('div', { class: 'lbl' }, 'Arguments'), h('pre', {}, JSON.stringify(tc.args || {}, null, 2)));
   if (res) d.append(h('div', { class: 'lbl' }, 'Result'), h('pre', {}, res.content || '(empty)'));
+  if (res?.helper?.calls?.length) d.append(h('div', { class: 'lbl' }, `What ${res.helper.name} did, in ${Math.max(1, Math.round(res.helper.ms / 1000))} s`), h('ol', { class: 'helpercalls', dataset: { helperCalls: '1' } }, res.helper.calls.map((c) => h('li', { class: c.status === 'done' ? '' : 'bad' }, prettyTool(c.name), c.what ? h('span', { class: 'faint' }, ' ' + c.what) : null))));
   const undoRow = res?.undo || res?.undoGroup ? (() => {
     const same = (S.chat?.messages || []).filter((m) => m.role === 'tool' && (m.undo || m.undoGroup) && m.turn && m.turn === res.turn);
     const total = same.reduce((n, m) => n + (m.undoCount || 1), 0);
-    return h('div', { class: 'row', style: { gap: '8px', margin: '2px 0 6px 4px', flexWrap: 'wrap' } }, res.undo ? undoButton(res.undo) : undoGroupButton(res.undoGroup, res.undoCount), total > 1 && same[same.length - 1].id === res.id && same.length > 1 ? undoTurnButton(res.turn, total) : null);
+    return h('div', { class: 'row', style: { gap: '8px', margin: '2px 0 6px 4px', flexWrap: 'wrap' } }, res.undo ? undoButton(res.undo) : undoGroupButton(res.undoGroup, res.undoCount, res.helper?.name), total > 1 && same[same.length - 1].id === res.id && same.length > 1 ? undoTurnButton(res.turn, total) : null);
   })() : null;
   if (res?.gen?.length) return h('div', {}, d, genImages(res.gen, null), undoRow);
   return undoRow ? h('div', {}, d, undoRow) : d;
@@ -940,6 +977,7 @@ function renderMsg(m, i, results, isLastAsst) {
       shown.length ? h('div', { class: 'imgs' }, shown.map((u) => h('img', { src: u }))) : null,
       m.source ? (() => { const im = h('img', { alt: 'The picture being worked on', dataset: { sourcePic: m.source } }); api('gallery:thumb', { file: m.source }).then((u) => { if (u) im.src = u; else im.remove(); }).catch(() => im.remove()); return h('div', { class: 'imgs' }, im); })() : null,
       m.imageRequest ? h('div', { class: 'chips', style: { justifyContent: 'flex-end', marginBottom: '4px' } }, h('span', { class: 'pill acc' }, icon('image', 11), m.videoRequest ? 'video request' : 'image request')) : null,
+      m.goal ? h('div', { class: 'chips', style: { justifyContent: 'flex-end', marginBottom: '4px' } }, h('span', { class: 'pill acc' }, icon('target', 11), 'goal')) : null,
       m.files?.length ? h('div', { class: 'chips', style: { justifyContent: 'flex-end', marginBottom: '4px' } }, msgFileChips(m.files)) : null,
       m.skills?.length ? h('div', { class: 'chips', style: { justifyContent: 'flex-end', marginBottom: '4px' } }, m.skills.map((s) => h('span', { class: 'pill acc' }, icon('sparkles', 11), s))) : null,
       m.content ? h('div', { class: 'bubble' }, m.content) : null,
@@ -998,7 +1036,7 @@ function renderThread(forceBottom) {
   for (const a of S.approvals.filter((x) => x.chatId === chat.id)) C.thread.append(approvalCard(a));
   const last = msgs.at(-1);
   if (!running && last?.imageRequest) C.thread.append(h('div', { class: 'row', dataset: { unfinished: '1' }, style: { justifyContent: 'flex-end', gap: '8px', marginTop: '4px' } }, h('span', { class: 'faint' }, 'Stopped before it was finished.'), last.ask ? h('button', { class: 'mini', dataset: { retry: '1' }, onclick: () => retryImage(last) }, 'Try again') : null));
-  else if (!running && noAnswer(last)) C.thread.append(h('div', { class: 'row', dataset: { unanswered: '1' }, style: { justifyContent: last.role === 'user' ? 'flex-end' : 'flex-start', gap: '8px', marginTop: '4px' } }, h('span', { class: 'faint' }, noAnswer(last)), h('button', { class: 'mini', dataset: { getReply: '1' }, onclick: () => regenerate(true) }, last.paused ? 'Continue' : 'Get a reply')));
+  else if (!running && noAnswer(last) && !['working', 'waiting', 'paused'].includes(chat.goal?.state)) C.thread.append(h('div', { class: 'row', dataset: { unanswered: '1' }, style: { justifyContent: last.role === 'user' ? 'flex-end' : 'flex-start', gap: '8px', marginTop: '4px' } }, h('span', { class: 'faint' }, noAnswer(last)), h('button', { class: 'mini', dataset: { getReply: '1' }, onclick: () => regenerate(true) }, last.paused ? 'Continue' : 'Get a reply')));
   if (running) { C.live = buildLive(); C.thread.append(C.live.el); updateLive(); } else C.live = null;
   if (forceBottom || C.stick) toBottom();
 }
@@ -1028,7 +1066,8 @@ function approvalCard(a) {
   return h('div', { class: 'approval' },
     h('div', { style: { fontWeight: 600 } }, `Allow “${Asking.title(a)}”?`),
     h('div', { class: 'muted', style: { fontSize: '12.5px' } }, `${a.connector} wants to ${a.risk === 'read' ? 'read data' : 'take an action'} on your behalf.`),
-    a.why ? h('div', { class: 'notice', style: { margin: '6px 0' } }, a.safe ? a.why : 'This chat\'s shell limits want you to look at this one: ' + a.why) : null,
+    a.why ? h('div', { class: 'notice', style: { margin: '6px 0' } }, a.safe || a.goal ? a.why : 'This chat\'s shell limits want you to look at this one: ' + a.why) : null,
+    a.by ? h('div', { class: 'faint', dataset: { askedBy: '1' }, style: { fontSize: '12.5px' } }, `Asked for by ${a.by}, a helper of this chat.`) : null,
     Asking.box(a.args, a.picture),
     h('div', { class: 'row' }, btn('Allow once', 'once', 'primary'), btn('Allow for this chat', 'always'), btn('Deny', 'deny', 'danger')));
 }
@@ -1083,7 +1122,7 @@ async function editFrom(i) {
 // a question comes back into the box, with its pictures, files and skills
 function askAgain(id, m) {
   if (m.source) { if (C.of === id && m.ask?.op !== 'upscale') editModal(m.source, m.ask?.op || (m.videoRequest ? 'animate' : 'edit'), { chatId: id, words: m.ask?.prompt || '' }); return; } // a change to a picture has its own dialog
-  const cmd = m.imageRequest ? `/${m.videoRequest ? 'video' : 'image'} ${m.ask?.count === 4 ? 'x4 ' : ''}` : (m.skills || []).map((s) => `/${s} `).join('');
+  const cmd = m.goal ? '/goal ' : m.imageRequest ? `/${m.videoRequest ? 'video' : 'image'} ${m.ask?.count === 4 ? 'x4 ' : ''}` : (m.skills || []).map((s) => `/${s} `).join('');
   giveBack(id, { text: cmd + (m.content || ''), attach: (m.images || []).map((b64) => ({ url: 'data:image/png;base64,' + b64, b64 })), files: m.files });
 }
 
@@ -1136,6 +1175,7 @@ function onChatEvent(e) {
     case 'sources': L().notices.push(`Using ${e.sources.length} passage(s) from your documents: ` + [...new Set(e.sources.map((s) => s.name))].join(', ')); if (viewing) scheduleLive(); return;
     case 'progress': L().progress = { pct: e.pct, eta: e.eta, stage: e.stage }; if (viewing) scheduleLive(); return; // the window may have opened after it began
     case 'notice': L().notices.push(e.text); if (viewing) scheduleLive(); return;
+    case 'goal': { const m = S.chats.find((c) => c.id === id); if (m) { m.goal = e.goal && { state: e.goal.state, done: e.goal.steps.filter((s) => s.state === 'done').length, of: e.goal.steps.length }; renderSidebar(); } if (viewing) { S.chat.goal = e.goal; renderGoal(); } return; }
     case 'status': if (S.live[id]) { S.live[id].status = e.text; if (viewing) scheduleLive(); } return;
     case 'toolRunning': L().callId = e.callId; if (viewing) renderThread(); return;
     case 'assistant': case 'tool':

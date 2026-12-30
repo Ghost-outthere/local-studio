@@ -700,6 +700,7 @@ async function starterSkills() {
 async function viewSkills() {
   S.skills = await api('skills:list'); if (S.view !== 'skills') return;
   const actions = h('div', { class: 'row' },
+    h('button', { class: 'btn', dataset: { helpers: '1' }, onclick: helpersModal }, icon('users', 15), 'Helpers'),
     h('button', { class: 'btn', onclick: starterSkills }, icon('sparkles', 15), 'Browse starter skills'),
     h('button', { class: 'btn', onclick: importSkills }, icon('download', 15), 'Import from folder'),
     h('button', { class: 'btn primary', onclick: () => skillEditor() }, icon('plus', 15), 'New skill'));

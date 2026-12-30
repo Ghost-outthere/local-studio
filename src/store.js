@@ -101,7 +101,7 @@ function meta(c) {
   const last = [...(c.messages || [])].reverse().find((m) => m.role === 'assistant' && m.content);
   return {
     id: c.id, title: c.title, model: c.model, ...(c.auto ? { auto: true } : {}), updated: c.updated, created: c.created,
-    pinned: !!c.pinned, scheduleId: c.scheduleId || null, ...(c.branchOf ? { branch: true } : {}),
+    pinned: !!c.pinned, scheduleId: c.scheduleId || null, ...(c.branchOf ? { branch: true } : {}), ...(c.goal ? { goal: require('./goals').brief(c.goal) } : {}),
     preview: last ? oneLine(last.content) : '',
     count: (c.messages || []).length,
   };
@@ -133,6 +133,7 @@ function createChat(init = {}) {
   return c;
 }
 function saveChat(c) {
+  if (c.temp) return; // a helper's own chat (helpers.js) is gone when its report is there
   // a reply that was still being written when its chat was deleted stays with the deleted chat
   if (trashed.has(c.id)) { const f = trashFile(c.id), was = readJSON(f, null); if (was) writeJSON(f, { ...c, deletedAt: was.deletedAt }); return; }
   c.updated = Date.now();

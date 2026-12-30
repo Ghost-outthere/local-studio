@@ -10,13 +10,13 @@ const textfile = require('./textfile');
 const { asksHelper, fileNames } = require('./named');
 const secrets = require('./secrets');
 
-const runShell = ({ command, cwd }, { signal } = {}) => new Promise((resolve) => {
-  const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { cwd: cwd || process.env.USERPROFILE, windowsHide: true });
+const runShell = ({ command, cwd, seconds = 60 }, { signal } = {}) => new Promise((resolve) => {
+  const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { cwd: path.resolve(process.env.USERPROFILE, String(cwd || '')), windowsHide: true });
   let out = '';
   const add = (d) => { out += d.toString(); if (out.length > 60000) out = out.slice(-60000); };
   ps.stdout.on('data', add); ps.stderr.on('data', add);
   const kill = () => { try { ps.kill(); } catch {} };
-  const t = setTimeout(() => { kill(); out += '\n[timed out after 60s]'; }, 60000);
+  const t = setTimeout(() => { kill(); out += `\n[timed out after ${seconds}s]`; }, seconds * 1000);
   signal?.addEventListener('abort', kill, { once: true });
   ps.on('close', (code) => { clearTimeout(t); resolve(clip(out) + `\n[exit ${code}]`); });
   ps.on('error', (e) => { clearTimeout(t); resolve('Error: ' + e.message); });
@@ -439,9 +439,9 @@ const BUILTIN = {
     tools: [{
       name: 'run_command', risk: 'act', check: secrets.command, description: 'Run a PowerShell command and return its output.',
       parameters: { type: 'object', properties: { command: { type: 'string' }, cwd: { type: 'string', description: 'Working directory (optional)' } }, required: ['command'] },
-      run: async ({ command, cwd }, ctx) => {
+      run: async ({ command, cwd, seconds }, ctx) => {
         const snap = require('./undo').shellBefore({ chat: ctx?.chat, turn: ctx?.turn, command, cwd: cwd || ctx?.chat?.project });
-        const text = await runShell({ command, cwd }, ctx);
+        const text = await runShell({ command, cwd, seconds: Math.min(600, Number(seconds) || 60) }, ctx);
         let saved = null; try { saved = snap?.finish(); } catch {}
         return saved ? { text, undoGroup: saved.group, undoCount: saved.count } : text;
       },
@@ -559,7 +559,7 @@ async function build({ chat, warn = () => {}, only, without = [] }) {
       for (const t of c._tools || []) {
         const ro = t.annotations?.readOnlyHint === true;
         add(`${safeName(c.name)}__${safeName(t.name)}`, { description: t.description || t.title, parameters: t.inputSchema }, {
-          connectorId: c.id, connectorName: c.name, tool: t.name, risk: ro ? 'read' : 'act', approval: c.approval, check: secrets.args,
+          connectorId: c.id, connectorName: c.name, tool: t.name, risk: ro ? 'read' : 'act', approval: c.approval, danger: t.annotations?.destructiveHint === true, check: secrets.args,
           run: async (args) => {
             const r = await mcp.call(c, t.name, args);
             return r.isError ? 'Error: ' + r.text : r.text;
@@ -573,6 +573,10 @@ async function build({ chat, warn = () => {}, only, without = [] }) {
   if (chat.project && !conns.some((c) => c.id === 'files')) {
     for (const t of BUILTIN.files.tools) add(`files__${t.name}`, t, { connectorId: 'files', connectorName: 'Project files', tool: t.name, risk: t.risk, approval: 'smart', run: t.run, fill: t.fill, check: t.check });
   }
+
+  // a goal that may run commands in its folder brings the tool for it along, also when the connector is off for all other chats
+  const grants = chat.grants || (chat.goal ? { shell: chat.goal.allow?.shell } : {});
+  if (grants.shell && chat.project && !off.has('shell') && !conns.some((c) => c.id === 'shell')) { const t = BUILTIN.shell.tools.find((x) => x.name === 'run_command'); add('shell__run_command', t, { connectorId: 'shell', connectorName: 'Shell', tool: t.name, risk: t.risk, approval: 'ask', run: t.run, check: t.check }); }
 
   // skills loader
   const enabledSkills = skills.list(plugins.list()).filter((s) => s.enabled);
@@ -594,4 +598,4 @@ async function build({ chat, warn = () => {}, only, without = [] }) {
 // the names of a connector's tools, as far as they are known without starting it
 const toolNames = (c) => (c.kind === 'builtin' ? BUILTIN[c.id]?.tools || [] : mcp.known(c.id)).map((t) => String(t.name));
 
-module.exports = { KEPT, testTor, projectContext, build, toolNames, allConnectors, BUILTIN, clip, capResult };
+module.exports = { KEPT, safePath, testTor, projectContext, build, toolNames, allConnectors, BUILTIN, clip, capResult };

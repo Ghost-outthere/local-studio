@@ -79,7 +79,8 @@ const remove = (name) => j('/api/delete', { method: 'DELETE', body: JSON.stringi
   if (/Unexpected end of JSON/.test(e.message)) return {};
   throw e;
 });
-const unload = (name) => post('/api/generate', { model: name, keep_alive: 0 });
+// a test copy may play with an Ollama of its own, but never takes a model away from the user's real one
+const unload = async (name) => (process.env.LS_TEST && /:11434$/.test(host) ? {} : post('/api/generate', { model: name, keep_alive: 0 }));
 
 // ---- model catalogue ----
 let modelsCache = [];
@@ -132,7 +133,15 @@ async function modelInfo(name) {
   if (!modelsCache.length) { try { await listModels(); } catch {} }
   return modelsCache.find((m) => m.name === name) || modelsCache.find((m) => m.name === name + ':latest') || null;
 }
+// Whether what a model thought before reaches it when it is sent back. Ollama does that for the formats it knows itself (lfm3: yes) and
+// drops it without a word for a model file with a template of its own (measured with a Gemma 26B and minicpm-v4.6)
+const takes = new Map();
+async function takesThoughts(name) {
+  if (backends.owns(name)) return true;
+  if (!takes.has(name)) { try { const s = await post('/api/show', { model: name }); takes.set(name, !!s.renderer || /\.Thinking\b/.test(s.template || '')); } catch { return false; } }
+  return takes.get(name);
+}
 const markNoTools = (name) => { if (backends.owns(name)) return backends.markNoTools(name); const m = modelsCache.find((x) => x.name === name); if (m) m.tools = false; };
 const markNoThinking = (name) => { if (backends.owns(name)) return backends.markNoThinking(name); const m = modelsCache.find((x) => x.name === name); if (m) m.thinking = false; };
 
-module.exports = { seat, used, forget, setBeforeChat, setHost, getHost, chat, speak, embed, pull, ps, version, remove, unload, listModels, modelInfo, markNoTools, markNoThinking };
+module.exports = { seat, used, forget, setBeforeChat, setHost, getHost, chat, speak, embed, pull, ps, version, remove, unload, listModels, modelInfo, takesThoughts, markNoTools, markNoThinking };

@@ -84,12 +84,12 @@ function undoButton(id, label = 'Undo this change') {
   };
   return b;
 }
-function undoGroupButton(group, n) {
-  const b = h('button', { class: 'btn sm', dataset: { undoGroup: group }, title: 'Put back the files this command changed or removed, and remove the files it created' }, icon('refresh', 13), `Undo this command's changes (${n} file${n === 1 ? '' : 's'})`);
+function undoGroupButton(group, n, who) { // who: the helper whose changes they are; otherwise a command's
+  const b = h('button', { class: 'btn sm', dataset: { undoGroup: group }, title: `Put back the files ${who || 'this command'} changed or removed, and remove the files it created` }, icon('refresh', 13), `Undo ${who ? `what ${who} changed` : "this command's changes"} (${n} file${n === 1 ? '' : 's'})`);
   b.onclick = async () => {
     let r = await api('undo:restoreGroup', { group });
     const stuck = r.skipped.filter((s) => s.changed);
-    if (stuck.length && await confirmBox('Files changed since', `${stuck.length} file(s) were changed after the command ran. Undo them anyway and lose those later changes?`, 'Undo anyway', true)) r = await api('undo:restoreGroup', { group, force: true });
+    if (stuck.length && await confirmBox('Files changed since', `${stuck.length} file(s) were changed after ${who ? `${who} was done` : 'the command ran'}. Undo them anyway and lose those later changes?`, 'Undo anyway', true)) r = await api('undo:restoreGroup', { group, force: true });
     toast(`${r.restored} file(s) put back` + (r.skipped.length && !stuck.length ? `, ${r.skipped.length} left alone (${r.skipped[0].error})` : ''), r.skipped.length && !stuck.length ? 'err' : '');
     if (r.restored) { b.disabled = true; b.textContent = 'Undone'; }
   };

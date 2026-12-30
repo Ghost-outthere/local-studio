@@ -7,7 +7,7 @@ const store = require('./store');
 
 const DIR = () => { const d = store.p('undo'); fs.mkdirSync(d, { recursive: true }); return d; };
 const JOURNAL = () => store.p('undo.json');
-const MAX_FILE = 25 * 1024 * 1024, MAX_ENTRIES = 400, MAX_BYTES = 400 * 1024 * 1024;
+const MAX_FILE = 25 * 1024 * 1024, MAX_ENTRIES = 1500, MAX_BYTES = 400 * 1024 * 1024;
 
 const load = () => { try { return JSON.parse(fs.readFileSync(JOURNAL(), 'utf8')); } catch { return []; } };
 const save = (rows) => fs.writeFileSync(JOURNAL(), JSON.stringify(rows));
@@ -41,7 +41,7 @@ function snap(abs, { chat, turn } = {}) {
   } catch { /* new file */ }
   const id = store.uid();
   const rows = load();
-  rows.push({ id, t: Date.now(), chatId: chat?.id || '', turn: turn || '', file: abs, existed, backup, after: '', undone: false });
+  rows.push({ id, t: Date.now(), chatId: chat?.id || '', turn: turn || '', ...(chat?.temp ? { group: chat.id } : {}), file: abs, existed, backup, after: '', undone: false });
   save(prune(rows));
   return id;
 }
@@ -86,7 +86,7 @@ function named(command, cwd, root) {
 }
 // Call before a shell command runs in a project. The returned finish() records what the command changed.
 function shellBefore({ chat, turn, command, cwd } = {}) {
-  const root = chat?.project && path.resolve(chat.project), group = store.uid();
+  const root = chat?.project && path.resolve(chat.project), group = chat?.temp ? chat.id : store.uid(); // what a helper did is undone in one go
   if (!root || !fs.existsSync(root) || (cwd && !inside(root, path.resolve(cwd)))) return null;
   const rows = []; let files = 0, bytes = 0; // this command's own entries; the journal is re-read when it ends
   const copy = (f) => {
@@ -126,6 +126,7 @@ function restoreGroup(group, { force = false } = {}) {
 }
 
 function info(id) { return load().find((r) => r.id === id) || null; }
+const forTurns = (turns) => { const t = new Set(turns); return load().filter((r) => r.turn && t.has(r.turn)); };
 function forChat(chatId) { return load().filter((r) => r.chatId === chatId).map((r) => ({ id: r.id, t: r.t, turn: r.turn, file: r.file, existed: r.existed, undone: r.undone })); }
 
 function restoreOne(rows, r, force) {
@@ -151,13 +152,13 @@ function restore(id, { force = false } = {}) {
   if (res.ok) save(rows);
   return res;
 }
-// everything one reply changed, newest first so each file steps back through its own history
+// everything one reply changed, or all replies that worked on one goal (a list), newest first so each file steps back through its own history
 function restoreTurn(turn, { force = false } = {}) {
-  const rows = load(), mine = rows.filter((r) => r.turn === turn && !r.undone).sort((a, b) => b.t - a.t);
+  const rows = load(), turns = new Set([turn].flat()), mine = rows.filter((r) => turns.has(r.turn) && !r.undone).reverse().sort((a, b) => b.t - a.t);
   const out = { restored: 0, skipped: [] };
   for (const r of mine) { const res = restoreOne(rows, r, force); if (res.ok) out.restored++; else out.skipped.push({ file: r.file, error: res.error, changed: !!res.changed }); }
   save(rows);
   return out;
 }
 
-module.exports = { snap, done, drop, info, forChat, restore, restoreTurn, shellBefore, restoreGroup, walk, named };
+module.exports = { snap, done, drop, info, forTurns, forChat, restore, restoreTurn, shellBefore, restoreGroup, walk, named };

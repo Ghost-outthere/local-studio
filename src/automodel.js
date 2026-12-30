@@ -55,7 +55,7 @@ const SEES = [/qwen.*vl/i, /^minicpm-v4\.5/i, /^gemma4/i, /^ministral-3/i, /^min
 const rank = (list, name) => { const i = list.findIndex((re) => re.test(name.replace(/:latest$/, '')) || re.test(name)); return i < 0 ? 0 : 20 - 2 * i; };
 
 function choose(chat, { models = [], loaded = [], warm = [], settings = {}, vram = 8, skip = [] } = {}) {
-  const all = models.filter((m) => m.chat !== false && !m.embedding && !m.video && (m.provider || (m.caps || []).includes('completion')) && !skip.includes(m.name));
+  const all = models.filter((m) => m.chat !== false && !m.embedding && !m.video && (m.provider || (m.caps || []).includes('completion')) && !skip.includes(m.name) && (chat.goal?.state !== 'working' || m.tools)); // a goal is all work with tools
   const by = (n) => n && n !== NAME && (all.find((m) => m.name === n) || all.find((m) => m.name === n + ':latest')) || null;
   const task = settings.taskModels || {}, up = (m) => (m.provider ? !m.offline : loaded.includes(m.name)), known = [...(settings.pinnedModels || []), ...(settings.recentModels || [])];
   const cats = new Map(), cat = (m) => { if (!cats.has(m)) cats.set(m, modelCategories(m)); return cats.get(m); };
@@ -67,10 +67,11 @@ function choose(chat, { models = [], loaded = [], warm = [], settings = {}, vram
     || by(settings.defaultModel) || best(all.filter((m) => general(m) && m.sizeGB <= vram * 1.3 && cat(m).some((c) => ['chat', 'reason', 'agent'].includes(c))), []);
   const small = () => bigUp || by(task.fast) || best(all.filter((m) => general(m) && fits(m) && m.sizeGB >= 1.5 && cat(m).includes('chat')), LIKED, true);
   const eyes = () => (bigUp?.vision ? bigUp : null) || by(task.vision) || best(all.filter((m) => general(m) && m.vision && fits(m)), SEES) || all.find((m) => m.vision && !m.cloud);
-  const kind = kindOf(chat);
-  const got = { see: eyes, code: () => by(task.coding) || large(), write: () => by(task.writing) || large(), hard: large, quick: small }[kind]() || large() || small() || all.find((m) => !m.cloud) || all[0];
+  const kind = chat.goal?.state === 'working' ? 'goal' : kindOf(chat);
+  const got = { see: eyes, code: () => by(task.coding) || large(), write: () => by(task.writing) || large(), hard: large, goal: () => by(task.goal) || by(chat.goal.model) || large(), quick: small }[kind]() || large() || small() || all.find((m) => !m.cloud) || all[0];
+  if (!got && kind === 'goal') throw new Error('Auto found no model that can use tools, and a goal needs them. Choose a model yourself.');
   if (!got) throw new Error('Auto found no model it can use. Is Ollama running? You can also choose a model yourself.');
-  const why = { see: got.vision ? 'it can see the picture' : 'none of your models can see pictures', code: 'a question about code', write: 'a piece of writing', hard: 'a question that needs more thought', quick: 'a quick question' }[kind];
+  const why = { see: got.vision ? 'it can see the picture' : 'none of your models can see pictures', code: 'a question about code', write: 'a piece of writing', hard: 'a question that needs more thought', goal: 'a goal to work on', quick: 'a quick question' }[kind];
   return { name: got.name, display: got.display || got.name, kind, why: why + (kind !== 'see' && up(got) ? ', and it is loaded already' : '') };
 }
 // what it would use now, for the Settings page

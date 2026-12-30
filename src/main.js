@@ -26,6 +26,7 @@ const notes = require('./notes');
 const activity = require('./activity');
 const summary = require('./summary');
 const branch = require('./branch');
+const goals = require('./goals'), helpers = require('./helpers');
 const besttime = require('./besttime');
 const disk = require('./disk');
 const comfy = require('./comfy');
@@ -72,6 +73,7 @@ function diary(ch, p) {
   if (ch !== 'chat:event' || !p || !p.chatId || taskChats.has(p.chatId)) return;
   if (p.type === 'start') replyOn.set(p.chatId, 'going');
   else if (p.type === 'error' || p.type === 'stopped') { if (replyOn.has(p.chatId)) replyOn.set(p.chatId, p.type); }
+  else if (p.type === 'done' && p.goal) replyOn.delete(p.chatId); // a goal has lines of its own
   else if (p.type === 'done' && replyOn.has(p.chatId)) {
     const how = p.paused ? 'paused' : replyOn.get(p.chatId); replyOn.delete(p.chatId);
     const t = (() => { try { return store.getChat(p.chatId)?.title; } catch { return ''; } })() || 'a chat';
@@ -108,7 +110,7 @@ function createWindow() {
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/i.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:')) { e.preventDefault(); if (/^https?:/i.test(url)) shell.openExternal(url); } });
   win.on('close', (e) => {
-    if (!quitting && store.getSettings().trayMode && (scheduler.activeCount() > 0 || postqueue.pending() > 0 || remote.on())) { e.preventDefault(); win.hide(); }
+    if (!quitting && store.getSettings().trayMode && (scheduler.activeCount() > 0 || postqueue.pending() > 0 || remote.on() || goalrun.atWork().length)) { e.preventDefault(); win.hide(); }
   });
   if (process.argv.includes('--dev')) win.webContents.openDevTools({ mode: 'detach' });
 }
@@ -119,6 +121,7 @@ const trayMenu = () => [
   { label: `${scheduler.activeCount()} active schedule(s)${store.getSettings().tasksPaused ? ' (paused)' : ''}`, enabled: false },
   { label: `${postqueue.pending()} video(s) waiting to post${store.getSettings().queuePaused ? ' (paused)' : ''}`, enabled: false },
   { label: remote.on() ? 'Phone access is on' : 'Phone access is off', enabled: false },
+  ...(goalrun.atWork().length ? [{ label: `${goalrun.atWork().length} goal(s) at work`, enabled: false }] : []),
   { type: 'separator' },
   { label: 'Quit', click: () => { quitting = true; app.quit(); } },
 ];
@@ -137,7 +140,7 @@ const autoFacts = async () => { const [l, ps, card] = await Promise.all([handler
 async function pickModel(chat, { emit, signal }) {
   const facts = await autoFacts(), notice = (text) => emit({ type: 'notice', text });
   let got = automodel.choose(chat, facts);
-  const take = () => { chat.model = got.name; chat.autoKind = got.kind; chat.autoWhy = got.why; emit({ type: 'auto', model: got.name, why: got.why }); notice(`Auto chose ${got.display}: ${got.why}.`); };
+  const take = () => { chat.model = got.name; if (goals.active(chat)) chat.goal.model = got.name; chat.autoKind = got.kind; chat.autoWhy = got.why; emit({ type: 'auto', model: got.name, why: got.why }); notice(`Auto chose ${got.display}: ${got.why}.`); };
   take();
   const seat = backends.owns(got.name) && ollama.seat(got.name, { label: chat.title });
   if (seat) try { await gpu.ready(seat, { signal, notice, status: (text) => emit({ type: 'status', text }) }); }
@@ -161,9 +164,9 @@ async function runAgent(o) {
   return run({ ...o, started: true });
 }
 function startRun(chat, without) {
-  const ac = new AbortController();
+  const ac = new AbortController(), goal = goals.active(chat);
   runs.set(chat.id, { ac });
-  send('chats:changed');
+  send('chats:changed'); if (goal) keepAwake();
   runAgent({
     chat, signal: ac.signal, without, jobWaits: () => jobs.waitsFor(chat.id),
     emit: (e) => { if (e.type === 'error') log('ERROR', `chat "${chat.title}" (${chat.model}): ${e.message}`); send('chat:event', { chatId: chat.id, ...e }); },
@@ -173,8 +176,18 @@ function startRun(chat, without) {
     for (const [id, p] of pending) if (p.chatId === chat.id) { p.resolve('deny'); pending.delete(id); send('tool:done', { id }); }
     send('chats:changed');
     try { jobs.turnEnded(chat.id); } catch {}   // background GPU jobs this reply asked for can start now
+    if (goal) goalrun.after(chat);
   });
 }
+// a goal goes on past a single reply, see goalrun.js
+const goalrun = require('./goalrun')({
+  runs, log, send: (ch, p) => send(ch, p), startRun, keepAwake: () => keepAwake(), useModel: (c, m) => useModel(c, m), preset: (c) => applyPresetIfNew(c),
+  tell: (chat, title, body, urgent) => {
+    const data = { chatId: chat.id, urgent }; if (quietHeld('tasks', title, body, data)) return;
+    remote.alert('tasks', title, body, data);
+    if (Notification.isSupported() && (!win || !win.isVisible() || !win.isFocused())) { try { const n = new Notification({ title, body: chat.title, icon: appIcon() }); n.on('click', () => { showWin(); send('navigate', { chat: chat.id }); }); n.show(); } catch {} }
+  },
+});
 
 function askApproval(chat, req, signal) {
   if (allowed.get(chat.id)?.has(req.key) && !safemode.active()) return Promise.resolve('allow');
@@ -331,7 +344,7 @@ function buildBackup(keys) {
   const connectors = store.connectors().map((c) => keys ? c : { ...c, env: blank(c.env), headers: blank(c.headers) });
   const settings = { ...store.getSettings() };
   if (!keys) settings.colibriKey = '';
-  return { app: 'local-studio', version: 1, created: new Date().toISOString(), keysIncluded: !!keys, settings, chats, connectors, schedules: store.schedules(), memory: notes.memory.list(), prompts: notes.prompts.list(), skills: skillDirs, characters: characters.pack() };
+  return { app: 'local-studio', version: 1, created: new Date().toISOString(), keysIncluded: !!keys, settings, chats, connectors, schedules: store.schedules(), memory: notes.memory.list(), prompts: notes.prompts.list(), helpers: helpers.list(), skills: skillDirs, characters: characters.pack() };
 }
 handle('backup:export', async () => {
   const r = await dialog.showSaveDialog(win, { defaultPath: `local-studio-backup-${new Date().toISOString().slice(0, 10)}.json`, filters: [{ name: 'A. I. Studio backup', extensions: ['json'] }] });
@@ -514,6 +527,7 @@ handle('backup:import', async ({ withSettings }) => {
   for (const m of (b.memory || []).slice().reverse()) if (m && m.text && !mem.has(m.text)) { notes.memory.add(m.text); out.memory++; }
   const pt = new Set(notes.prompts.list().map((p) => p.title + '\n' + p.text));
   for (const p of (b.prompts || []).slice().reverse()) if (p && p.title && p.text && !pt.has(p.title + '\n' + p.text)) { notes.prompts.save({ title: p.title, text: p.text }); out.prompts++; }
+  { const names = new Set(helpers.list().map((x) => x.name.toLowerCase())); for (const x of Array.isArray(b.helpers) ? b.helpers : []) if (x?.name && !names.has(String(x.name).toLowerCase())) try { helpers.save({ ...x, id: undefined }); } catch {} }
   for (const sk of b.skills || []) {
     const name = path.basename(String(sk.dir || ''));
     if (!name || name.startsWith('.')) continue;
@@ -863,7 +877,7 @@ handle('chats:update', ({ id, patch }) => {
   send('chats:changed');
   return c;
 });
-handle('chats:delete', ({ id }) => { runs.get(id)?.ac.abort(); galleryMod.keep(store.getChat(id)); store.deleteChat(id); allowed.delete(id); send('chats:changed', { deleted: id }); });
+handle('chats:delete', ({ id }) => { runs.get(id)?.ac.abort(); goalrun.rest(id); galleryMod.keep(store.getChat(id)); store.deleteChat(id); allowed.delete(id); send('chats:changed', { deleted: id }); });
 // deleted chats: kept for 30 days, then removed for good
 handle('chats:deleted', () => store.listDeleted());
 handle('chats:putBack', ({ id }) => { const c = store.putBack(id); if (!c) throw new Error('That chat is no longer in Recently deleted.'); galleryMod.meta(true); send('chats:changed'); return { id: c.id, title: c.title }; });
@@ -982,7 +996,7 @@ handle('chats:editMessage', ({ chatId, msgId, content }) => {
   if (!m) throw new Error('Message not found');
   if (runs.has(chatId)) throw new Error('Wait for the reply to finish first.');
   m.content = String(content ?? '');
-  m.edited = true;
+  m.edited = true; if (c.goal?.msg === m.id && m.content.trim()) c.goal.text = m.content.trim();
   delete c.summary; // a cached summary may describe the old text
   store.saveChat(c);
   return c;
@@ -1077,26 +1091,27 @@ handle('chat:send', ({ chatId, msgId, text, images, files, model, skills: sk, wi
   if (runs.has(chatId)) throw new Error('This chat is already generating.');
   if (model) useModel(chat, model);
   if (!chat.model && !chat.auto) throw new Error('Pick a model first.');
+  goalrun.message(chat, text, without);
   chat.messages.push({ id: msgId || store.uid(), role: 'user', content: text || '', images: images?.length ? images : undefined, files: files?.length ? files : undefined, skills: sk?.length ? sk : undefined, ts: Date.now() });
   store.saveChat(chat);
   if (!chat.auto) { const r = store.getSettings().recentModels.filter((m) => m !== chat.model); store.setSettings({ recentModels: [chat.model, ...r].slice(0, 8) }); }
   startRun(chat, without);
   return true;
 });
-handle('chat:stop', ({ chatId }) => runs.get(chatId)?.ac.abort());
+handle('chat:stop', ({ chatId }) => { const r = runs.get(chatId); if (r) r.ac.abort(); else goalrun.stop(chatId); });
 // resume: go on after a reply that failed or was stopped. Tools that already ran are kept, so nothing is done twice.
 handle('chat:regenerate', ({ chatId, without, resume }) => {
   const chat = store.getChat(chatId);
   if (!chat || runs.has(chatId)) return false;
+  if (resume && ['working', 'paused'].includes(chat.goal?.state)) return goalrun.go(chat, 'user', without);
   let i = chat.messages.length;
   if (resume) {
-    const unfinished = (m) => m.role === 'error' || (m.role === 'assistant' && !m.gen?.length && (m.stopped || m.tool_calls?.length || !String(m.content || '').trim()));
-    while (i > 0 && unfinished(chat.messages[i - 1])) i--;
+    while (i > 0 && goalrun.unfinished(chat.messages[i - 1])) i--;
     const last = chat.messages[i - 1];
     if (last?.role === 'assistant' && !last.gen?.length) return false; // the answer is there after all
   } else while (i > 0 && chat.messages[i - 1].role !== 'user') i--;
   if (!i) return false;
-  chat.messages.length = i;
+  chat.messages.length = i; goalrun.rest(chatId); if (!resume) goals.reset(chat);
   store.saveChat(chat);
   startRun(chat, without);
   return true;
@@ -1104,12 +1119,13 @@ handle('chat:regenerate', ({ chatId, without, resume }) => {
 handle('chat:truncate', ({ chatId, index }) => {
   const chat = store.getChat(chatId);
   if (!chat || runs.has(chatId)) return false;
-  chat.messages.length = Math.max(0, Math.min(index, chat.messages.length));
+  chat.messages.length = Math.max(0, Math.min(index, chat.messages.length)); goalrun.cut(chat);
   store.saveChat(chat);
   send('chats:changed');
   return true;
 });
 handle('chat:running', () => [...runs.keys()]);
+for (const [name, fn] of Object.entries(goalrun.calls)) handle(name, fn);
 handle('tool:answer', ({ id, decision }) => {
   const p = pending.get(id);
   if (!p) return;
@@ -1925,6 +1941,7 @@ function jobFinished(j, did) {
     chat.messages.push({ id: store.uid(), role: 'assistant', model: chat.model, ts: Date.now(), system: true,
       content: `${j.status === 'done' ? '✅' : '⚠️'} GPU job “${j.title}” ${word}${mins ? ` after about ${mins} min` : ''}${j.exit !== undefined && j.exit !== null ? ` (exit ${j.exit})` : ''}. ${did || ''}${j.tail ? '\n\nEnd of its output:\n```\n' + j.tail.slice(-900).trim() + '\n```' : ''}` });
     store.saveChat(chat); send('chats:changed');
+    if (!jobs.waitsFor(chat.id)) goalrun.jobOver(chat); // a goal that waited for it goes on
   };
   note();
 }
@@ -1966,7 +1983,7 @@ handle('queue:draft', async ({ model, about, targets }) => {
 let awake = null;
 // A sleeping PC cannot be reached, so while phone access is on it can be asked to stay awake.
 function keepAwake() {
-  const want = remote.on() && store.getSettings().remoteAwake !== false;
+  const want = (remote.on() && store.getSettings().remoteAwake !== false) || goalrun.busy(); // nor may it fall asleep in the middle of a goal
   if (want && awake === null) awake = powerSaveBlocker.start('prevent-app-suspension');
   else if (!want && awake !== null) { powerSaveBlocker.stop(awake); awake = null; }
 }
@@ -2037,6 +2054,7 @@ app.whenReady().then(() => {
   jobs.init({ chatRunning: (id) => runs.has(id), onChange: () => send('gpu:changed'), onFinish: jobFinished, onStall: jobStalled });
   if (!process.env.LS_TEST) { setInterval(idleCheck, 30000); setInterval(() => jobs.tick(), 30000); setInterval(() => guardCheck().catch(() => {}), 15000); setInterval(() => { try { watchTick(); } catch (e) { log('WARN', 'watch: ' + (e.message || e)); } }, 30000); }
   try { jobs.tick(); jobs.resumeInterrupted(); } catch (e) { log('WARN', 'jobs: ' + (e.message || e)); }
+  if (!process.env.LS_TEST) setTimeout(() => { try { goalrun.wake(); } catch (e) { log('WARN', 'goals: ' + (e.message || e)); } }, 15000);
   if (app.isPackaged || process.env.LS_BOOT_TEST) {
     try {
       const b = safety.bootStart(app.getVersion());
@@ -2053,7 +2071,7 @@ app.whenReady().then(() => {
   });
   startPhoneAccess();
   if (!process.env.LS_TEST) { setTimeout(backupCheck, 60000); setInterval(backupCheck, 3600000); setTimeout(backupWatch, 120000); setInterval(backupWatch, 3600000); setInterval(summaryCheck, 60000); setInterval(morningCheck, 60000); setTimeout(diskCheck, 30000); setInterval(diskCheck, 10 * 60000); setTimeout(tsCheck, 45000); setInterval(tsCheck, 30 * 60000); setTimeout(pauseCheck, 5000); setInterval(pauseCheck, 30000); }
-  if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs, allowed, backupNow, backupCheck, summaryCheck, morningCheck, diskCheck, diskState, tsCheck, pauseCheck, backupWatch, backupHealth, watchTick, guardCheck, setGuardControl: (f) => { guardControl = f; }, setTakeKey: (f) => { takeKey = f; }, askScreen, trayMenu, safety, safetyTest: T_SAFE, offerRollback, diagBuild });
+  if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs, allowed, backupNow, backupCheck, summaryCheck, morningCheck, diskCheck, diskState, tsCheck, pauseCheck, backupWatch, backupHealth, watchTick, guardCheck, setGuardControl: (f) => { guardControl = f; }, setTakeKey: (f) => { takeKey = f; }, askScreen, trayMenu, goalrun, safety, safetyTest: T_SAFE, offerRollback, diagBuild });
 });
-app.on('before-quit', () => { quitting = true; try { for (const p of jobs.pausedList()) if (p.pid) guardMod.controlSync('resume', p.pid); } catch {} try { safety.bootHealthy(); } catch {} activity.flush(); scheduler.stop(); postqueue.stop(); mcp.closeAll(); for (const r of runs.values()) r.ac.abort(); gpu.quit(); });
-app.on('window-all-closed', () => { if (quitting || (scheduler.activeCount() === 0 && postqueue.pending() === 0 && !remote.on()) || !store.getSettings().trayMode) app.quit(); });
+app.on('before-quit', () => { quitting = true; try { for (const p of jobs.pausedList()) if (p.pid) guardMod.controlSync('resume', p.pid); } catch {} try { safety.bootHealthy(); } catch {} activity.flush(); scheduler.stop(); postqueue.stop(); mcp.closeAll(); for (const r of runs.values()) r.ac.abort('quit'); gpu.quit(); });
+app.on('window-all-closed', () => { if (quitting || (scheduler.activeCount() === 0 && postqueue.pending() === 0 && !remote.on() && !goalrun.atWork().length) || !store.getSettings().trayMode) app.quit(); });

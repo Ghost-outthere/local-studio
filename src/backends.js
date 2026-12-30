@@ -292,7 +292,7 @@ function toOpenAI(messages) {
       if (m.images?.length) out.push({ role: 'user', content: [...m.images.map((b) => ({ type: 'image_url', image_url: { url: `data:${mime(b)};base64,${b}` } })), { type: 'text', text: m.content || '' }] });
       else out.push({ role: 'user', content: m.content || '' });
     } else if (m.role === 'assistant') {
-      const o = { role: 'assistant', content: m.content || '' };
+      const o = { role: 'assistant', content: m.content || '', ...(m.thinking ? { reasoning_content: m.thinking } : {}) };
       if (m.tool_calls?.length) {
         o.tool_calls = m.tool_calls.map((t) => {
           const id = 'call_' + ++n;

@@ -75,6 +75,12 @@ function revoke(id) {
 // ---------------- what the phone sees ----------------
 const clip = (s, n) => (String(s || '').length > n ? String(s).slice(0, n) + '…' : String(s || ''));
 const told = (g) => (g.full ? { full: clip(g.full, 2000), ...(Array.isArray(g.keepOut) ? { keepOut: g.keepOut.slice(0, 8).map((x) => clip(x, 20)) } : {}) } : {}); // what the video model was told (motion.js)
+// A goal as the phone sees it: its folder only by name, and nothing of the rest of the PC
+function goalOf(c) {
+  const g = c?.goal; if (!g) return undefined;
+  return { state: g.state, why: g.why, ask: g.ask || '', error: clip(g.error, 300), text: clip(g.text, 1500), steps: g.steps.map((s) => ({ text: s.text, state: s.state, proof: clip(s.proof, 300), checked: s.checked, tries: s.tries })), limitMin: g.limitMin, perMin: g.perMin, spentMs: g.spentMs, retryAt: g.retryAt || 0,
+    allow: { files: g.allow.files, shell: g.allow.shell, tools: g.allow.tools }, folder: c.project ? path.basename(c.project) : '', shellOff: !!g.allow.shell && !!g.without?.includes('shell') };
+}
 function message(m) {
   return {
     id: m.id, role: m.role, ts: m.ts, model: m.model, name: m.name,
@@ -82,7 +88,8 @@ function message(m) {
     thinking: m.thinking ? clip(m.thinking, 4000) : undefined, stopped: m.stopped || undefined, paused: m.paused || undefined, warning: m.warning || undefined,
     calls: m.tool_calls?.map((t) => t.name),
     pictures: m.images?.length || undefined,
-    files: m.files?.map((f) => f.name),
+    files: m.files?.map((f) => f.name), goal: m.goal || undefined,
+    helper: m.helper ? { name: m.helper.name, ms: m.helper.ms, calls: (m.helper.calls || []).map((x) => ({ name: x.name, what: clip(x.what, 90), status: x.status })) } : undefined,
     auto: m.auto || undefined,
     made: m.gen?.map((g) => g.kind || 'picture'),
     source: m.source ? path.basename(String(m.source)) : undefined, making: m.imageRequest ? true : undefined, again: m.ask ? true : undefined,
@@ -92,7 +99,7 @@ function message(m) {
 const shellBlocked = () => !deps.settings().remoteShell;
 const without = () => (shellBlocked() ? ['shell'] : []);
 function approvals() {
-  return deps.approvals().map((a) => ({ id: a.id, chatId: a.chatId, connector: a.connector, tool: a.tool, args: clip(JSON.stringify(a.args || {}, null, 2), 4000), risk: a.risk, why: a.why || '', safe: !!a.safe, blocked: shellBlocked() && String(a.name).startsWith('shell__'), ...(a.picture ? { picture: a.picture } : {}) }));
+  return deps.approvals().map((a) => ({ id: a.id, chatId: a.chatId, connector: a.connector, tool: a.tool, args: clip(JSON.stringify(a.args || {}, null, 2), 4000), risk: a.risk, why: a.why || '', safe: !!a.safe, by: a.by ? clip(a.by, 40) : undefined, blocked: shellBlocked() && String(a.name).startsWith('shell__'), ...(a.picture ? { picture: a.picture } : {}) }));
 }
 const need = (v, what) => { if (typeof v !== 'string' || !v) throw new Refused(400, what + ' is missing.'); return v; };
 const chatOf = (id) => { const c = deps.chat(need(id, 'The chat')); if (!c) throw new Refused(404, 'That chat no longer exists.'); return c; };
@@ -207,7 +214,7 @@ const routes = {
       work: { replies: deps.runningIds().length, approvals: deps.approvals().length, drafts: (await deps.call('queue:drafts').catch(() => [])).length, tasks: sched.filter((s) => s.enabled).length, nextTask: Number.isFinite(soon) ? soon : 0, posts: waiting.length, nextPost: Number.isFinite(next) ? next : 0 },
     };
   },
-  chats: async () => [...(await deps.call('chats:list'))].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0)).slice(0, 100).map((c) => ({ id: c.id, title: c.title, model: c.model, auto: !!c.auto, updated: c.updated, preview: c.preview, pinned: !!c.pinned })),
+  chats: async () => [...(await deps.call('chats:list'))].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0)).slice(0, 100).map((c) => ({ id: c.id, title: c.title, model: c.model, auto: !!c.auto, updated: c.updated, preview: c.preview, pinned: !!c.pinned, goal: c.goal || undefined })),
   chat: async ({ id, find }) => {
     const c = chatOf(id), n = c.messages.length, q = String(find || '').trim().toLowerCase();
     let start = Math.max(0, n - 60);
@@ -216,7 +223,7 @@ const routes = {
       if (i >= 0) start = Math.max(0, Math.min(i - 3, n - 60));
     }
     const end = Math.min(n, start + 60), b = c.branchOf, from = b && deps.chat(b.id);
-    return { id: c.id, title: c.title, model: c.model, auto: !!c.auto, pinned: !!c.pinned, updated: c.updated, taskId: c.scheduleId || '', ...(b ? { branch: { id: from ? b.id : '', title: clip(from?.title || b.title, 120), after: b.msg } } : {}), messages: c.messages.slice(start, end).map(message), earlier: start, later: n - end };
+    return { id: c.id, title: c.title, model: c.model, auto: !!c.auto, pinned: !!c.pinned, updated: c.updated, taskId: c.scheduleId || '', goal: goalOf(c), ...(b ? { branch: { id: from ? b.id : '', title: clip(from?.title || b.title, 120), after: b.msg } } : {}), messages: c.messages.slice(start, end).map(message), earlier: start, later: n - end };
   },
   // rename, pin, delete and the model, from the phone
   chatDelete: async ({ id }) => { chatOf(id); if (deps.runningIds().includes(id)) throw new Refused(409, 'Wait for the reply to finish, or press Stop first.'); await deps.call('chats:delete', { id }); return true; },
@@ -233,6 +240,20 @@ const routes = {
   },
   // a copy of a chat, up to one of its messages or as far as it is now; the original stays as it is
   chatBranch: async ({ id, msgId }) => { const c = chatOf(id); if (msgId !== undefined && !c.messages.some((m) => m.id === msgId)) throw new Refused(404, 'That message is no longer there.'); if (!c.messages.length) throw new Refused(400, 'There is nothing in this chat to branch yet.'); const r = await deps.call('chats:branch', { id, msgId }); return { id: r.id, title: r.title }; },
+  // ---- goals. The phone names no folder: a goal works in the one its chat has. Commands stay off unless this PC allows them from the phone ----
+  goalOptions: async ({ id }) => {
+    const c = chatOf(id), list = await deps.call('connectors:list');
+    return { folder: c.project ? path.basename(c.project) : '', noShell: shellBlocked() ? 'Commands can only be allowed on your PC.' : '', tools: list.filter((x) => x.enabled && !['files', 'shell', 'social'].includes(x.id)).slice(0, 60).map((x) => ({ id: x.id, name: clip(x.name, 60) })) };
+  },
+  goalStart: async ({ chatId, text, minutes, allow, msgId }) => {
+    chatOf(chatId); if (deps.runningIds().includes(chatId)) throw new Refused(409, 'Wait for the reply to finish, or press Stop first.');
+    const a = allow && typeof allow === 'object' ? allow : {};
+    const r = await deps.call('goal:start', { chatId, msgId: UUID.test(msgId) ? msgId : undefined, text: clip(text, 6000), minutes: Number(minutes) || 60, allow: { files: !!a.files, shell: !!a.shell && !shellBlocked(), tools: Array.isArray(a.tools) ? a.tools.map(String).slice(0, 40) : [] }, without: without() });
+    deps.external(chatId); return { chatId: r.chatId, goal: goalOf(chatOf(chatId)) };
+  },
+  goalPause: async ({ chatId }) => { chatOf(chatId); return deps.call('goal:pause', { chatId }); },
+  goalResume: async ({ chatId }) => { chatOf(chatId); const r = await deps.call('goal:resume', { chatId, without: without() }); deps.external(chatId); return r; },
+  goalStop: async ({ chatId }) => { chatOf(chatId); return deps.call('goal:stop', { chatId }); },
   chatPin: async ({ id, pinned }) => { chatOf(id); await deps.call('chats:update', { id, patch: { pinned: !!pinned } }); return { pinned: !!pinned }; },
   chatModel: async ({ id, model }) => {
     const c = chatOf(id); if ((c.auto ? 'auto' : c.model) === model) return { model }; // a message for it was quicker
@@ -549,6 +570,7 @@ const routes = {
     const ids = deps.runningIds(), asked = approvals().length;
     for (const a of approvals()) await deps.call('tool:answer', { id: a.id, decision: 'deny' }).catch(() => {});
     for (const id of ids) await deps.call('chat:stop', { chatId: id }).catch(() => {});
+    await deps.call('goal:pauseAll').catch(() => {}); // also those that wait to be tried again
     const p = await deps.call('pause:set', { queue: true, tasks: true });
     const uploading = (await deps.call('queue:list')).filter((it) => it.targets.some((t) => t.status === 'posting')).length;
     deps.call('activity:add', { kind: 'stop', text: `Stop everything from a phone: ${ids.length} repl${ids.length === 1 ? 'y' : 'ies'} stopped, ${asked} request${asked === 1 ? '' : 's'} denied` }).catch(() => {});
@@ -591,7 +613,8 @@ function event(channel, p) {
   let out = null;
   if (channel === 'chat:event' && phoneRuns.has(p.chatId)) {
     const began = phoneRuns.get(p.chatId); // chat titles come from what was typed, so they are not sent
-    if (p.type === 'error') { phoneRuns.delete(p.chatId); alert('replies', 'A reply failed', 'Tap to open the chat.', { chatId: p.chatId, urgent: true }); }
+    if (p.goal) { if (p.type === 'done') phoneRuns.delete(p.chatId); } // a goal says itself when it is over or needs somebody (goalrun.js)
+    else if (p.type === 'error') { phoneRuns.delete(p.chatId); alert('replies', 'A reply failed', 'Tap to open the chat.', { chatId: p.chatId, urgent: true }); }
     else if (p.type === 'done' || p.type === 'stopped') { phoneRuns.delete(p.chatId); if (p.paused) alert('replies', 'Your chat has paused', 'Tap to open it and continue.', { chatId: p.chatId }); else if (p.type === 'done' && Date.now() - began > 15000) alert('replies', 'Your reply is ready', 'Tap to open the chat.', { chatId: p.chatId }); }
   }
   if (channel === 'clips:event') {
@@ -620,7 +643,7 @@ function event(channel, p) {
     if (l && p.type === 'progress') { l.progress = { pct: p.pct, eta: p.eta, stage: p.stage }; if (p.about) l.about = clip(p.about, 120); }
     if (l && (p.type === 'assistant' || p.type === 'tool')) { l.content = ''; l.thinking = ''; l.status = ''; l.progress = null; }
     if (p.type === 'done' || p.type === 'stopped') live.delete(id);
-    out = { type: 'chat', chatId: id, kind: p.type, content: p.content, thinking: p.thinking, fresh: p.fresh, text: p.text, paused: p.paused, ...(p.type === 'progress' ? { progress: { pct: p.pct, eta: p.eta, stage: p.stage }, about: p.about ? clip(p.about, 120) : undefined } : {}), message: p.type === 'error' ? p.message : undefined };
+    out = { type: 'chat', chatId: id, kind: p.type, ...(p.type === 'goal' ? { goal: goalOf(deps.chat(id)) } : {}), content: p.content, thinking: p.thinking, fresh: p.fresh, text: p.text, paused: p.paused, ...(p.type === 'progress' ? { progress: { pct: p.pct, eta: p.eta, stage: p.stage }, about: p.about ? clip(p.about, 120) : undefined } : {}), message: p.type === 'error' ? p.message : undefined };
   } else if (channel === 'tool:request' || channel === 'tool:done') out = { type: 'approvals' };
   else if (channel === 'chats:changed') out = { type: 'chats', deleted: p?.deleted };
   else if (channel === 'queue:changed') out = { type: 'queue' };
@@ -634,7 +657,7 @@ function event(channel, p) {
 // ---------------- http ----------------
 const PAGES = {
   '/': ['phone/index.html', 'text/html'], '/app.js': ['phone/app.js', 'text/javascript'], '/style.css': ['phone/style.css', 'text/css'],
-  '/util.js': ['renderer/util.js', 'text/javascript'], '/kept.js': ['phone/kept.js', 'text/javascript'], '/asking.js': ['renderer/asking.js', 'text/javascript'], '/away.js': ['phone/away.js', 'text/javascript'], '/native.js': ['phone/native.js', 'text/javascript'], '/talk.js': ['phone/talk.js', 'text/javascript'], '/share.js': ['phone/share.js', 'text/javascript'], '/clipedit.js': ['renderer/clipedit.js', 'text/javascript'], '/shortmaker.js': ['renderer/shortmaker.js', 'text/javascript'], '/songs.js': ['renderer/songs.js', 'text/javascript'], '/castname.js': ['renderer/castname.js', 'text/javascript'], '/cast.js': ['renderer/cast.js', 'text/javascript'], '/change.js': ['renderer/change.js', 'text/javascript'], '/paint.js': ['renderer/paint.js', 'text/javascript'], '/create.css': ['renderer/create.css', 'text/css'], '/sw.js': ['phone/sw.js', 'text/javascript'],
+  '/util.js': ['renderer/util.js', 'text/javascript'], '/kept.js': ['phone/kept.js', 'text/javascript'], '/asking.js': ['renderer/asking.js', 'text/javascript'], '/goals.js': ['renderer/goals.js', 'text/javascript'], '/away.js': ['phone/away.js', 'text/javascript'], '/native.js': ['phone/native.js', 'text/javascript'], '/talk.js': ['phone/talk.js', 'text/javascript'], '/share.js': ['phone/share.js', 'text/javascript'], '/clipedit.js': ['renderer/clipedit.js', 'text/javascript'], '/shortmaker.js': ['renderer/shortmaker.js', 'text/javascript'], '/songs.js': ['renderer/songs.js', 'text/javascript'], '/castname.js': ['renderer/castname.js', 'text/javascript'], '/cast.js': ['renderer/cast.js', 'text/javascript'], '/change.js': ['renderer/change.js', 'text/javascript'], '/paint.js': ['renderer/paint.js', 'text/javascript'], '/create.css': ['renderer/create.css', 'text/css'], '/sw.js': ['phone/sw.js', 'text/javascript'],
 };
 // All files of the page carry one edition number, and its worker (phone/sw.js) keeps that set on the phone: so the page also opens
 // while this PC is off, and never with files of two versions mixed.
