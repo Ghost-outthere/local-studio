@@ -31,7 +31,7 @@ async function viewAudit() {
   const list = h('div', { style: { display: 'grid', gap: '6px' }, dataset: { auditList: '1' } });
   for (const r of rows) {
     const d = h('details', { class: 'tool', dataset: { audit: r.tool } },
-      h('summary', {}, icon(/^(run_command|run_gpu_job|start_gpu_job)$/.test(r.tool) ? 'tool' : /file|dir|text/.test(r.tool) ? 'file' : 'plug', 14),
+      h('summary', {}, icon(/^(run_command|start_program|program_output|run_gpu_job|start_gpu_job)$/.test(r.tool) ? 'tool' : /file|dir|text/.test(r.tool) ? 'file' : 'plug', 14),
         h('span', { class: 'nm' }, r.tool.replace(/_/g, ' ')), h('span', { class: 'ar' }, auditSummary(r).replace(/\s+/g, ' ').slice(0, 160)),
         r.flag ? h('span', { class: 'pill err', title: 'Flagged because it ' + r.flag }, 'flagged: ' + r.flag.split(',')[0]) : null,
         r.decision === 'deny' ? h('span', { class: 'pill warn' }, 'denied') : r.decision === 'auto' ? h('span', { class: 'pill' }, 'allowed by chat limits') : null,
@@ -579,6 +579,7 @@ async function refreshAuditCount() {
 // ---------- watch folders ----------
 async function watchSection(anchor) {
   const [rules, tpls] = await Promise.all([api('watch:list'), api('jobtpl:list')]);
+  for (let i = rules.length - 1; i >= 0; i--) if (rules[i].goal) rules.splice(i, 1); // those that start a goal are on the Schedules screen
   const box = h('div', { dataset: { watchSection: '1' }, style: { margin: '10px 0' } });
   const eligible = tpls.filter((t) => (t.params || []).includes('file'));
   box.append(h('div', { class: 'row' }, h('div', { class: 'field-l', style: { flex: 1, margin: 0 } }, 'Watch folders'),

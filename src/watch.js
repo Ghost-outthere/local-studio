@@ -1,4 +1,5 @@
-// Watch folders: a new file that lands in a folder queues a job template, with the file's path filled into {file}.
+// Watch folders: a new file that lands in a folder queues a job template, with the file's path filled into {file}, or starts a
+// goal that works on a copy of it (autogoals.js).
 // Files already in the folder when a rule is made are ignored, and each file is queued once.
 const fs = require('fs');
 const path = require('path');
@@ -6,15 +7,16 @@ const store = require('./store');
 
 const SEEN = () => store.p('watch-seen.json');
 const EXT = /^\.?[a-z0-9]{1,6}$/i;
-const SCAN_MAX = 3, DAY_MAX = 30, SEEN_KEEP = 400;
+const SCAN_MAX = 3, DAY_MAX = 30, GOALS_MAX = 10, SEEN_KEEP = 400;
 
-// a rule: { id, tpl (template id), dir, exts: ['mp4','mov'], on, settle (seconds a file must sit unchanged) }
+// a rule: { id, tpl (template id) or goal: { name, text, model, folder, minutes, allow }, dir, exts: ['mp4','mov'], on, settle (seconds a file must sit unchanged) }
 function clean(r = {}) {
   const dir = String(r.dir || '').trim();
   if (!dir) throw new Error('Choose the folder to watch.');
-  if (!String(r.tpl || '').trim()) throw new Error('Choose the job template to run.');
+  const goal = r.goal && typeof r.goal === 'object' ? r.goal : null;
+  if (goal ? !String(goal.text || '').trim() : !String(r.tpl || '').trim()) throw new Error(goal ? 'Say what is to be done with each new file.' : 'Choose the job template to run.');
   const exts = (Array.isArray(r.exts) ? r.exts : String(r.exts || '').split(/[\s,;]+/)).map((e) => String(e).trim().replace(/^\*?\./, '').toLowerCase()).filter((e) => EXT.test(e));
-  return { id: String(r.id || store.uid()), tpl: String(r.tpl), dir, exts: [...new Set(exts)].slice(0, 12), on: r.on !== false, settle: Math.max(5, Math.min(600, Math.round(+r.settle || 20))), ...(r.error ? { error: String(r.error).slice(0, 200) } : {}) };
+  return { id: String(r.id || store.uid()), ...(goal ? { goal } : { tpl: String(r.tpl) }), dir, exts: [...new Set(exts)].slice(0, 12), on: r.on !== false, settle: Math.max(5, Math.min(600, Math.round(+r.settle || 20))), ...(r.error ? { error: String(r.error).slice(0, 200) } : {}) };
 }
 const loadSeen = () => { const v = store.readJSON(SEEN(), {}); return v && typeof v === 'object' ? v : {}; };
 const saveSeen = (s) => store.writeJSON(SEEN(), s);
@@ -55,7 +57,7 @@ function scan(rules, now = Date.now()) {
       const quiet = now - x.st.mtimeMs >= rule.settle * 1000, sameSize = st.sizes[x.file] === x.st.size;
       st.sizes[x.file] = x.st.size;
       if (!quiet || !sameSize) continue;                       // still being written, or just appeared: look again next time
-      if (took >= SCAN_MAX || st.n >= DAY_MAX) { if (st.n >= DAY_MAX) problems.push({ rule, error: `Stopped for today after ${DAY_MAX} files.` }); break; }
+      const day = rule.goal ? GOALS_MAX : DAY_MAX; if (took >= SCAN_MAX || st.n >= day) { if (st.n >= day) problems.push({ rule, error: `Stopped for today after ${day} files.` }); break; }
       st.files.push(key); delete st.sizes[x.file]; st.n++; took++;
       hits.push({ rule, file: x.file, name: x.name });
     }
@@ -66,4 +68,4 @@ function scan(rules, now = Date.now()) {
   return { hits, problems };
 }
 const forget = (id) => { const s = loadSeen(); delete s[id]; saveSeen(s); };
-module.exports = { clean, baseline, scan, forget, SCAN_MAX, DAY_MAX };
+module.exports = { clean, baseline, scan, forget, SCAN_MAX, DAY_MAX, GOALS_MAX };

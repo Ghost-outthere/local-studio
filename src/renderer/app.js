@@ -227,6 +227,8 @@ async function go(view) {
   (await api('chat:running')).forEach((id) => S.running.add(id));
 
   window.ls.on('chat:event', onChatEvent);
+  window.ls.on('goaltest:event', (s) => goalTestSay?.(s));
+  window.ls.on('program:changed', ({ chatId }) => { if (C.of === chatId) loadPrograms(chatId); else delete progs[chatId]; });
   window.ls.on('compare:event', onCompareEvent);
   window.ls.on('clips:event', onClipEvent);
   window.ls.on('shorts:event', onShortEvent);

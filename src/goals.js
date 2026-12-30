@@ -49,7 +49,7 @@ function resume(chat, by = 'user') {
 function reset(chat) {
   const g = chat.goal; if (!g) return;
   if (!chat.messages.some((m) => m.id === g.msg)) { delete chat.goal; return; }
-  if (chat.messages.findLast((m) => m.role === 'user')?.id === g.msg) { const was = { turns: g.turns, id: g.id }; start(chat, { text: g.text, msg: g.msg, minutes: g.perMin, allow: g.allow }); Object.assign(chat.goal, was); }
+  if (chat.messages.findLast((m) => m.role === 'user')?.id === g.msg) { const was = { turns: g.turns, id: g.id, ...(g.auto ? { auto: g.auto } : {}) }; start(chat, { text: g.text, msg: g.msg, minutes: g.perMin, allow: g.allow }); Object.assign(chat.goal, was); }
 }
 // after the app was closed or crashed: '' when it can go on, otherwise why it waits for the user
 const stale = (g, now = Date.now()) => ((g.resumes || 0) >= 3 ? 'crash' : now - (g.seen || g.started) > DAY ? 'old' : '');
@@ -97,6 +97,7 @@ const RULES = `This chat works on a goal. The user is not watching, so keep goin
 4. Never say that something is done which was not checked, and never leave a step out silently. If the plan turns out wrong, call goal__set_plan again with the steps that are left.
 5. Ask with goal__ask_user only if you cannot go on without the user: it stops the work until they answer.
 6. When all steps are done, answer with a short report: what is there now, where it is, and what could not be checked.`;
+const ALONE = '\n7. This goal was started by a schedule or by a new file, and the user may be away for hours. Decide small things yourself and name them in your report instead of asking.';
 const line = (s, i, now) => `${i + 1}. [${s.state === 'done' ? 'done' : i === now ? 'now' : 'open'}] ${s.text}${s.state === 'done' && s.proof ? ` (${one(s.proof, 120)})` : ''}`;
 const planText = (g) => { const now = next(g); return `Plan, ${g.steps.length - left(g).length} of ${g.steps.length} steps done:\n${g.steps.map((s, i) => line(s, i, now)).join('\n')}`; };
 const minutesLeft = (g) => Math.max(0, Math.round((g.limitMin * 60000 - g.spentMs) / 60000));
@@ -110,8 +111,8 @@ function note(chat) {
   if (!g.steps.length) return tell && res.length ? say(`go on with the goal: “${one(g.text, 1500)}”. There is no plan yet, so call goal__set_plan first.`) : g.calls >= 3 ? say('you are working without a plan. Call goal__set_plan now, with the steps that are left.') : '';
   if (!tell && !gone && since < FAR) return '';
   const slow = g.calls >= SLOW[0] ? ` You have been on this step for ${g.calls} calls. If it is finished, call goal__step_done. If something is in the way, try another way, change the plan, or ask the user.` : '';
-  const now = next(g);
-  return say(`${tell ? 'the work goes on. ' : ''}The goal is: “${one(g.text, 1500)}”.\n${planText(g)}\n${now < 0 ? 'All steps are done. Write the report.' : `Go on with step ${now + 1}. About ${minutesLeft(g)} minutes are left.${slow}`}`);
+  const now = next(g), shut = tell ? require('./programs').lost(g.id) : [];
+  return say(`${tell ? 'the work goes on. ' : ''}${shut.length ? `What you had started was closed with the app: ${shut.join(', ')}. Start it again with start_program if you need it. ` : ''}The goal is: “${one(g.text, 1500)}”.\n${planText(g)}\n${now < 0 ? 'All steps are done. Write the report.' : `Go on with step ${now + 1}. About ${minutesLeft(g)} minutes are left.${slow}`}`);
 }
 
 // The model ended its answer without calling a tool. Returns what to tell it so that it goes on, '' when it is over for now
@@ -149,7 +150,7 @@ function worked(chat, name) { const g = active(chat); if (!g) return; g.quiet = 
 // ---------- the checks ----------
 const size = (n) => (n < 1024 ? `${n} bytes` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
 const flat = (s) => String(s).replace(/\s+/g, ' ').toLowerCase().trim();
-const NOTHING = /^\s*(?:(?:echo|write-(?:host|output)|print|rem|exit\s+0|cd|pwd|get-location|get-date|whoami|start-sleep|\$?true)\b[^;&|\n]*|#.*)?$/i; // commands that work whatever was done
+const NOTHING = /^\s*(?:(?:echo|write-(?:host|output)|print|rem|exit\s+0|cd|pwd|get-location|get-date|whoami|start-sleep|\$?true)\b[^;&|\n]*|(?:dir|ls|gci|get-childitem|tree|cls|clear|ps|get-process|tasklist|netstat|history)(?:\s+[-/]\w+)*\s*|#.*)?$/i; // commands that work whatever was done
 
 function checkFile(chat, file, contains) {
   const g = chat.goal; let abs; try { abs = require('./tools').safePath(file, chat); } catch (e) { return { ok: false, says: e.message }; }
@@ -170,7 +171,7 @@ async function checkPage(url, contains, { signal, web }) {
   let r, text = ''; try { r = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(15000)].filter(Boolean)), headers: { 'user-agent': 'Mozilla/5.0 LocalStudio' } }); text = (await r.text()).slice(0, 2e6); } catch (e) { if (signal?.aborted) throw e; return { ok: false, says: `${url} does not answer.` }; }
   if (r.status >= 400) return { ok: false, says: `${url} answers with an error (${r.status}).` };
   if (contains && !flat(text.replace(/<[^>]+>/g, ' ')).includes(flat(contains)) && !flat(text).includes(flat(contains))) return { ok: false, says: `${url} answers, but “${one(contains, 120)}” is not on the page.` };
-  return { ok: true, says: contains ? `${url} shows “${one(contains, 60)}”` : `${url} answers (${r.status})` };
+  return { ok: true, says: contains ? `${url} shows “${one(contains, 60)}”` : `${url} answers (${r.status})`, html: /html/i.test(r.headers.get('content-type') || '') };
 }
 // files that were written since the last finished step, by the model or a helper, through a tool or a command
 function made(g) {
@@ -184,10 +185,45 @@ function ran(chat, g) {
   const command = String(chat.messages.findLast((x) => x.tool_calls?.some((c) => c.id === m.callId))?.tool_calls.find((c) => c.id === m.callId).args?.command || '');
   return RUNS.test(command) && !/[;|\n]/.test(command.trim()) && !/\s(--?v(?:ersion)?|--?h(?:elp)?)\s*$/i.test(command) && !require('./undo').forTurns(g.turns).some((r) => r.t > m.ts && !r.undone) ? command : '';
 }
+// A program that still runs: that is what a step such as “Start the server” wants, but not “Run the tests”
+const STARTS = /\b(?:start|run|launch|boot)(?:s|ed|ing)?\b[^.;,]{0,40}\b(?:server|app|application|service|site|website|program|backend|frontend)\b/i;
+const kept = (chat, g, s) => { const r = STARTS.test(s.text) && require('./programs').list(chat.id).findLast((x) => x.state === 'running' && (x.goal || g.id) === g.id); return r ? `program ${r.n} (${r.name}) is running${r.url ? ` at ${r.url}` : ''}` : ''; };
+// A page that comes from a program this chat keeps running, such as a small web server: its address, when a page answers there
+async function served(chat, signal) {
+  for (const p of require('./programs').list(chat.id).filter((x) => x.state === 'running' && x.url).reverse()) try { const r = await fetch(p.url, { signal: AbortSignal.any([signal, AbortSignal.timeout(5000)].filter(Boolean)) }); await r.body?.cancel(); if (r.ok && /html/i.test(r.headers.get('content-type') || '')) return p.url; } catch { if (signal?.aborted) throw new Error('Stopped.'); }
+  return '';
+}
+// A page is not finished because it is there: it is opened, measured and photographed (pages.js). What is broken in it does not pass.
+// Before the last step is done the model sees the pictures too, or another one that can see is asked. ctx.look: this can be done here
+// Returns null (nothing to look at), { ok, says, images } or { wait, text, images }: it has to look first
+async function look(chat, s, all, given, got, ctx) {
+  const g = chat.goal, pages = require('./pages'), undo = require('./undo'); if (!ctx.look) return null;
+  const last = left(g).every((x) => all.includes(x)), rows = undo.forTurns(g.turns).filter((r) => !r.undone), wrote = Math.max(0, ...rows.map((r) => r.t));
+  let url = got.html && pages.isLocal(given.page) ? given.page : '', file = url ? '' : [].concat(given.file || []).find(pages.isPage) || ''; if (!url && !file && last) url = await served(chat, ctx.signal);
+  if (!url && !file && last) { const own = [...new Set(rows.map((r) => r.file))].filter((f) => pages.isPage(f) && fs.existsSync(f)); file = own.find((f) => /^index\.html?$/i.test(path.basename(f))) || own.at(-1) || ''; }
+  if (!url && !file) return null;
+  const abs = file && require('./tools').safePath(file, chat), key = url || abs, name = url || path.basename(abs), was = s.look?.key === key ? s.look : null, n = (was?.n || 0) + 1;
+  if (was && was.at > wrote && (was.good || was.n >= 2)) return { ok: true, name, says: was.good ? 'looked at' : `but when it was opened: ${was.bad}`, bad: !was.good }; // nothing was changed since it was shown
+  const keep = (o) => { s.look = { key, at: Date.now(), n, ...o }; }; let r, images = [];
+  try { r = await pages.open({ url, file: abs, root: chat.project, web: ctx.web && g.allow.tools.includes('web') }, { signal: ctx.signal }); images = pages.pictures(r); } catch (e) { if (ctx.signal?.aborted) throw e; r = { bad: [e.message], odd: [], views: [] }; }
+  if (r.bad.length) { keep({ bad: one(r.bad.join(' '), 200) }); return { ok: false, images, says: `${name} was opened as in a browser, and something is wrong with it.\n${pages.words(r)}${url ? '' : `\n\nIf this file is not meant to be opened by itself, name another check, such as the address of the page while its server runs.`}` }; }
+  if ((!last && !r.odd.length) || n > 3) return { ok: true, name, says: 'opens without errors' };
+  if (ctx.sees && images.length) { keep({ good: true }); return { wait: true, images, text: `${name} is there. Before this step counts as done, look at it yourself: the pictures show it as on a wide screen and as on a phone.\n${pages.words(r)}\n\nIs everything there that was wanted, can all of it be read, does nothing cover anything else? If so, call goal__step_done again in the same way. If not, put it right first.` }; }
+  let found = null; if (images.length) { ctx.status?.('A model that can see looks at the page…'); try { found = await pages.judge(r, g.text, ctx); } catch (e) { if (ctx.signal?.aborted) throw e; } finally { ctx.status?.(''); } }
+  if (found?.length && n < 3) { keep({ bad: one(found.join(' '), 200) }); return { ok: false, images, says: `Another model that can see looked at pictures of ${name} and says:\n${found.map((x) => '- ' + x).join('\n')}\n${pages.words(r)}\n\nPut right what is true of this.` }; }
+  if (r.odd.length && !was) { keep({ good: true }); return { ok: false, images, says: `${name} was opened as in a browser.\n${pages.words(r)}\n\nPut it right. If it is meant to be so, call goal__step_done again in the same way.` }; }
+  return { ok: true, name, says: found ? 'looked at by another model that can see' : 'opens without errors, but no model that can see has looked at it' };
+}
+// The last command of several. What stands in quotes is one piece: python -c "a = 1; print(a)" is one command
+function lastPart(command) {
+  let q = '', from = 0, last = ''; const t = String(command), cut = (i) => { const s = t.slice(from, i).trim(); if (s) last = s; from = i + 1; };
+  for (let i = 0; i < t.length; i++) { const c = t[i]; if (c === '\\' || c === '`') { if (/["'`]/.test(t[i + 1] || '')) i++; } else if (q) { if (c === q) q = ''; } else if (c === '"' || c === "'") q = c; else if (c === ';' || c === '\n') cut(i); }
+  cut(t.length); return last;
+}
 // ctx.shell(command): runs it the way any other command runs, with the user's OK where one is needed → { text } or { no: why it did not run }
 async function check(chat, { file, contains, command, page }, ctx) {
   if (command) {
-    const end = String(command).split(/;|\r?\n/).map((s) => s.trim()).filter(Boolean).at(-1) || ''; // PowerShell only tells how the last part went
+    const end = lastPart(command); // PowerShell only tells how the last part went
     if (NOTHING.test(command) || NOTHING.test(end)) return { ok: false, says: `“${one(end || command, 80)}” works whatever was done, so it shows nothing. ${end && end !== String(command).trim() ? 'Leave it out, so that the command before it decides.' : 'Name a command that fails if the step did not work.'}` };
     const r = await ctx.shell(command); if (r.no) return { ok: false, says: r.no };
     const code = /\[exit (-?\d+|null)\]\s*$/.exec(r.text)?.[1];
@@ -208,7 +244,8 @@ const OVER = 'This goal is over. Just answer the user.';
 function setPlan(chat, args) {
   const g = active(chat); if (!g) return OVER;
   const done = g.steps.filter((s) => s.state === 'done'), was = new Set(done.map((s) => flat(s.text)));
-  const fresh = list(args.steps ?? args.plan ?? args.tasks).map(stepText).filter(Boolean).filter((t, i, all) => !was.has(flat(t)) && all.findIndex((x) => flat(x) === flat(t)) === i);
+  const given = list(args.steps ?? args.plan ?? args.tasks), fresh = given.map(stepText).filter(Boolean).filter((t, i, all) => !was.has(flat(t)) && all.findIndex((x) => flat(x) === flat(t)) === i);
+  if (!fresh.length && left(g).length && (given.length || !Object.values(args || {}).flat().length)) return `The plan stays as it is.\n\n${planText(g)}\n\nGo on with step ${next(g) + 1}: “${one(g.steps[next(g)].text)}”. If it is finished already, call goal__step_done for it.`;
   if (!fresh.length) throw new Error(done.length && !left(g).length ? 'All steps are done already. Write the report.' : 'Give the steps in “steps”, as a list of short sentences.');
   if (done.length + fresh.length > MAX_PLAN) throw new Error(`That is too many steps: a plan can have ${MAX_PLAN}. Put some of them together.`);
   const old = new Map(g.steps.map((s) => [flat(s.text), s]));
@@ -235,6 +272,7 @@ async function stepDone(chat, args, ctx) {
     else if (!said) throw new Error('Say in “result” what came of this step.');
     else got = { ok: true, says: `${said} (“${s.broke}” did not pass)`, own: true };
   }
+  else if (all.length === 1 && (own = kept(chat, g, s))) got = { ok: true, says: own };
   else if (all.length > 1) throw new Error('Several steps at once need something that shows all of them: name a “command”, a “file” or a “page”. Otherwise call it for one step after the other.');
   else {
     const files = made(g); // named nothing, but something was written: that can be looked at all the same
@@ -243,13 +281,17 @@ async function stepDone(chat, args, ctx) {
     else if (!said) throw new Error('Say in “result” what came of this step.');
     else got = { ok: true, says: said, own: true }; // nobody but the model says so, and the user is shown that
   }
+  let images; if (got.ok) {
+    const saw = await look(chat, s, all, given, got, ctx); if (saw?.wait) { s.proof = ''; return { text: `Step ${n} is still open. ${saw.text}`, images: saw.images, shot: true }; }
+    if (saw?.ok) got = { ...got, own: got.own && saw.bad, says: `${got.says.replace(/\.$/, '')}, ${got.says.includes(saw.name) ? '' : saw.name + ': '}${saw.says}` }; else if (saw) { got = saw; images = saw.images; }
+  }
   if (!got.ok) {
     s.tries = (s.tries || 0) + 1; s.proof = one(got.says, 300); if (given.command || given.page) s.broke = one(given.command || given.page, 80);
     const only = s.broke && LOOKS.test(s.text) && !left(g).every((x) => all.includes(x)) ? '\n\nIf this step was only to find out what is wrong, call goal__step_done again without a command, and say in “result” what you found.' : '';
     if (s.tries >= TRIES[1]) pause(chat, 'check');
-    throw new Error(`The check did not pass, so step ${n} is still open. ${got.says}${s.tries >= TRIES[0] ? '\n\nThis is failed check number ' + s.tries + ' for this step. Try another way, change the plan, or ask the user with goal__ask_user.' : only || '\n\nPut it right, then call goal__step_done again.'}`);
+    throw Object.assign(new Error(`The check did not pass, so step ${n} is still open. ${got.says}${s.tries >= TRIES[0] ? '\n\nThis is failed check number ' + s.tries + ' for this step. Try another way, change the plan, or ask the user with goal__ask_user.' : only || '\n\nPut it right, then call goal__step_done again.'}`), { images });
   }
-  for (const x of all) { Object.assign(x, { state: 'done', proof: one(got.says, 300), checked: !got.own, ts: Date.now() }); delete x.asked; delete x.tries; delete x.broke; if (said && !got.own) x.said = said; }
+  for (const x of all) { Object.assign(x, { state: 'done', proof: one(got.says, 300), checked: !got.own, ts: Date.now() }); delete x.asked; delete x.tries; delete x.broke; delete x.look; if (said && !got.own) x.said = said; }
   Object.assign(g, { mark: Date.now(), calls: 0, resumes: 0 });
   return `${all.length > 1 ? `Steps ${n} to ${to} are` : `Step ${n} is`} done${got.own ? ' (not checked by the app)' : `: ${got.says}`}.\n\n${planText(g)}\n\n${next(g) < 0 ? 'All steps are done. Now answer the user with a short report: what is there now, where it is, and what could not be checked.' : `Go on with step ${next(g) + 1} now.`}`;
 }
@@ -271,6 +313,6 @@ const TOOLS = [
 const tools = () => TOOLS.map((t) => ({ def: { name: 'goal__' + t.name, description: t.description, parameters: t.parameters }, entry: { connectorId: 'goal', connectorName: 'Goal', tool: t.name, risk: 'read', approval: 'auto', run: t.run } }));
 
 // for the lists of chats
-const brief = (g) => (g ? { state: g.state, done: g.steps.length - left(g).length, of: g.steps.length } : undefined);
+const brief = (g) => (g ? { state: g.state, done: g.steps.length - left(g).length, of: g.steps.length, ...(g.auto ? { auto: g.auto.of, why: g.why } : {}) } : undefined);
 
-module.exports = { start, active, pause, halt, resume, reset, stale, failed, permits, needs, note, ending, claims, aside, tick, circles, act, overthought, worked, tools, allowance, brief, planText, outward, within, RULES, MINUTES, _check: check };
+module.exports = { start, active, pause, halt, resume, reset, stale, failed, permits, needs, note, ending, claims, aside, tick, circles, act, overthought, worked, tools, allowance, brief, planText, outward, within, RULES, ALONE, MINUTES, _check: check };

@@ -13,7 +13,7 @@ const automodel = require('./automodel');
 const { namesConnector, wantsConnector, asksPlace } = require('./named');
 const { claims: toolClaims } = require('./claims');
 const album = require('./album');
-const goals = require('./goals'), helpers = require('./helpers');
+const goals = require('./goals'), helpers = require('./helpers'), recipes = require('./recipes');
 
 // How many times a model may use tools in one reply. A task that runs by itself gets fewer, as nobody watches it. A reply that only
 // repeats itself, or that a background GPU job waits for, also ends after the first few. Each time the chat says why (see pausedText in util.js).
@@ -69,7 +69,7 @@ function systemPrompt(chat, settings, reg, canTools, sources, proj) {
     parts.push('The user attached documents. Excerpts most relevant to their latest message are below. Answer from them directly and cite them like [1]; do not use web or other tools for what the excerpts already answer. If the answer is not in the excerpts, say so instead of guessing.' + '\n\n' +
       sources.map((s, i) => `[${i + 1}] ${s.name}\n${s.text}`).join('\n\n---\n\n'));
   }
-  if (canTools && chat.goal) parts.push(goals.RULES);
+  if (canTools && chat.goal) parts.push(goals.RULES + (chat.goal.auto ? goals.ALONE : ''));
   if (canTools && settings.gpuHandoff !== false && (reg.defs || []).some((d) => /run_gpu_job|start_gpu_job|generate_(image|video)/.test(d.function?.name || d.name || ''))) {
     parts.push(backends.owns(chat.model)
       ? 'The graphics card is shared between you (Colibri) and ComfyUI, and they cannot both fit in its memory. A. I. Studio switches them for you: when you call run_gpu_job, generate_image or generate_video it unloads you, runs the job on ComfyUI, closes ComfyUI, and reloads you before your next step (a minute or two). So never refuse a ComfyUI job because of memory, and never try to stop or start Colibri or ComfyUI yourself. Each switch costs time, so do the whole batch (every picture or clip of an episode) in one run_gpu_job command. For a batch that will take many minutes, use start_gpu_job instead: it returns at once, the job starts when your reply is over, and the user is told when it finishes.'
@@ -86,9 +86,10 @@ function systemPrompt(chat, settings, reg, canTools, sources, proj) {
 // tools: some are offered. Then many models would look on the disk for a file that is right there, or have a picture they can see described by another model, so they are told
 function userText(m, tools = false) {
   const ok = (m.files || []).filter((f) => f.text);
-  if (!ok.length) return m.content || '';
+  const had = m.recipe ? require('./recipes').told(m.recipe) : ''; // what helped with similar goals, see recipes.js
+  if (!ok.length) return (m.content || '') + had;
   const blocks = ok.map((f) => `--- File: ${f.name}${f.truncated ? ' (truncated)' : ''} ---\n${f.text}\n--- End of ${f.name} ---`).join('\n\n');
-  return (m.content ? m.content + '\n\n' : 'The user attached these files:\n\n') + (tools ? '(Note from A. I. Studio: the text of the attached files follows. No tool is needed to read them.)\n\n' : '') + blocks;
+  return (m.content ? m.content + '\n\n' : 'The user attached these files:\n\n') + (tools ? '(Note from A. I. Studio: the text of the attached files follows. No tool is needed to read them.)\n\n' : '') + blocks + had;
 }
 
 // Older versions described past pictures to models as this line, and some models copied it instead of making anything.
@@ -173,7 +174,7 @@ function toWire(chat, canSee = true, blind = false, made = null, tools = false, 
   const old = new Set(toolMsgs.slice(0, upTo)), faded = new Set(toolMsgs.slice(0, Math.max(0, toolMsgs.length - RECENT_TOOLS)));
   const from = (o, m) => Object.defineProperty(o, 'of', { value: m.id, configurable: true }); // which message it came from; not sent
   const showFrames = () => {
-    if (frames.length) out.push({ role: 'user', content: picNote ? '(Note from A. I. Studio: this is the picture the tool just opened.)' : '(Note from A. I. Studio: these are the still frames from the video the tool just fetched, in order.)', images: frames });
+    if (frames.length) out.push({ role: 'user', content: picNote === 'shot' ? '(Note from A. I. Studio: these are the pictures of the page the tool just opened: first as on a wide screen, then as on a phone. A long page is cut off at the bottom.)' : picNote ? '(Note from A. I. Studio: this is the picture the tool just opened.)' : '(Note from A. I. Studio: these are the still frames from the video the tool just fetched, in order.)', images: frames });
     frames = []; picNote = false;
   };
   for (const [i, m] of chat.messages.entries()) {
@@ -213,7 +214,7 @@ function toWire(chat, canSee = true, blind = false, made = null, tools = false, 
       if (seen.length && !canSee) tc += '\n(This model cannot see pictures, so the picture was not shown to it. Tell the user to pick a model marked vision.)';
       if (before) { tc += `\n\n(Note from A. I. Studio: this is what you thought before this call, so you need not think it through again: “${before.length > THOUGHTS ? '…' + before.slice(-THOUGHTS) : before}”)`; before = ''; } // the end: what it had come to
       out.push(from({ role: 'tool', tool_name: m.name, content: tc }, m));
-      if (seen.length && canSee && !hid && !faded.has(m)) { frames.push(...seen); if (m.pic) picNote = true; }
+      if (seen.length && canSee && !hid && !faded.has(m)) { frames.push(...seen); if (m.pic) picNote ||= 'pic'; if (m.shot) picNote = 'shot'; }
     }
   }
   showFrames();
@@ -347,7 +348,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
   const info = await ollama.modelInfo(chat.model);
   const noop = () => {};
   let canTools = useTools && (info ? info.tools : true);
-  let useThink = info?.thinking ? (chat.think ?? settings.think) : undefined;
+  let useThink = info?.thinking ? (chat.think ?? settings.think) : undefined, thinks = chat.messages.some((m) => m.thinking && m.model === chat.model), stops = true;
   let reg = { defs: [], byName: {}, skills: [] };
   const hands = chat.goal || helper ? await ollama.takesThoughts(chat.model) : true;
   const goal = !unattended && !helper ? goals.active(chat) : null; if (goal) goal.turns = [...goal.turns, turn].slice(-200);
@@ -367,10 +368,10 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
     const only = helper ? helpers.only(helper) : backends.owns(chat.model) ? (c) => goals.needs(chat, c) || wantsConnector(c, said, tools.toolNames(c)) : undefined;
     reg = await tools.build({ chat, warn: (text) => emit({ type: 'notice', text }), only, without });
     if (helper) reg = helpers.trim(reg, helper);
-    const more = helper || unattended ? [] : [...(chat.goal ? goals.tools() : []), ...(chat.goal || said.some((m) => helpers.named(m.content)) ? [{ def: helpers.tool(), entry: helpers.entry() }] : [])];
+    const more = helper || unattended ? [] : [...(chat.goal ? goals.tools() : []), ...((chat.goal && !chat.trial) || said.some((m) => helpers.named(m.content)) ? [{ def: helpers.tool(), entry: helpers.entry() }] : [])];
     for (const t of more) { reg.defs.push({ type: 'function', function: t.def }); reg.byName[t.def.name] = t.entry; }
   };
-  let partial = null;
+  let partial = null, lesson = false; // lesson: the goal is reached, and the model writes down what it learned (recipes.js)
   let sources = [];
   // Colibri and an Ollama model take turns (turns.js). A Colibri reply gives its seat back after every step, an Ollama reply keeps it
   const seat = ollama.seat(chat.model, { label: chat.title, kept: true, linger: backends.owns(chat.model) ? 0 : 30000 });
@@ -419,7 +420,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
       if (decision === 'deny') return { decision, args, status: 'denied', result: note ? 'Denied by this chat\'s shell limits: ' + note : unattended ? (safe ? 'Denied: safe mode is on, so scheduled runs cannot take actions.' : 'Denied: this scheduled run is not allowed to take actions.') : 'The user denied this tool call.' };
       return no ? { decision, args, status: 'error', result: 'Error: ' + no } : { decision, args };
     };
-    const context = (callId) => ({ signal, chat, turn, web: Object.values(reg.byName).some((t) => t.connectorId === 'web'), numCtx: context.room, seat, without, permit, approve: ask, notice: (text) => emit({ type: 'notice', text }), status: (text) => emit({ type: 'status', text }), progress: (p) => emit({ type: 'progress', ...p }), shell: (command) => testRun(command, callId) });
+    const context = (callId) => ({ signal, chat, turn, look: true, sees: !!info?.vision, web: Object.values(reg.byName).some((t) => t.connectorId === 'web'), numCtx: context.room, seat, without, permit, approve: ask, notice: (text) => emit({ type: 'notice', text }), status: (text) => emit({ type: 'status', text }), progress: (p) => emit({ type: 'progress', ...p }), shell: (command) => testRun(command, callId) });
     // a command that shows whether a step of the goal is done. It asks for an OK like any other, and stands in the record like any other
     const testRun = async (command, callId) => {
       const name = Object.keys(reg.byName).find((n) => reg.byName[n].connectorId === 'shell' && reg.byName[n].tool === 'run_command'), t = reg.byName[name];
@@ -474,8 +475,12 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
         keep_alive: settings.keepAlive || '10m',
       };
       if (sendDefs.length) body.tools = sendDefs;
-      if (useThink !== undefined) body.think = useThink && !brisk; brisk = false; looked = 0; const own = new AbortController();
+      if (useThink !== undefined) body.think = useThink && !brisk;
+      // Some models in Ollama think although their entry does not say that they can. Asking them to is an error, but they do stop when told not to
+      else if (!backends.owns(chat.model) && (brisk || (chat.think ?? settings.think) === false) && thinks && stops) body.think = false;
+      brisk = false; looked = 0; const own = new AbortController();
 
+      if (lesson) body.options.num_predict = body.think !== false && thinks ? 3000 : 700; const show = lesson ? () => {} : emit; // what it learned is not part of the chat
       partial = { content: '', thinking: '', calls: [], final: null, t0: Date.now(), tFirst: 0 };
       const unwatch = backends.owns(chat.model) ? backends.watch((text) => emit({ type: 'status', text })) : null;
       try {
@@ -484,12 +489,12 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
           if (part.notice) emit({ type: 'notice', text: part.notice });
           if (part.status !== undefined) emit({ type: 'status', text: part.status });
           if (part.waited) partial.t0 = Date.now(); // waiting for its turn is not the time the answer took
-          if (part.fresh) { partial = { content: '', thinking: '', calls: [], final: null, t0: partial.t0, tFirst: 0 }; emit({ type: 'delta', fresh: true }); } // it starts over
+          if (part.fresh) { partial = { content: '', thinking: '', calls: [], final: null, t0: partial.t0, tFirst: 0 }; show({ type: 'delta', fresh: true }); } // it starts over
           if (!partial.tFirst && (m.content || m.thinking || m.tool_calls)) partial.tFirst = Date.now();
           if (m.thinking && !partial.tThink0) partial.tThink0 = Date.now();
           if (m.content && partial.tThink0 && !partial.tThink1) partial.tThink1 = Date.now();
-          if (m.thinking) { partial.thinking += m.thinking; emit({ type: 'delta', thinking: m.thinking }); }
-          if (m.content) { partial.content += m.content; if (partial.shown || !MAYBE_MARK.test(partial.content)) { emit({ type: 'delta', content: partial.shown ? m.content : partial.content }); partial.shown = true; } }
+          if (m.thinking) { thinks = true; partial.thinking += m.thinking; show({ type: 'delta', thinking: m.thinking }); }
+          if (m.content) { partial.content += m.content; if (partial.shown || !MAYBE_MARK.test(partial.content)) { show({ type: 'delta', content: partial.shown ? m.content : partial.content }); partial.shown = true; } }
           if (m.tool_calls?.length) partial.calls.push(...m.tool_calls);
           if (part.done) partial.final = part;
           if ((goal || helper) && !partial.content && !partial.calls.length && partial.thinking.length > looked + 1500) { looked = partial.thinking.length; if (goals.circles(partial.thinking)) { own.abort(); break; } }
@@ -502,12 +507,13 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
           step--; continue;
         }
         if (body.think !== undefined && /does not support thinking|think.*not supported/i.test(msg)) {
-          useThink = undefined; ollama.markNoThinking(chat.model); step--; continue;
+          useThink = undefined; stops = false; ollama.markNoThinking(chat.model); step--; continue;
         }
         if (msg) throw err;
       } finally {
         unwatch?.();
       }
+      if (lesson) { const got = own.signal.aborted ? null : recipes.read(chat, partial.content); partial = null; emit({ type: 'status', text: '' }); if (got) chat.goal.learned = { ...got, state: 'new' }; store.saveChat(chat); break; }
       if (own.signal.aborted) {
         const on = goal ? goals.overthought(chat, partial.thinking) : ++long > 2 ? '' : goals.act(partial.thinking); partial = null; emit({ type: 'delta', fresh: true });
         if (on) { emit({ type: 'notice', text: 'The model kept thinking without doing anything, so it was told to act.' }); remind = on; brisk = true; continue; } if (goal) break; throw new Error(`${info?.display || chat.model} kept thinking without doing anything.`);
@@ -554,12 +560,12 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
       store.saveChat(chat);
       emit({ type: 'assistant', message: asst });
       partial = null;
-      if (!asst.tool_calls) { const on = goal ? goals.ending(chat, asst.content, { asks: asksBack(asst.content) }) : ''; if (!on) break; remind = on; brisk = goals.claims(chat, asst.content); continue; } // a goal goes on until its steps are done
+      if (!asst.tool_calls) { const on = goal ? goals.ending(chat, asst.content, { asks: asksBack(asst.content) }) : ''; if (!on && goal && canTools && step < most - 1 && recipes.wants(chat)) { lesson = brisk = true; remind = recipes.ask(chat); told(); emit({ type: 'status', text: 'The goal is reached. Writing down what helped, for the next one like it…' }); continue; } if (!on) break; remind = on; brisk = goals.claims(chat, asst.content); continue; } // a goal goes on until its steps are done
 
       let news = false, asked = null; context.room = numCtx;
       for (const tc of asst.tool_calls) {
         const t = reg.byName[tc.name];
-        let result, status = 'done', gen, undo, ugroup, ucount; let frames, look, picFrames = false;
+        let result, status = 'done', gen, undo, ugroup, ucount; let frames, look, picFrames = false, shot = false;
         let decision = 'allow', helped, says;
         if (!t) { result = `Error: no tool named "${tc.name}" is available.`; status = 'error'; }
         else {
@@ -567,17 +573,18 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
           if (d.result) { result = d.result; status = d.status; }
           else {
             emit({ type: 'toolRunning', callId: tc.id });
-            try { const rr = await t.run(tc.args || {}, context(tc.id)); if (rr && typeof rr === 'object' && 'text' in rr) { gen = rr.gen; undo = rr.undo; ugroup = rr.undoGroup; ucount = rr.undoCount; frames = rr.images?.length ? rr.images : undefined; look = rr.look; helped = rr.helper; says = rr.says; result = tools.capResult(String(rr.text), toolCap()); picFrames = !!rr.pic; } else result = tools.capResult(String(rr), toolCap()); }
-            catch (e) { if (signal.aborted) throw e; result = 'Error: ' + (e.message || e); status = 'error'; }
+            try { const rr = await t.run(tc.args || {}, context(tc.id)); if (rr && typeof rr === 'object' && 'text' in rr) { gen = rr.gen; undo = rr.undo; ugroup = rr.undoGroup; ucount = rr.undoCount; frames = rr.images?.length ? rr.images : undefined; look = rr.look; helped = rr.helper; says = rr.says; result = tools.capResult(String(rr.text), toolCap()); picFrames = !!rr.pic; shot = !!rr.shot; } else result = tools.capResult(String(rr), toolCap()); }
+            catch (e) { if (signal.aborted) throw e; result = 'Error: ' + (e.message || e); status = 'error'; if (e.images?.length) { frames = e.images; shot = true; } }
           }
         }
         audit.record({ chatId: chat.from || chat.id, chatTitle: chat.title, model: chat.model, unattended, connector: t?.connectorName || '', tool: t?.tool || tc.name, risk: t?.risk || '', decision, status, args: tc.args, result, undo, project: chat.project });
-        const tm = { id: store.uid(), role: 'tool', callId: tc.id, name: tc.name, content: result, status, ts: Date.now(), ...(gen ? { gen } : {}), ...(frames ? { images: frames } : {}), ...(look ? { look } : {}), ...(picFrames ? { pic: true } : {}), ...(undo ? { undo, turn } : {}), ...(ugroup ? { undoGroup: ugroup, undoCount: ucount, turn } : {}), ...(helped ? { helper: helped } : {}) };
+        const tm = { id: store.uid(), role: 'tool', callId: tc.id, name: tc.name, content: result, status, ts: Date.now(), ...(gen ? { gen } : {}), ...(frames ? { images: frames } : {}), ...(look ? { look } : {}), ...(picFrames ? { pic: true } : {}), ...(shot ? { shot: true } : {}), ...(undo ? { undo, turn } : {}), ...(ugroup ? { undoGroup: ugroup, undoCount: ucount, turn } : {}), ...(helped ? { helper: helped } : {}) };
         chat.messages.push(tm);
         store.saveChat(chat);
         emit({ type: 'tool', message: tm });
         if (goal) { goals.worked(chat, tc.name); if (/^goal__/.test(tc.name)) told(); if (says) { const q = { id: store.uid(), role: 'assistant', content: says, model: chat.model, ts: Date.now() }; asked = q; } }
-        const what = crypto.createHash('sha1').update(JSON.stringify([tc.name, tc.args, status, result, frames, look])).digest('hex'); if (gen?.length || !seen.has(what)) news = true; seen.add(what);
+        const waits = /program_output$/.test(tc.name) && (Number(tc.args?.wait) > 0 || tc.args?.wait_for) && / is still running/.test(result); // a quiet build is waited for, that is no circle
+        const what = crypto.createHash('sha1').update(JSON.stringify([tc.name, tc.args, status, /start_program$/.test(tc.name) ? String(result).replace(/^Program \d+/, '') : result, frames, look])).digest('hex'); if (gen?.length || waits || !seen.has(what)) news = true; seen.add(what);
       }
       if (untold.length) { chat.messages.at(-1).told = untold.map((t) => t.full); store.saveChat(chat); }
       if (asked) { chat.messages.push(asked); store.saveChat(chat); emit({ type: 'assistant', message: asked }); }
@@ -592,6 +599,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
     if (goal) told();
     emit({ type: 'done', ...(paused ? { paused } : {}), ...(goal ? { goal: chat.goal } : {}) });
   } catch (err) {
+    if (lesson) { if (partial) partial = null; emit({ type: 'status', text: '' }); emit({ type: 'goal', goal: chat.goal }); emit({ type: 'done', goal: chat.goal }); return; } // the goal itself was reached before that
     autoTitle(chat); // a chat stopped before its first answer still gets its name
     if (partial && (partial.content || partial.thinking)) {
       chat.messages.push({ id: store.uid(), role: 'assistant', content: partial.content, thinking: partial.thinking || undefined, model: chat.model, ts: Date.now(), stopped: true });

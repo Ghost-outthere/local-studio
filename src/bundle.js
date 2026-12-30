@@ -16,7 +16,7 @@ function exportBundle(s, { portable = false, now = Date.now() } = {}) {
   out.watchRules = (s.watchRules || []).map((r) => ({ tpl: nameOf(r.tpl), exts: r.exts, settle: r.settle, ...(portable ? {} : { dir: r.dir }) })).filter((r) => r.tpl);
   for (const k of PLAIN) if (s[k] !== undefined) out[k] = s[k];
   for (const k of OBJ) if (s[k] !== undefined) out[k] = stripSecrets(s[k]);
-  const warnings = [];
+  const warnings = [], own = (s.watchRules || []).filter((r) => r.goal).length; if (own) warnings.push(`${own} watched folder${own === 1 ? ' that starts a goal is' : 's that start a goal are'} left out. Set ${own === 1 ? 'it' : 'them'} up anew on the other PC, so that you decide there what a goal may do.`);
   if (portable) for (const t of tpls) { const hit = String(t.command || '').match(DRIVE); if (hit) warnings.push(`“${t.name}” mentions ${[...new Set(hit)].slice(0, 2).join(', ')} in its command. Check it on the other PC.`); }
   return { file: { app: APP, version: 1, saved: now, portable: !!portable, settings: out }, warnings, counts: { templates: out.jobTemplates.length, pipelines: out.pipelines.length, watch: out.watchRules.length } };
 }

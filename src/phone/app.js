@@ -115,7 +115,8 @@ function onEvent(e) {
     if (['assistant', 'tool'].includes(e.kind) && l) { l.content = ''; l.thinking = ''; l.status = ''; l.progress = null; }
     if (e.chatId !== P.chatId) return;
     if (['start', 'done', 'stopped', 'assistant', 'tool'].includes(e.kind)) openChat(P.chatId, true); else drawSoon();
-  } else if (e.type === 'clip') { clipLive?.(e); if (!e.busy && e.kind === 'make' && e.result) { if (P.tab === 'gallery') P.galFresh?.(); if (P.tab !== 'clips' && e.result.ok) toast('Your clip is ready. It is in the Gallery.'); } else if (!e.busy && e.kind === 'batch') { if (P.tab === 'gallery') P.galFresh?.(); if (P.tab !== 'clips' && e.result?.ok) toast(`${e.result.made.length} clip${e.result.made.length === 1 ? ' is' : 's are'} ready. They wait in the Post queue.`); } else if (!e.busy && e.kind === 'moments' && P.tab !== 'clips' && e.result?.ok) toast('The best moments are ready in the Clip editor.'); }
+  } else if (e.type === 'programs') { if (e.chatId === P.chatId && P.chat) { P.chat.programs = e.list; drawGoal(); } }
+  else if (e.type === 'clip') { clipLive?.(e); if (!e.busy && e.kind === 'make' && e.result) { if (P.tab === 'gallery') P.galFresh?.(); if (P.tab !== 'clips' && e.result.ok) toast('Your clip is ready. It is in the Gallery.'); } else if (!e.busy && e.kind === 'batch') { if (P.tab === 'gallery') P.galFresh?.(); if (P.tab !== 'clips' && e.result?.ok) toast(`${e.result.made.length} clip${e.result.made.length === 1 ? ' is' : 's are'} ready. They wait in the Post queue.`); } else if (!e.busy && e.kind === 'moments' && P.tab !== 'clips' && e.result?.ok) toast('The best moments are ready in the Clip editor.'); }
   else if (e.type === 'short') { shortLive?.(e); if (!e.busy && e.kind !== 'speak' && e.result && !e.result.stopped) { if (P.tab === 'gallery') P.galFresh?.(); if (P.tab !== 'shorts') toast(e.result.ok ? { write: 'The script of your short is ready.', draw: 'The pictures of your short are ready.', make: 'Your short is ready. It is in the Gallery.' }[e.kind] : e.result.error, e.result.ok ? '' : 'err'); } }
   else if (e.type === 'cast') castChanged(e.list);
   else if (e.type === 'music') { songLive?.(e); if (e.done && !e.done.stopped && !$('[data-song-maker]')) toast(e.done.ok ? 'Your music is ready.' : e.done.error, e.done.ok ? '' : 'err'); }
@@ -736,7 +737,7 @@ async function phoneDoctor(chatId) {
 const branchOff = (id, msgId) => attempt(async () => { const from = P.moves, r = await call('chatBranch', { id, msgId }); await openMade(from, r.id); toast(P.chatId === r.id ? 'You are in a copy now. The original stays as it is.' : `It is in your list of chats: “${r.title}”.`); });
 const branchLine = (b) => h('div', { class: 'branched', dataset: { branched: b.id } }, h('span', {}, `Branched from “${b.title}”`), b.id && !P.away ? h('button', { class: 'btn sm', onclick: () => openChat(b.id) }, 'Original') : null);
 function bubble(m) {
-  if (m.role === 'user') return h('div', { class: 'msg user' }, m.goal ? h('div', { class: 'muted' }, icon('target', 13), ' Goal') : null, m.source ? sourcePic(m.source) : null, m.content, m.pictures ? h('div', { class: 'muted' }, `${m.pictures} picture${m.pictures === 1 ? '' : 's'}`) : null, m.files?.length ? h('div', { class: 'muted' }, m.files.join(', ')) : null);
+  if (m.role === 'user') return h('div', { class: 'msg user' }, m.goal ? h('div', { class: 'muted' }, icon('target', 13), ' Goal', m.recipe?.length ? ` with “${m.recipe.join('”, “')}”` : '') : null, m.source ? sourcePic(m.source) : null, m.content, m.pictures ? h('div', { class: 'muted' }, `${m.pictures} picture${m.pictures === 1 ? '' : 's'}`) : null, m.files?.length ? h('div', { class: 'muted' }, m.files.join(', ')) : null);
   if (m.role === 'tool') { const d = h('details', { class: 'msg tool' }, h('summary', {}, `Used ${String(m.name || 'a tool').replace(/__/g, ' › ').replace(/_/g, ' ')}`), h('pre', {}, m.content), m.helper?.calls.length ? [h('div', { class: 'muted' }, `What ${m.helper.name} did:`), h('ol', { class: 'helpercalls', dataset: { helperCalls: '1' } }, m.helper.calls.map((c) => h('li', { class: c.status === 'done' ? '' : 'bad' }, `${c.name.replace(/__/g, ' › ').replace(/_/g, ' ')} ${c.what || ''}`)))] : null); return m.media?.length ? h('div', {}, d, mediaEl(m.media)) : d; }
   if (m.role === 'error') return h('div', { class: 'msg err' }, m.content, h('div', { class: 'row' }, m.last && (!m.last.making || m.last.again) ? h('button', { class: 'btn sm', dataset: { again: '1' }, onclick: () => attempt(() => call('regenerate', { chatId: P.chatId })) }, 'Try again') : null, P.away ? null : h('button', { class: 'btn sm', dataset: { doctor: '1' }, onclick: () => phoneDoctor(P.chatId) }, 'Check this chat')));
   return h('div', { class: 'msg' }, m.auto ? h('div', { class: 'muted', dataset: { autoWhy: '1' }, style: { fontSize: '12.5px' } }, `${P.models.find((x) => x.name === m.model)?.display || m.model} · ${m.auto}`) : null, m.content ? h('div', { html: md(m.content) }) : null, m.content && canSpeak ? h('button', { class: 'icon-btn say', dataset: { readAloud: '1' }, 'aria-label': 'Read aloud', onclick: (e) => readAloud(m.content, e.currentTarget) }, icon('speaker', 16)) : null, m.content && m.id && !P.away ? h('button', { class: 'icon-btn say', dataset: { branchHere: m.id }, 'aria-label': 'Branch: go on from here in a copy of the chat', onclick: () => branchOff(P.chatId, m.id) }, icon('branch', 16)) : null, m.media?.length ? mediaEl(m.media) : m.made?.length ? h('div', { class: 'muted' }, `Made a ${m.made[0]}. Open it on your PC.`) : null, m.warning ? h('div', { class: 'err', dataset: { warning: '1' } }, m.warning) : null);
@@ -819,16 +820,19 @@ async function openChat(id, keep, find) {
   if (hit) hit.scrollIntoView({ block: 'center' });
 }
 // ---------------- a goal ----------------
-const goalOpen = {}; // chatId -> whether its plan is unfolded
+const goalOpen = {}, progOpen = {}; // chatId -> whether its plan, its list of programs is unfolded
 function drawGoal() {
-  const at = $('#goalplace'), g = P.chat?.goal, id = P.chatId; if (!at || !P.chat || P.chat.id !== id) return; clear(at); if (!g) return;
-  at.append(Goals.plan(g, { open: !!goalOpen[id], onOpen: (v) => { goalOpen[id] = v; drawGoal(); }, folder: g.folder, names: g.allow.tools.length ? [`${g.allow.tools.length} connector${g.allow.tools.length === 1 ? '' : 's'}`] : [], off: !!P.away,
+  const at = $('#goalplace'), g = P.chat?.goal, id = P.chatId; if (!at || !P.chat || P.chat.id !== id) return; clear(at);
+  if (P.chat.programs?.length && !P.away) at.append(Goals.programs(P.chat.programs, { open: !!progOpen[id], onOpen: (v) => { progOpen[id] = v; drawGoal(); }, stop: (p) => call('programStop', { chatId: id, n: p.n }), output: async (p) => Goals.printed(await call('programOutput', { chatId: id, n: p.n })) }));
+  if (!g) return;
+  at.prepend(Goals.plan(g, { open: !!goalOpen[id], onOpen: (v) => { goalOpen[id] = v; drawGoal(); }, folder: g.folder, names: g.allow.tools.length ? [`${g.allow.tools.length} connector${g.allow.tools.length === 1 ? '' : 's'}`] : [], off: !!P.away,
     hint: g.shellOff && g.state === 'working' ? 'Commands are off because it was set going from the phone. Continue it on your PC to allow them again.' : '',
+    learn: async (name) => { P.chat.goal = await call(name === 'keep' ? 'recipeKeep' : 'recipeDrop', { chatId: id }); drawGoal(); },
     act: async (name) => { if (name === 'stop' && !(await confirmBox('Stop this goal for good?', 'What it made stays. To go on later, pause it instead.', 'Stop it'))) return; await call({ pause: 'goalPause', resume: 'goalResume', stop: 'goalStop' }[name], { chatId: id }); if (P.chatId === id) await openChat(id, true); } }));
 }
 async function newGoal(id) {
   const o = await call('goalOptions', { id }), msgId = crypto.randomUUID?.(); if (P.chatId !== id) return;
-  Goals.start({ text: P.draft[id] || '', folder: o.folder, tools: o.tools, noShell: o.noShell, model: P.chat.auto ? 'Auto' : P.models.find((m) => m.name === P.chat.model)?.display, start: async (r) => { await call('goalStart', { chatId: id, msgId, text: r.text, minutes: r.minutes, allow: r.allow }); if (P.draft[id]?.trim() === r.text || !P.draft[id]) { P.draft[id] = ''; const b = boxOf(id); if (b) b.value = ''; } P.toEnd = true; await refresh(); } });
+  Goals.start({ text: P.draft[id] || '', folder: o.folder, tools: o.tools, noShell: o.noShell, match: (text) => call('recipeMatch', { text }), model: P.chat.auto ? 'Auto' : P.models.find((m) => m.name === P.chat.model)?.display, start: async (r) => { await call('goalStart', { chatId: id, msgId, text: r.text, minutes: r.minutes, allow: r.allow, recipes: r.recipes }); if (P.draft[id]?.trim() === r.text || !P.draft[id]) { P.draft[id] = ''; const b = boxOf(id); if (b) b.value = ''; } P.toEnd = true; await refresh(); } });
 }
 function renameChat(chat) {
   const input = h('input', { type: 'text', value: chat.title, maxlength: 120, dataset: { renameInput: '1' }, style: { width: '100%' } });
@@ -1108,11 +1112,13 @@ async function viewTasks() {
     h('div', { class: 'muted' }, t.paused ? 'None will start until you resume. Ones that came due meanwhile run when you resume. “Run now” still works.' : 'Pause holds every schedule without changing any.')) : null);
   if (!t.schedules.length) main.append(h('div', { class: 'muted' }, 'No scheduled tasks. Make them on your PC.'));
   main.append(...t.schedules.map((s) => h('div', { class: 'card' },
-    h('b', {}, s.name), h('div', { class: 'muted' }, s.enabled ? s.describe : 'Switched off'),
+    h('b', {}, s.name), h('div', { class: 'muted' }, s.enabled ? s.describe : 'Switched off', s.goal ? ` · goal${{ working: ', at work now', queued: ', waits for its turn', waiting: ', needs you', paused: ', paused', done: ', last one done' }[s.goal] || ''}` : ''),
     h('div', { class: 'row', style: { marginTop: '8px' } },
       h('button', { class: 'btn sm primary', onclick: () => attempt(async () => { await call('runTask', { id: s.id }); toast('Started. It will appear in Chats.'); }) }, 'Run now'),
       h('button', { class: 'btn sm', onclick: () => attempt(async () => { await call('toggleTask', { id: s.id, enabled: !s.enabled }); await viewTasks(); }) }, s.enabled ? 'Switch off' : 'Switch on')))));
-  if (t.digest.length) main.append(h('h3', {}, 'Recent results'), ...t.digest.map((d) => h('button', { class: 'card tap', onclick: () => openChat(d.chatId) },
+  if (t.watched?.length) main.append(h('h3', {}, 'Watched folders'), ...t.watched.map((r) => h('div', { class: 'card', dataset: { watched: r.id } }, h('div', { class: 'row' }, h('div', { class: 'grow' }, h('b', {}, r.name), h('div', { class: 'muted' }, r.on ? `A new file starts this goal${r.waiting ? ` · ${r.waiting} waiting` : ''}` : 'Switched off')),
+    h('button', { class: 'btn sm', onclick: () => attempt(async () => { await call('toggleWatched', { id: r.id, on: !r.on }); await viewTasks(); }) }, r.on ? 'Switch off' : 'Switch on')))));
+  if (t.digest.length) main.append(h('h3', {}, 'Recent results'), ...t.digest.map((d) => h('button', { class: 'card tap', onclick: () => d.chatId && openChat(d.chatId) },
     h('div', { class: 'row' }, h('b', { class: 'grow one' }, d.name), h('span', { class: 'muted' }, ago(d.ts))), h('div', { class: d.error ? 'err' : 'muted' }, d.error || String(d.snippet || '').replace(/[*_`#]+/g, '')))));
 }
 // connectors, skills and plugins: switch on and off. Adding, editing and signing in happen on the PC.

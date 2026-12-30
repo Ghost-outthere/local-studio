@@ -79,8 +79,10 @@ const told = (g) => (g.full ? { full: clip(g.full, 2000), ...(Array.isArray(g.ke
 function goalOf(c) {
   const g = c?.goal; if (!g) return undefined;
   return { state: g.state, why: g.why, ask: g.ask || '', error: clip(g.error, 300), text: clip(g.text, 1500), steps: g.steps.map((s) => ({ text: s.text, state: s.state, proof: clip(s.proof, 300), checked: s.checked, tries: s.tries })), limitMin: g.limitMin, perMin: g.perMin, spentMs: g.spentMs, retryAt: g.retryAt || 0,
-    allow: { files: g.allow.files, shell: g.allow.shell, tools: g.allow.tools }, folder: c.project ? path.basename(c.project) : '', shellOff: !!g.allow.shell && !!g.without?.includes('shell') };
+    allow: { files: g.allow.files, shell: g.allow.shell, tools: g.allow.tools }, folder: c.project ? path.basename(c.project) : '', shellOff: !!g.allow.shell && !!g.without?.includes('shell'), learned: g.learned && { name: g.learned.name, use: g.learned.use, text: g.learned.text, state: g.learned.state, better: !!g.learned.better, was: g.learned.was } };
 }
+// Programs that keep running beside a chat. The phone sees what they are called and can stop them; starting one is a command, and for the PC
+const programsOf = (id) => require('./programs').list(id).slice(-20).map((p) => ({ n: p.n, name: p.name, state: p.state, code: p.code, ts: p.ts, url: p.url, why: p.why }));
 function message(m) {
   return {
     id: m.id, role: m.role, ts: m.ts, model: m.model, name: m.name,
@@ -88,7 +90,7 @@ function message(m) {
     thinking: m.thinking ? clip(m.thinking, 4000) : undefined, stopped: m.stopped || undefined, paused: m.paused || undefined, warning: m.warning || undefined,
     calls: m.tool_calls?.map((t) => t.name),
     pictures: m.images?.length || undefined,
-    files: m.files?.map((f) => f.name), goal: m.goal || undefined,
+    files: m.files?.map((f) => f.name), goal: m.goal || undefined, recipe: m.recipe?.map((r) => r.name),
     helper: m.helper ? { name: m.helper.name, ms: m.helper.ms, calls: (m.helper.calls || []).map((x) => ({ name: x.name, what: clip(x.what, 90), status: x.status })) } : undefined,
     auto: m.auto || undefined,
     made: m.gen?.map((g) => g.kind || 'picture'),
@@ -223,7 +225,7 @@ const routes = {
       if (i >= 0) start = Math.max(0, Math.min(i - 3, n - 60));
     }
     const end = Math.min(n, start + 60), b = c.branchOf, from = b && deps.chat(b.id);
-    return { id: c.id, title: c.title, model: c.model, auto: !!c.auto, pinned: !!c.pinned, updated: c.updated, taskId: c.scheduleId || '', goal: goalOf(c), ...(b ? { branch: { id: from ? b.id : '', title: clip(from?.title || b.title, 120), after: b.msg } } : {}), messages: c.messages.slice(start, end).map(message), earlier: start, later: n - end };
+    return { id: c.id, title: c.title, model: c.model, auto: !!c.auto, pinned: !!c.pinned, updated: c.updated, taskId: c.scheduleId || '', goal: goalOf(c), programs: programsOf(c.id), ...(b ? { branch: { id: from ? b.id : '', title: clip(from?.title || b.title, 120), after: b.msg } } : {}), messages: c.messages.slice(start, end).map(message), earlier: start, later: n - end };
   },
   // rename, pin, delete and the model, from the phone
   chatDelete: async ({ id }) => { chatOf(id); if (deps.runningIds().includes(id)) throw new Refused(409, 'Wait for the reply to finish, or press Stop first.'); await deps.call('chats:delete', { id }); return true; },
@@ -245,15 +247,20 @@ const routes = {
     const c = chatOf(id), list = await deps.call('connectors:list');
     return { folder: c.project ? path.basename(c.project) : '', noShell: shellBlocked() ? 'Commands can only be allowed on your PC.' : '', tools: list.filter((x) => x.enabled && !['files', 'shell', 'social'].includes(x.id)).slice(0, 60).map((x) => ({ id: x.id, name: clip(x.name, 60) })) };
   },
-  goalStart: async ({ chatId, text, minutes, allow, msgId }) => {
+  goalStart: async ({ chatId, text, minutes, allow, msgId, recipes }) => {
     chatOf(chatId); if (deps.runningIds().includes(chatId)) throw new Refused(409, 'Wait for the reply to finish, or press Stop first.');
     const a = allow && typeof allow === 'object' ? allow : {};
-    const r = await deps.call('goal:start', { chatId, msgId: UUID.test(msgId) ? msgId : undefined, text: clip(text, 6000), minutes: Number(minutes) || 60, allow: { files: !!a.files, shell: !!a.shell && !shellBlocked(), tools: Array.isArray(a.tools) ? a.tools.map(String).slice(0, 40) : [] }, without: without() });
+    const r = await deps.call('goal:start', { chatId, msgId: UUID.test(msgId) ? msgId : undefined, text: clip(text, 6000), minutes: Number(minutes) || 60, allow: { files: !!a.files, shell: !!a.shell && !shellBlocked(), tools: Array.isArray(a.tools) ? a.tools.map(String).slice(0, 40) : [] }, recipes: Array.isArray(recipes) ? recipes.map(String).slice(0, 4) : undefined, without: without() });
     deps.external(chatId); return { chatId: r.chatId, goal: goalOf(chatOf(chatId)) };
   },
+  recipeMatch: async ({ text }) => (await deps.call('recipe:match', { text: clip(text, 6000) })).map((r) => ({ id: r.id, name: r.name, text: r.text })),
+  recipeKeep: async ({ chatId }) => { chatOf(chatId); await deps.call('recipe:keep', { chatId }); return goalOf(chatOf(chatId)); },
+  recipeDrop: async ({ chatId }) => { chatOf(chatId); await deps.call('recipe:drop', { chatId }); return goalOf(chatOf(chatId)); },
   goalPause: async ({ chatId }) => { chatOf(chatId); return deps.call('goal:pause', { chatId }); },
   goalResume: async ({ chatId }) => { chatOf(chatId); const r = await deps.call('goal:resume', { chatId, without: without() }); deps.external(chatId); return r; },
   goalStop: async ({ chatId }) => { chatOf(chatId); return deps.call('goal:stop', { chatId }); },
+  programStop: async ({ chatId, n }) => { const p = require('./programs').list(chatOf(chatId).id).find((x) => x.n === Number(n)); if (!p) throw new Refused(404, 'That program is not on the list any more.'); return deps.call('program:stop', { id: p.id }); },
+  programOutput: async ({ chatId, n }) => { const p = require('./programs').list(chatOf(chatId).id).find((x) => x.n === Number(n)); if (!p) throw new Refused(404, 'That program is not on the list any more.'); const o = await deps.call('program:output', { id: p.id }); return { n: p.n, name: p.name, command: clip(p.command, 400), text: o.text.slice(-6000) }; },
   chatPin: async ({ id, pinned }) => { chatOf(id); await deps.call('chats:update', { id, patch: { pinned: !!pinned } }); return { pinned: !!pinned }; },
   chatModel: async ({ id, model }) => {
     const c = chatOf(id); if ((c.auto ? 'auto' : c.model) === model) return { model }; // a message for it was quicker
@@ -390,7 +397,7 @@ const routes = {
   unload: async ({ name }) => { await deps.call('models:unload', { name: need(name, 'The model') }); return true; },
   colibri: async () => { const s = await deps.call('colibri:status'); return { enabled: s.enabled, installed: s.installed, running: s.running, loading: s.loading || '', models: s.models || [] }; },
   colibriStart: async () => { deps.call('colibri:start').catch((e) => deps.log('ERROR', 'phone access: Colibri did not start: ' + e.message)); return true; },
-  tasks: async () => ({ paused: (await deps.call('pause:get')).tasks, schedules: (await deps.call('schedules:list')).map((s) => ({ id: s.id, name: s.name, describe: s.describe, enabled: s.enabled, nextRun: s.nextRun })), digest: (deps.settings().digest || []).slice(0, 15).map((d) => ({ name: d.name, chatId: d.chatId, ts: d.ts, error: d.error, snippet: d.snippet })) }),
+  tasks: async () => ({ paused: (await deps.call('pause:get')).tasks, schedules: (await deps.call('schedules:list')).map((s) => ({ id: s.id, name: s.name, describe: s.describe, enabled: s.enabled, nextRun: s.nextRun, goal: s.goal ? s.history?.[0]?.goal || 'none' : undefined })), watched: (await deps.call('watch:list')).filter((r) => r.goal).map((r) => ({ id: r.id, name: clip(r.goal.name, 60), on: !!r.on, waiting: r.waiting })), digest: (deps.settings().digest || []).slice(0, 15).map((d) => ({ name: d.name, chatId: d.chatId, ts: d.ts, error: d.error, snippet: d.snippet })) }),
   postStats: async ({ id, index }) => {
     const it = (await deps.call('queue:list')).find((x) => x.id === need(id, 'The post')), t = it?.targets[Number(index) | 0];
     if (!t) throw new Refused(404, 'That post is no longer in the queue.');
@@ -433,7 +440,8 @@ const routes = {
   safeMode: async ({ on } = {}) => { if (on === false) throw new Refused(403, 'Safe mode can only be switched off on the PC.'); return on === true ? deps.call('safe:set', { on: true }) : deps.call('safe:get'); },
   searchAll: async ({ q }) => { const r = await deps.call('search:all', { q: String(q || '').slice(0, 100) }); const cut = (a) => a.slice(0, 12).map((x) => ({ ...x, snippet: clip(x.snippet, 200) })); return { chats: cut(r.chats), tools: cut(r.tools), audit: cut(r.audit), jobs: cut(r.jobs) }; },
   jobRetry: async ({ id, resume }) => { await deps.call('jobs:retry', { id: need(id, 'The job'), resume: !!resume }); return true; },
-  runTask: async ({ id }) => { await deps.call('schedules:run', { id: need(id, 'The task') }); return true; },
+  runTask: async ({ id }) => { await deps.call('schedules:run', { id: need(id, 'The task'), without: without() }); return true; }, // as with every goal from here: no commands unless the PC allows it
+  toggleWatched: async ({ id, on }) => { if (!(await deps.call('watch:list')).some((r) => r.goal && r.id === id)) throw new Refused(404, 'That folder is not watched any more.'); await deps.call('watch:toggle', { id, on: !!on }); return true; },
   toggleTask: async ({ id, enabled }) => { await deps.call('schedules:toggle', { id: need(id, 'The task'), enabled: !!enabled }); return true; },
   queue: async () => ({
     paused: (await deps.call('pause:get')).queue, until: (await deps.call('pause:get')).until,
@@ -648,6 +656,7 @@ function event(channel, p) {
   else if (channel === 'chats:changed') out = { type: 'chats', deleted: p?.deleted };
   else if (channel === 'queue:changed') out = { type: 'queue' };
   else if (channel === 'schedules:changed') out = { type: 'tasks' };
+  else if (channel === 'program:changed' && p?.chatId) out = { type: 'programs', chatId: p.chatId, list: programsOf(p.chatId) };
   if (!out) return;
   out.n = ++news; if (!streams.size) return;
   const line = `data: ${JSON.stringify(out)}\n\n`;

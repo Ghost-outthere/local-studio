@@ -43,11 +43,30 @@ const Goals = (() => {
       h('div', { class: 'goaltext' }, h('span', {}, s.text), s.state === 'done' ? h('span', { class: 'goalproof' }, s.checked ? 'Checked: ' : h('span', { class: 'pill warn' }, 'not checked'), s.checked ? s.proof : ` ${s.proof}`) : s.tries ? h('span', { class: 'goalproof bad' }, `Check failed${s.tries > 1 ? ` ${s.tries} times` : ''}: ${s.proof}`) : null))));
     const may = [g.allow.files ? 'change files' : '', g.allow.shell ? 'run commands' : '', ...(io.names || [])].filter(Boolean);
     const rest = !io.off && g.state !== 'done' && g.state !== 'stopped';
-    el.append(h('div', { class: 'goalbody' }, all ? h('div', { class: 'goaltext goalwhole' }, g.text) : null, all ? steps : null,
+    const l = g.learned, say = (name) => async (e) => { const b = e.currentTarget; b.disabled = true; try { await io.learn(name, l); } catch (err) { toast(String(err.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 'err'); } finally { b.disabled = false; } };
+    const learned = l && l.state !== 'dropped' ? h('div', { class: 'goallearned', dataset: { learned: l.state } }, h('b', {}, l.state === 'kept' ? `Kept for the next goal like this: ${l.name}` : l.better ? `A better version of “${l.was}”` : 'What helped, for the next goal like this'),
+      l.state === 'new' ? [h('div', { class: 'goaltext' }, h('span', {}, l.name), l.use ? h('span', { class: 'goalproof' }, l.use) : null), h('ul', {}, l.text.map((t) => h('li', {}, t))), io.learn && !io.off ? h('div', { class: 'goalacts' }, h('button', { class: 'btn sm primary', dataset: { learn: 'keep' }, onclick: say('keep') }, 'Keep it'), io.edits ? h('button', { class: 'btn sm', dataset: { learn: 'edit' }, onclick: say('edit') }, 'Change it') : null, h('button', { class: 'btn sm ghost', dataset: { learn: 'drop' }, onclick: say('drop') }, 'Throw it away')) : null] : null) : null;
+    el.append(h('div', { class: 'goalbody' }, all ? h('div', { class: 'goaltext goalwhole' }, g.text) : null, all ? steps : null, learned,
       h('div', { class: 'goalfoot' }, h('span', {}, `Worked for ${span(g.spentMs / 60000)}${g.state !== 'done' && g.state !== 'stopped' ? `, about ${span(left(g))} left` : ''}`), h('span', {}, may.length ? `Without asking${io.folder && (g.allow.files || g.allow.shell) ? ` in ${io.folder}` : ''}: ${may.join(', ')}` : 'Asks before it changes anything')),
       h('div', { class: 'goalacts' }, rest && !working && io.change ? h('button', { class: 'btn sm', dataset: { goalChange: '1' }, onclick: io.change }, 'Change what it may do') : null, !working && io.undo && io.changed ? h('button', { class: 'btn sm', dataset: { goalUndo: '1' }, onclick: io.undo }, icon('refresh', 13), 'Undo its file changes') : null, rest ? btn('Stop for good', 'stop', 'danger') : null)));
     return el;
   }
+
+  // Programs that keep running beside a chat, see src/programs.js. io: { open, onOpen(yes), stop(p), output(p), again?(p), clear?(), visit?(url) }
+  function programs(list, io) {
+    const on = list.filter((p) => p.state === 'running'), fail = (e) => toast(String(e.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 'err');
+    const btn = (label, name, p, run, cls = '') => h('button', { class: 'btn sm ' + cls, dataset: { programDo: name }, onclick: async (e) => { const b = e.currentTarget; b.disabled = true; try { await run(p); } catch (err) { fail(err); } finally { b.disabled = false; } } }, label);
+    const el = h('div', { class: 'goalcard', dataset: { programs: String(on.length) } }, h('div', { class: 'goalhead', role: 'button', tabindex: '0', 'aria-expanded': String(!!io.open), onclick: () => io.onOpen(!io.open), onkeydown: (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); io.onOpen(!io.open); } } },
+      h('span', { class: 'goalicon' }, icon('tool', 16)), h('span', { class: 'goalname' }, h('b', {}, 'Programs'), io.open ? null : h('span', { class: 'goalnow' }, (on.length ? on : list).map((p) => p.name).join(', '))), h('span', { class: 'pill ' + (on.length ? 'acc' : '') }, on.length ? `${on.length} running` : 'none running'), h('span', { class: 'goalturn' + (io.open ? ' up' : '') }, icon('down', 15))));
+    if (!io.open) return el;
+    el.append(h('div', { class: 'goalbody' }, list.slice().reverse().map((p) => h('div', { class: 'programrow', dataset: { program: String(p.n) } },
+      h('div', { class: 'goaltext' }, h('span', {}, p.name, ' ', h('span', { class: 'pill ' + (p.state === 'running' ? 'acc' : p.state === 'ended' && p.code ? 'warn' : '') }, p.state === 'running' ? 'running' : p.state === 'ended' ? (p.code ? `ended with error ${p.code}` : 'finished') : p.state === 'closed' ? 'closed with the app' : 'stopped')),
+        h('span', { class: 'goalproof' }, p.state === 'running' && p.url ? [io.visit ? h('a', { href: '#', dataset: { programUrl: p.url }, onclick: (e) => { e.preventDefault(); io.visit(p.url); } }, p.url) : p.url, ' · '] : null, `since ${clock(p.ts)}`, p.why && p.state === 'stopped' ? ` · ${p.why}` : '')),
+      h('div', { class: 'goalacts' }, io.output ? btn('What it printed', 'output', p, io.output) : null, p.state === 'running' ? btn('Stop', 'stop', p, io.stop, 'danger') : io.again ? btn('Start again', 'again', p, io.again) : null))),
+      io.clear && list.some((p) => p.state !== 'running') ? h('div', { class: 'goalacts' }, btn('Clear the ones that ended', 'clear', null, io.clear, 'ghost')) : null));
+    return el;
+  }
+  const printed = (p) => modal({ title: p.name, wide: true, body: h('div', { class: 'goalform' }, h('div', { class: 'faint', style: { fontSize: '12.5px', overflowWrap: 'anywhere' } }, p.command), h('pre', { class: 'programout', dataset: { programOut: String(p.n) } }, p.text || 'It has printed nothing.')), buttons: [{ label: 'Done', primary: true }] });
 
   // What it may do without asking. o: { folder, allow, tools: [{ id, name }], noShell: why commands cannot be allowed here }
   function allowBox(o) {
@@ -66,10 +85,14 @@ const Goals = (() => {
   function start(io) {
     let folder = io.folder || ''; const words = h('textarea', { rows: 4, value: io.text || '', placeholder: 'For example: make a small web page about our bakery in this folder, with a menu and opening hours, and test that all links work.', dataset: { goalWords: '1' } }), time = timeBox(60);
     const may = allowBox({ folder, pick: !!io.pick, tools: io.tools, noShell: io.noShell, allow: { files: !!folder, shell: false, tools: (io.tools || []).filter((t) => t.id === 'web').map((t) => t.id) } });
+    // what was learned from similar goals: shown while the words are written, each can be left out
+    const known = h('div', { class: 'goalallow' }), off = new Set(); let fits = [], timer = 0;
+    const look = async () => { const text = words.value.trim(); fits = text.length < 8 ? [] : await io.match(text).catch(() => []); clear(known); if (!fits.length) return; known.append(h('span', { class: 'field-l' }, 'It begins with what helped before'), ...fits.map((r) => h('label', { class: 'goalrow' }, h('input', { type: 'checkbox', checked: !off.has(r.id), dataset: { recipe: r.id }, onchange: (e) => { e.target.checked ? off.delete(r.id) : off.add(r.id); } }), h('span', {}, h('span', {}, r.name), h('span', { class: 'hint' }, r.text.join(' · ')))))); };
+    if (io.match) { words.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(look, 350); }); look(); }
     const name = h('span', { class: 'goalfolder', title: folder }, folder ? base(folder) : 'No folder'), pick = io.pick ? h('button', { type: 'button', class: 'btn sm', dataset: { goalFolder: '1' }, onclick: async () => { const d = await io.pick(); if (!d) return; folder = d; name.textContent = base(d); name.title = d; may.folder(d); } }, icon('folder', 13), 'Choose folder') : null;
     const dlg = modal({ title: 'Work on a goal', wide: true, body: h('div', { class: 'goalform' }, h('p', { class: 'muted', style: { margin: 0 } }, `${io.model ? io.model + ' makes' : 'The model makes'} a plan, does one step after the other and shows what proves each one. It keeps going until it is done, the time is up or it needs you.`),
-      field('What should be there in the end?', words), h('div', { class: 'goaltwo' }, h('div', { class: 'field' }, h('span', { class: 'field-l' }, 'Folder'), h('div', { class: 'row' }, name, pick)), field('Time it may take', time)), h('div', { class: 'field' }, h('span', { class: 'field-l' }, 'What it may do without asking'), may.box)),
-      buttons: [{ label: 'Cancel' }, { label: 'Start', primary: true, onclick: async () => { const text = words.value.trim(); if (text.length < 3) { toast('Say what should be there in the end.', 'err'); words.focus(); return false; } await io.start({ text, folder, minutes: Number(time.value), allow: may.get() }); } }] });
+      field('What should be there in the end?', words), known, h('div', { class: 'goaltwo' }, h('div', { class: 'field' }, h('span', { class: 'field-l' }, 'Folder'), h('div', { class: 'row' }, name, pick)), field('Time it may take', time)), h('div', { class: 'field' }, h('span', { class: 'field-l' }, 'What it may do without asking'), may.box)),
+      buttons: [{ label: 'Cancel' }, { label: 'Start', primary: true, onclick: async () => { const text = words.value.trim(); if (text.length < 3) { toast('Say what should be there in the end.', 'err'); words.focus(); return false; } await io.start({ text, folder, minutes: Number(time.value), allow: may.get(), ...(io.match ? { recipes: (await io.match(text).catch(() => fits)).filter((r) => !off.has(r.id)).map((r) => r.id) } : {}) }); } }] });
     words.focus(); return dlg;
   }
   // io: { goal, folder, tools, noShell, save({ allow, minutes }) }
@@ -79,5 +102,5 @@ const Goals = (() => {
   }
   // for a list of chats
   const mark = (b) => (b && !(b.state === 'stopped') ? h('span', { class: 'goaltag', dataset: { goalTag: b.state }, title: `Goal: ${b.state === 'done' ? 'done' : `${b.done} of ${b.of} steps done`}` }, icon('target', 12), b.state === 'done' ? 'done' : b.of ? `${b.done}/${b.of}` : '') : null);
-  return { plan, start, change, mark, reason, span };
+  return { plan, start, change, mark, allowBox, timeBox, base, reason, span, programs, printed };
 })();

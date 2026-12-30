@@ -3,7 +3,7 @@
 // d: what main.js lends it, see there
 'use strict';
 const fs = require('fs'), path = require('path');
-const store = require('./store'), goals = require('./goals'), helpers = require('./helpers'), undo = require('./undo'), activity = require('./activity');
+const store = require('./store'), goals = require('./goals'), helpers = require('./helpers'), undo = require('./undo'), activity = require('./activity'), programs = require('./programs'), recipes = require('./recipes');
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const GO_ON = /^\W*(?:(?:please|ok(?:ay)?|yes|now)\W+)*(?:go on|go ahead|continue|carry on|keep going|resume)\b/i;
 const mins = (v) => Math.max(5, Math.min(1440, Math.round(Number(v)) || 60));
@@ -28,10 +28,12 @@ module.exports = (d) => {
   // The work has ended for now: done, or it needs the user, or it is tried again in a moment
   function after(chat) {
     const g = chat.goal; if (!g || store.getChat(chat.id) !== chat) return; // deleted meanwhile
+    if (['done', 'stopped'].includes(g.state)) programs.goalOver(g.id); // while it is paused they stay, so that the user can look
     said(chat);
     if (g.state === 'working') { if (g.retryAt) { rest(chat.id); timers.set(chat.id, setTimeout(() => go(chat, 'app'), Math.max(0, g.retryAt - Date.now()))); d.keepAwake(); } return; }
     const asks = g.state === 'waiting' && g.why === 'ask', word = g.state === 'done' ? 'Goal finished' : asks ? 'A goal needs your answer' : g.state === 'paused' && g.why !== 'user' ? 'Goal paused' : '';
     activity.add('task', `${{ done: 'Goal finished', waiting: asks ? 'A goal asks you something' : 'A goal waits for a GPU job', paused: 'Goal paused', stopped: 'Goal stopped' }[g.state]} in ${short(chat)}`, chat.id);
+    d.over?.(chat); // one that started by itself: the next one may begin
     if (word) d.tell(chat, word, g.state === 'done' ? 'Open the chat to see what was done.' : 'Open the chat to go on.', g.state !== 'done');
   }
   // after a start: goals that were at work when the app was closed go on, unless that is long ago or it happened again and again
@@ -54,7 +56,7 @@ module.exports = (d) => {
   const inFolder = (chat, a) => (chat.project ? a : { ...a, files: false, shell: false }); // files and commands only inside a folder
   const calls = {
     // What a goal may do without asking is settled here, by the user and by nobody else
-    'goal:start': async ({ chatId, msgId, text, minutes, allow, folder, model, without, images, files }) => {
+    'goal:start': async ({ chatId, msgId, text, minutes, allow, folder, model, without, images, files, recipes: like, title, scheduleId, auto }) => {
       const want = String(text || '').trim(); if (want.length < 3) throw new Error('Say what is to be reached.');
       let chat = chatId ? store.getChat(chatId) : null; if (chatId && !chat) throw new Error('Chat not found');
       if (chat && runs.has(chat.id)) throw new Error('This chat is already generating.');
@@ -62,18 +64,18 @@ module.exports = (d) => {
       const use = model || (chat?.auto ? 'auto' : chat?.model) || store.getSettings().defaultModel; if (!use) throw new Error('Pick a model first.');
       if (use !== 'auto') { const info = await require('./ollama').modelInfo(use).catch(() => null); if (String(use).startsWith('comfy::') || (info && !info.tools)) throw new Error(`${info?.display || use} cannot use tools, and a goal needs them. Choose another model.`); }
       let dir = ''; if (folder) { dir = path.resolve(String(folder)); let st = null; try { st = fs.statSync(dir); } catch {} if (!st?.isDirectory()) throw new Error('That is not a folder.'); if (path.dirname(dir) === dir) throw new Error('Choose a folder, not a whole drive.'); }
-      if (!chat) chat = store.createChat({ model: use }); else d.useModel(chat, use);
+      if (!chat) chat = store.createChat({ model: use, ...(title ? { title: String(title).slice(0, 160) } : {}), ...(scheduleId ? { scheduleId } : {}) }); else d.useModel(chat, use);
       if (dir) { chat.project = dir; d.preset(chat); }
-      const id = UUID.test(msgId) ? msgId : store.uid();
-      chat.messages.push({ id, role: 'user', content: want, goal: true, images: images?.length ? images : undefined, files: files?.length ? files : undefined, ts: Date.now() });
-      goals.start(chat, { text: want, msg: id, minutes, allow: inFolder(chat, allow) }); off(chat, without);
+      const id = UUID.test(msgId) ? msgId : store.uid(), recipe = recipes.take(want, like);
+      chat.messages.push({ id, role: 'user', content: want, goal: true, images: images?.length ? images : undefined, files: files?.length ? files : undefined, ...(recipe ? { recipe } : {}), ts: Date.now() });
+      goals.start(chat, { text: want, msg: id, minutes, allow: inFolder(chat, allow) }); if (auto) chat.goal.auto = auto; off(chat, without);
       if (!chat.auto) store.setSettings({ recentModels: [chat.model, ...store.getSettings().recentModels.filter((m) => m !== chat.model)].slice(0, 8) });
       store.saveChat(chat); log('INFO', `goal started in "${chat.title}" (${chat.model || 'auto'}), ${chat.goal.limitMin} min`);
       d.startRun(chat, without); return { chatId: chat.id, goal: chat.goal };
     },
     'goal:pause': ({ chatId }) => { const chat = of(chatId), r = runs.get(chatId); rest(chatId); if (r) r.ac.abort(); else if (['working', 'waiting'].includes(chat.goal.state)) { goals.pause(chat, 'user'); said(chat); } return true; },
     'goal:resume': ({ chatId, minutes, without }) => { const chat = of(chatId); if (minutes) chat.goal.perMin = mins(minutes); return go(chat, 'user', without); },
-    'goal:stop': ({ chatId }) => { const chat = of(chatId); rest(chatId); if (chat.goal.state !== 'done') goals.halt(chat, 'stopped', ''); runs.get(chatId)?.ac.abort(); said(chat); return true; },
+    'goal:stop': ({ chatId }) => { const chat = of(chatId); rest(chatId); if (chat.goal.state !== 'done') goals.halt(chat, 'stopped', ''); runs.get(chatId)?.ac.abort(); programs.goalOver(chat.goal.id); said(chat); return true; },
     'goal:set': ({ chatId, minutes, allow }) => {
       const chat = of(chatId), g = chat.goal; if (runs.has(chatId)) throw new Error('Pause the goal first.');
       if (allow) g.allow = goals.allowance(inFolder(chat, allow));
@@ -88,7 +90,10 @@ module.exports = (d) => {
       return { restored: r.restored, skipped: r.skipped.map((x) => ({ ...x, file: (chat.project && path.relative(chat.project, x.file)) || x.file })) };
     },
     // “Stop everything”: also those that wait for a GPU job or are about to be tried again
-    'goal:pauseAll': () => { let n = 0; for (const c of store.listChats()) { if (!['working', 'waiting'].includes(c.goal?.state)) continue; const chat = store.getChat(c.id); if (!chat || chat.goal.why === 'ask') continue; rest(c.id); n++; const r = runs.get(c.id); if (r) r.ac.abort(); else { goals.pause(chat, 'user'); said(chat); } } return n; },
+    'goal:pauseAll': () => { let n = 0; for (const c of store.listChats()) { if (!['working', 'waiting'].includes(c.goal?.state)) continue; const chat = store.getChat(c.id); if (!chat || chat.goal.why === 'ask') continue; rest(c.id); n++; const r = runs.get(c.id); if (r) r.ac.abort(); else { goals.pause(chat, 'user'); said(chat); } } for (const p of programs.running()) programs.stop(p.id, 'you stopped everything'); return n; },
+    // what was learned from goals (recipes.js). A model only ever proposes one: here the user keeps it or not
+    'recipe:list': () => recipes.list(), 'recipe:save': (r) => recipes.save(r), 'recipe:delete': ({ id }) => recipes.remove(id), 'recipe:match': ({ text }) => recipes.match(String(text || '').slice(0, 6000)),
+    'recipe:keep': ({ chatId, change }) => { const chat = of(chatId); recipes.keep(chat, change); said(chat); return chat.goal; }, 'recipe:drop': ({ chatId }) => { const chat = of(chatId); recipes.drop(chat); said(chat); return chat.goal; },
     'helpers:list': () => helpers.list(), 'helpers:save': (r) => helpers.save(r), 'helpers:delete': ({ id }) => helpers.remove(id), 'helpers:restore': () => helpers.restore(),
   };
   return { atWork, busy, rest, go, after, wake, message, jobOver, stop, cut, unfinished, calls, timers };

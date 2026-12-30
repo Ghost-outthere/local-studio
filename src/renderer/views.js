@@ -170,7 +170,7 @@ async function viewSchedules() {
           unseen ? h('button', { class: 'btn primary', onclick: async (e) => { e.currentTarget.disabled = true; const from = S.moves; try { await openMade(from, await api('digest:summarize')); } catch (err) { toast(cleanErr(err), 'err'); viewSchedules(); } } }, icon('sparkles', 14), 'Summarize new') : null,
           unseen ? h('button', { class: 'btn', onclick: async () => { await api('digest:markSeen'); viewSchedules(); } }, 'Mark read') : null,
           h('button', { class: 'btn', onclick: async () => { await api('digest:clear'); viewSchedules(); } }, 'Clear'))),
-      h('div', { style: { marginTop: '8px', display: 'grid', gap: '4px' } }, dg.slice(0, 8).map((d) => h('div', { class: 'row', style: { padding: '5px 4px', cursor: 'pointer', borderRadius: '8px', opacity: d.seen ? 0.7 : 1 }, onclick: () => openChat(d.chatId) },
+      h('div', { style: { marginTop: '8px', display: 'grid', gap: '4px' } }, dg.slice(0, 8).map((d) => h('div', { class: 'row', style: { padding: '5px 4px', cursor: 'pointer', borderRadius: '8px', opacity: d.seen ? 0.7 : 1 }, onclick: () => d.chatId && openChat(d.chatId) },
         h('span', { style: { width: '8px', height: '8px', borderRadius: '50%', background: d.error ? 'var(--danger)' : d.seen ? 'transparent' : 'var(--accent)', flex: 'none' } }),
         h('b', { style: { flex: 'none' } }, d.name), h('span', { class: 'faint', style: { flex: 'none', fontSize: '12px' } }, new Date(d.ts).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })),
         h('span', { class: 'muted', style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, d.error ? 'Failed: ' + d.error : d.snippet))))));
@@ -189,15 +189,49 @@ async function viewSchedules() {
       h('div', { class: 'ds', style: { margin: '8px 0 0 48px', whiteSpace: 'pre-wrap' } }, s.prompt.length > 200 ? s.prompt.slice(0, 200) + '…' : s.prompt),
       h('div', { class: 'meta', style: { marginLeft: '48px' } },
         s.enabled && s.nextRun ? h('span', { class: 'pill acc' }, 'Next: ' + when(s.nextRun)) : h('span', { class: 'pill' }, s.enabled ? 'Finished' : 'Paused'),
-        last ? h('span', { class: 'pill ' + (last.ok ? 'ok' : 'err') }, `${last.ok ? 'Last run ok' : 'Last run failed'} · ${ago(last.ts)}`) : h('span', { class: 'pill' }, 'Never run'),
+        last ? h('span', { class: 'pill ' + (last.ok ? (last.goal ? GOAL_WAS[last.goal]?.[1] || '' : 'ok') : 'err'), dataset: { lastRun: last.goal || String(last.ok) } }, `${last.ok ? (last.goal ? GOAL_WAS[last.goal]?.[0] || 'Last goal' : 'Last run ok') : last.goal === 'paused' ? 'Last goal paused' : 'Last run failed'} · ${ago(last.ts)}`) : h('span', { class: 'pill' }, 'Never run'),
+        s.goal ? h('span', { class: 'pill', dataset: { goalJob: s.id }, title: mayText(s.goal) }, icon('target', 11), s.goal.folder ? `Goal in ${Goals.base(s.goal.folder)}` : 'Goal') : null,
         s.useTools ? h('span', { class: 'pill' }, icon('plug', 11), s.allowActions ? 'Connectors + actions' : 'Connectors (read-only)') : null,
         last?.chatId ? h('button', { class: 'mini', onclick: () => openChat(last.chatId) }, 'Open last result') : null,
         last && !last.ok ? h('span', { class: 'faint', style: { fontSize: '12px' } }, (last.error || '').slice(0, 120)) : null));
     box.append(card);
   }
+  const rules = (await api('watch:list')).filter((r) => r.goal); if (S.view !== 'schedules' || !box.isConnected) return;
+  box.append(h('div', { class: 'row', style: { margin: '26px 0 8px' } }, h('div', { style: { flex: 1 } }, h('h3', { style: { margin: 0 } }, 'When a new file lands in a folder'), h('div', { class: 'muted' }, 'Each new file starts a goal that works on a copy of it, one after the other.')), h('button', { class: 'btn', dataset: { watchGoal: '1' }, onclick: () => watchGoalForm() }, icon('plus', 15), 'Watch a folder')),
+    ...rules.map((r) => h('div', { class: 'card', dataset: { watchGoalRule: r.id } }, h('div', { class: 'top' }, h('div', { class: 'em' }, icon('folder', 20)),
+      h('div', { style: { flex: 1, minWidth: 0 } }, h('div', { class: 'ti' }, r.goal.name), h('div', { class: 'ds', style: { overflowWrap: 'anywhere' } }, `${r.dir} · ${r.exts.length ? r.exts.map((x) => '.' + x).join(' ') : 'any file'} · ${modelByName(r.goal.model)?.display || r.goal.model}`)),
+      toggle(!!r.on, async (v) => { try { await api('watch:toggle', { id: r.id, on: v }); } catch (e) { toast(cleanErr(e), 'err'); } viewSchedules(); }),
+      h('button', { class: 'icon-btn', title: 'Edit', onclick: () => watchGoalForm(r) }, icon('edit', 15)),
+      h('button', { class: 'icon-btn danger', title: 'Delete', onclick: async () => { if (await confirmBox('Stop watching this folder?', 'The files, the results and the chats stay.')) { await api('watch:delete', { id: r.id }); viewSchedules(); } } }, icon('trash', 15))),
+      h('div', { class: 'ds', style: { margin: '8px 0 0 48px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, r.goal.text.length > 200 ? r.goal.text.slice(0, 200) + '…' : r.goal.text),
+      h('div', { class: 'meta', style: { marginLeft: '48px' } }, h('span', { class: 'pill' + (r.on ? ' acc' : '') }, r.on ? 'Watching' : 'Off'), r.waiting ? h('span', { class: 'pill warn' }, `${r.waiting} wait${r.waiting === 1 ? 's' : ''} for ${r.waiting === 1 ? 'its' : 'their'} turn`) : null, h('span', { class: 'faint', style: { fontSize: '12px', overflowWrap: 'anywhere' } }, `Results in ${r.goal.folder}. ${mayText(r.goal)}`)),
+      r.error ? h('div', { class: 'errbox', style: { margin: '8px 0 0 48px', fontSize: '12.5px' } }, r.error) : null)));
+}
+const GOAL_WAS = { working: ['Goal at work', 'acc'], queued: ['Goal waits for its turn', 'warn'], waiting: ['Goal needs you', 'warn'], paused: ['Last goal paused', 'warn'], done: ['Last goal done', 'ok'], stopped: ['Last goal stopped', ''] };
+const mayText = (g) => { const l = [g.allow.files ? 'change files' : '', g.allow.shell ? 'run commands' : ''].filter(Boolean).concat(g.allow.tools.length ? [`use ${g.allow.tools.length} connector${g.allow.tools.length === 1 ? '' : 's'}`] : []); return l.length ? `Without asking it may ${l.join(', ')}.` : 'It asks before it changes anything.'; };
+// a goal for every new file in a folder. r: the rule that is changed
+async function watchGoalForm(r) {
+  const g = r?.goal || {}, tools = await goalTools(); let model = g.model || S.settings.taskModels?.goal || pickDefaultModel(), dir = r?.dir || '', out = g.folder || '';
+  const name = h('input', { value: g.name || '', placeholder: 'e.g. Clips from new videos', dataset: { wgName: '1' } }), words = h('textarea', { rows: 4, value: g.text || '', placeholder: 'For example: cut three clips of 30 to 60 seconds out of {file} with ffmpeg, and write a caption for each one into captions.txt.', dataset: { wgText: '1' } });
+  const exts = h('input', { value: r ? r.exts.join(', ') : '', placeholder: 'mp4, mov (empty = any file)', dataset: { wgExts: '1' } }), time = Goals.timeBox(g.minutes || 60), wrap = h('div');
+  const drawModel = () => { clear(wrap).append(modelButton(model, () => openModelPicker(wrap.firstChild, { current: model, onPick: (m) => { model = m.name; drawModel(); } }))); }; drawModel();
+  const place = (get, set, none, key) => { const l = h('span', { class: 'goalfolder' }), show = () => { l.textContent = get() ? Goals.base(get()) : none; l.title = get(); }; show(); return h('div', { class: 'row' }, l, h('button', { type: 'button', class: 'btn sm', dataset: { [key]: '1' }, onclick: async () => { const p = await api('pick:folder', { title: 'Choose a folder' }); if (p) { set(p); show(); } } }, icon('folder', 13), 'Choose folder')); };
+  const may = Goals.allowBox({ folder: 'its own', tools, allow: r ? g.allow : { files: true, shell: false, tools: [] } });
+  modal({ title: r ? 'Change watched folder' : 'Watch a folder', wide: true, body: h('div', { class: 'goalform' },
+    h('div', { class: 'goaltwo' }, h('div', { class: 'field' }, h('span', { class: 'field-l' }, 'Folder to watch'), place(() => dir, (p) => { dir = p; }, 'No folder', 'wgDir')), field('File types', exts)),
+    field('What should be there in the end, for each new file?', words, 'Write {file} where its name goes.'), h('div', { class: 'goaltwo' }, field('Name', name), field('Model', wrap)),
+    h('div', { class: 'goaltwo' }, h('div', { class: 'field' }, h('span', { class: 'field-l' }, 'Where the results go'), place(() => out, (p) => { out = p; }, 'Results, in the watched folder', 'wgOut')), field('Time one file may take', time)),
+    h('div', { class: 'field' }, h('span', { class: 'field-l' }, 'What it may do without asking'), may.box),
+    h('div', { class: 'hint' }, 'Every new file gets a folder of its own with a copy in it, and the goal works there. The file itself stays as it is. Files that are already there are left out. At most 10 files a day.')),
+    buttons: [{ label: 'Cancel' }, { label: r ? 'Save' : 'Watch it', primary: true, onclick: async () => {
+      if (!dir) { toast('Choose the folder to watch.', 'err'); return false; } if (!words.value.trim()) { toast('Say what should be there in the end.', 'err'); return false; } if (!model) { toast('Choose a model.', 'err'); return false; }
+      const m = modelByName(model); if (m && m.tools === false) { toast(`${m.display} cannot use tools, and a goal needs them. Choose another model.`, 'err'); return false; }
+      try { await api('watch:save', { id: r?.id, dir, exts: exts.value, settle: r?.settle || 20, on: r ? r.on : true, goal: { name: name.value, text: words.value, model, folder: out, minutes: Number(time.value), allow: may.get() } }); } catch (e) { toast(cleanErr(e), 'err'); return false; }
+      viewSchedules(); } }] });
 }
 
-function scheduleForm(s) {
+async function scheduleForm(s) {
+  const goalNames = await goalTools();
   const d = { kind: 'daily', everyMin: 60, time: '09:00', days: [1, 2, 3, 4, 5], useTools: false, allowActions: false, catchUp: true, enabled: true, model: S.chat?.model || pickDefaultModel(), ...(s || {}) };
   const name = h('input', { value: d.name || '', placeholder: 'e.g. Morning briefing' });
   const prompt = h('textarea', { rows: 5, placeholder: 'What should the model do each time?' });
@@ -238,24 +272,33 @@ function scheduleForm(s) {
   const acts = h('input', { type: 'checkbox', checked: d.allowActions });
   const catchUp = h('input', { type: 'checkbox', checked: d.catchUp !== false });
   const chk = (inp, label, hint) => h('label', { class: 'row', style: { alignItems: 'flex-start', margin: '8px 0' } }, inp, h('span', {}, label, hint ? h('div', { class: 'hint' }, hint) : null));
+  // as a goal: with a plan and checked steps, in a folder, and with what it may do settled here
+  const asGoal = h('input', { type: 'checkbox', checked: !!d.goal, dataset: { asGoal: '1' } }), goalTime = Goals.timeBox(d.goal?.minutes || 60); let folder = d.goal?.folder || '';
+  const may = Goals.allowBox({ folder, pick: true, tools: goalNames, allow: d.goal?.allow || { files: false, shell: false, tools: [] } }), folderName = h('span', { class: 'goalfolder', title: folder }, folder ? Goals.base(folder) : 'No folder');
+  const goalBox = h('div', { class: 'goalform', dataset: { goalBox: '1' }, style: { margin: '4px 0 10px' } }, h('div', { class: 'goaltwo' }, h('div', { class: 'field' }, h('span', { class: 'field-l' }, 'Folder'), h('div', { class: 'row' }, folderName, h('button', { type: 'button', class: 'btn sm', dataset: { schedFolder: '1' }, onclick: async () => { const p = await api('pick:folder', { title: 'Choose the folder this goal may work in' }); if (!p) return; folder = p; folderName.textContent = Goals.base(p); folderName.title = p; may.folder(p); } }, icon('folder', 13), 'Choose folder'))), field('Time it may take', goalTime)),
+    h('div', { class: 'field' }, h('span', { class: 'field-l' }, 'What it may do without asking'), may.box));
+  const plainBox = h('div', {}, libField, chk(tools, 'Let this schedule use connectors and skills', 'Only works with models that have the wrench badge.'),
+    chk(acts, 'Allow actions without asking (write files, run commands, fetch URLs)', 'Nobody is there to approve, so by default only read-only tools run. Turn this on only for prompts you trust.'));
+  asGoal.onchange = () => { goalBox.style.display = asGoal.checked ? '' : 'none'; plainBox.style.display = asGoal.checked ? 'none' : ''; }; asGoal.onchange();
   modal({
     title: s ? 'Edit schedule' : 'New schedule', wide: true,
     body: [field('Name', name), field('Prompt', prompt), field('Model', modelBtnWrap, 'Runs one at a time, so a big model can’t pile up.'),
-      field('When', kind), rIntv, rTime, rDays, rAt, libField,
-      chk(tools, 'Let this schedule use connectors and skills', 'Only works with models that have the wrench badge.'),
-      chk(acts, 'Allow actions without asking (write files, run commands, fetch URLs)', 'Nobody is there to approve, so by default only read-only tools run. Turn this on only for prompts you trust.'),
+      field('When', kind), rIntv, rTime, rDays, rAt,
+      chk(asGoal, 'Work on it as a goal', 'It makes a plan, does one step after the other and checks each one. You get an alert when it is done or needs you.'), goalBox, plainBox,
       chk(catchUp, 'Run once at startup if a run was missed while the app was closed')],
     buttons: [{ label: 'Cancel' }, { label: 'Save', primary: true, onclick: async () => {
       if (!name.value.trim() || !prompt.value.trim()) { toast('Give it a name and a prompt.', 'err'); return false; }
       if (!model) { toast('Choose a model.', 'err'); return false; }
       if (kind.value === 'weekly' && !days.size) { toast('Pick at least one weekday.', 'err'); return false; }
       if (kind.value === 'once' && !at.value) { toast('Pick a date and time.', 'err'); return false; }
-      await api('schedules:save', { schedule: {
+      if (asGoal.checked && modelByName(model)?.tools === false) { toast(`${modelByName(model).display} cannot use tools, and a goal needs them. Choose another model.`, 'err'); return false; }
+      try { await api('schedules:save', { schedule: {
         ...(s ? { id: s.id } : {}), name: name.value.trim(), prompt: prompt.value.trim(), model, kind: kind.value,
         everyMin: Math.max(1, Math.round(+every.value * +unitSel.value)), time: time.value || '09:00', days: [...days].sort(), at: at.value ? new Date(at.value).toISOString() : null,
         library: [...libs].filter((id) => (S.library || []).some((l) => l.id === id)),
         useTools: tools.checked, allowActions: tools.checked && acts.checked, catchUp: catchUp.checked, enabled: s ? s.enabled : true, lastRun: kind.value === 'once' ? null : s?.lastRun,
-      } });
+        goal: asGoal.checked ? { folder, minutes: Number(goalTime.value), allow: may.get() } : null,
+      } }); } catch (e) { toast(cleanErr(e), 'err'); return false; }
       viewSchedules();
     } }],
   });
@@ -701,6 +744,7 @@ async function viewSkills() {
   S.skills = await api('skills:list'); if (S.view !== 'skills') return;
   const actions = h('div', { class: 'row' },
     h('button', { class: 'btn', dataset: { helpers: '1' }, onclick: helpersModal }, icon('users', 15), 'Helpers'),
+    h('button', { class: 'btn', dataset: { recipes: '1' }, onclick: recipesModal }, icon('bulb', 15), 'Recipes'),
     h('button', { class: 'btn', onclick: starterSkills }, icon('sparkles', 15), 'Browse starter skills'),
     h('button', { class: 'btn', onclick: importSkills }, icon('download', 15), 'Import from folder'),
     h('button', { class: 'btn primary', onclick: () => skillEditor() }, icon('plus', 15), 'New skill'));
@@ -800,7 +844,7 @@ async function viewModels() {
   const pullIn = h('input', { placeholder: 'Download a model, e.g. llama3.2:3b or qwen3:8b', style: { flex: 1 } });
   const doPull = () => { const n = pullIn.value.trim(); if (n) { api('models:pull', { name: n }); S.pulls[n] = { status: 'starting…' }; pullIn.value = ''; drawPulls(); } };
   pullIn.addEventListener('keydown', (e) => e.key === 'Enter' && doPull());
-  const el = page('Models', `${S.models.length} models installed · ${total.toFixed(0)} GB on disk. Browse what Ollama has locally; pick any of them from the dropdown in a chat.`, h('button', { class: 'btn', onclick: async () => { await refreshModels(); viewModels(); toast('Refreshed'); } }, icon('refresh', 15), 'Refresh'));
+  const el = page('Models', `${S.models.length} models installed · ${total.toFixed(0)} GB on disk. Browse what Ollama has locally; pick any of them from the dropdown in a chat.`, h('div', { class: 'row' }, h('button', { class: 'btn', dataset: { goalTest: '1' }, onclick: goalTestModal }, icon('target', 15), 'Which one for goals?'), h('button', { class: 'btn', onclick: async () => { await refreshModels(); viewModels(); toast('Refreshed'); } }, icon('refresh', 15), 'Refresh')));
   const box = $('.page-in', el);
   const pulls = h('div');
   const drawPulls = () => {
@@ -1107,7 +1151,7 @@ async function viewSettings() {
     h('div', { class: 'sect' }, h('h3', {}, 'Models for tasks'),
       h('div', { class: 'faint', style: { marginBottom: '8px' } }, 'Pick a model for each kind of work. They show up as one-click chips at the top of the model picker, and “Auto” uses them too. Star models in the picker to pin them to the top.'),
       (() => { const box = h('div', { class: 'faint', dataset: { autoNow: '1' }, style: { marginBottom: '8px' } }); api('auto:preview').then((p) => { box.textContent = `Auto would use now: ${p.quick || 'nothing'} for quick questions, ${p.see || 'nothing'} for pictures, ${p.hard || 'nothing'} for hard questions${p.code && p.code !== p.hard ? `, ${p.code} for code` : ''}. It prefers what is loaded already.`; }).catch(() => {}); return box; })(),
-      ...[['coding', 'Coding'], ['writing', 'Writing'], ['vision', 'Looking at images'], ['fast', 'Quick answers'], ['hard', 'Hard questions']].map(([k, lbl]) => {
+      ...[['coding', 'Coding'], ['writing', 'Writing'], ['vision', 'Looking at images'], ['fast', 'Quick answers'], ['hard', 'Hard questions'], ['goal', 'Goals']].map(([k, lbl]) => {
         const sel = h('select', { style: { minWidth: '240px' }, onchange: async () => { const tm = { ...(S.settings.taskModels || {}) }; if (sel.value) tm[k] = sel.value; else delete tm[k]; await set({ taskModels: tm }); } }, h('option', { value: '' }, 'Not set'));
         chatModels().forEach((m) => sel.append(h('option', { value: m.name, selected: (s.taskModels || {})[k] === m.name }, m.display)));
         return row(lbl, '', sel);

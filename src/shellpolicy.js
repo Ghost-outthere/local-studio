@@ -4,7 +4,7 @@
 const path = require('path');
 const audit = require('./audit');
 
-const SHELL_TOOLS = new Set(['run_command', 'run_gpu_job', 'start_gpu_job']);
+const SHELL_TOOLS = new Set(['run_command', 'start_program', 'run_gpu_job', 'start_gpu_job']);
 const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 const inside = (root, p) => { const r = path.resolve(root).toLowerCase(), q = path.resolve(p).toLowerCase(); return q === r || q.startsWith(r + path.sep); };
 // ways a command can step out of a folder without naming a drive path

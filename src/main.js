@@ -26,7 +26,7 @@ const notes = require('./notes');
 const activity = require('./activity');
 const summary = require('./summary');
 const branch = require('./branch');
-const goals = require('./goals'), helpers = require('./helpers');
+const goals = require('./goals'), helpers = require('./helpers'), recipes = require('./recipes');
 const besttime = require('./besttime');
 const disk = require('./disk');
 const comfy = require('./comfy');
@@ -110,7 +110,7 @@ function createWindow() {
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/i.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:')) { e.preventDefault(); if (/^https?:/i.test(url)) shell.openExternal(url); } });
   win.on('close', (e) => {
-    if (!quitting && store.getSettings().trayMode && (scheduler.activeCount() > 0 || postqueue.pending() > 0 || remote.on() || goalrun.atWork().length)) { e.preventDefault(); win.hide(); }
+    if (!quitting && store.getSettings().trayMode && (scheduler.activeCount() > 0 || postqueue.pending() > 0 || remote.on() || goalrun.atWork().length || programs.running().length || goalsAsked() || autogoals.waiting().length)) { e.preventDefault(); win.hide(); }
   });
   if (process.argv.includes('--dev')) win.webContents.openDevTools({ mode: 'detach' });
 }
@@ -122,6 +122,7 @@ const trayMenu = () => [
   { label: `${postqueue.pending()} video(s) waiting to post${store.getSettings().queuePaused ? ' (paused)' : ''}`, enabled: false },
   { label: remote.on() ? 'Phone access is on' : 'Phone access is off', enabled: false },
   ...(goalrun.atWork().length ? [{ label: `${goalrun.atWork().length} goal(s) at work`, enabled: false }] : []),
+  ...(programs.running().length ? [{ label: `${programs.running().length} program(s) running`, enabled: false }] : []),
   { type: 'separator' },
   { label: 'Quit', click: () => { quitting = true; app.quit(); } },
 ];
@@ -181,13 +182,17 @@ function startRun(chat, without) {
 }
 // a goal goes on past a single reply, see goalrun.js
 const goalrun = require('./goalrun')({
-  runs, log, send: (ch, p) => send(ch, p), startRun, keepAwake: () => keepAwake(), useModel: (c, m) => useModel(c, m), preset: (c) => applyPresetIfNew(c),
+  runs, log, send: (ch, p) => send(ch, p), startRun, over: (chat) => autogoals.over(chat), keepAwake: () => keepAwake(), useModel: (c, m) => useModel(c, m), preset: (c) => applyPresetIfNew(c),
   tell: (chat, title, body, urgent) => {
     const data = { chatId: chat.id, urgent }; if (quietHeld('tasks', title, body, data)) return;
     remote.alert('tasks', title, body, data);
     if (Notification.isSupported() && (!win || !win.isVisible() || !win.isFocused())) { try { const n = new Notification({ title, body: chat.title, icon: appIcon() }); n.on('click', () => { showWin(); send('navigate', { chat: chat.id }); }); n.show(); } catch {} }
   },
 });
+
+// programs that keep running beside a chat, see programs.js
+const programs = require('./programs');
+programs.init({ log, tell: (chatId) => send('program:changed', { chatId }) });
 
 function askApproval(chat, req, signal) {
   if (allowed.get(chat.id)?.has(req.key) && !safemode.active()) return Promise.resolve('allow');
@@ -200,7 +205,11 @@ function askApproval(chat, req, signal) {
   });
 }
 
-async function runScheduled(s) {
+async function runScheduled(s, { manual, without } = {}) {
+  if (s.goal) { // it works in the background from here on, see autogoals.js
+    const r = await autogoals.add({ from: 'schedule', of: s.id, name: s.name, text: s.prompt, model: s.model, ...s.goal, manual, without }); if (r.error) taskOver(s.name, '', r.error);
+    return { chatId: r.chatId, error: r.error, goal: r.error ? 'failed' : r.waiting ? 'queued' : 'working' };
+  }
   const when = new Date().toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   const chat = store.createChat({ model: s.model, title: `${s.name} · ${when}`, scheduleId: s.id, system: s.system || '', library: s.library || [] });
   chat.messages.push({ id: store.uid(), role: 'user', content: s.prompt, ts: Date.now() });
@@ -234,6 +243,33 @@ async function runScheduled(s) {
   } catch {}
   return { chatId: chat.id, error };
 }
+
+// ---- goals that start by themselves ----
+let goalsUp = false;
+const autogoals = require('./autogoals');
+// a line in “Recent results”; the same chat has only one
+function taskOver(name, chatId, error, snippet = '') {
+  const st = store.getSettings(); store.setSettings({ digest: [{ id: store.uid(), name, chatId, ts: Date.now(), error: error || '', snippet: String(snippet).replace(/\s+/g, ' ').slice(0, 300), seen: false }, ...(st.digest || []).filter((x) => (chatId ? x.chatId !== chatId : x.chatId || x.name !== name || x.error !== error))].slice(0, 60) });
+  send('schedules:changed');
+}
+autogoals.init({
+  log, start: (o) => goalrun.calls['goal:start'](o), ready: () => !store.getSettings().tasksPaused && !safemode.active() && !goaltest.busy(), asks: (id) => [...pending.values()].some((p) => p.chatId === id),
+  over: (job, { chatId, state, why, error }) => {
+    if (job.from === 'schedule') scheduler.note(job.of, { chatId, state, error });
+    if (error && !chatId) { taskOver(job.name, '', error); activity.add('task', `“${job.name}” could not start: ${error}`); tellPc(`${job.name} could not start`, error, 'schedules'); remote.alert('tasks', `${job.name} could not start`, 'Open the app to see why.', { failed: true }); return; }
+    if (state === 'working') { activity.add('task', `Goal “${job.name}” started by itself`, chatId); send('schedules:changed'); return; }
+    const chat = store.getChat(chatId), last = chat?.messages.findLast((m) => m.role === 'assistant' && m.content);
+    if (chat && state !== 'stopped') taskOver(job.name, chatId, state === 'paused' ? error || 'It is paused. Open it to see why.' : '', why === 'ask' ? `Asks you: ${chat.goal.ask}` : last?.content);
+  },
+});
+
+// ---- which model is good at goals ----
+const goaltest = require('./goaltest');
+goaltest.init({
+  log, run: (o) => runAgent(o), models: async () => (await handlers.get('models:list')()).models, loaded: async () => (await handlers.get('models:ps')()).map((m) => m.name), unload: async (name) => { if (!backends.owns(name)) await handlers.get('models:unload')({ name }); }, // Colibri makes room by itself when an Ollama model needs it (turns.js)
+  changed: () => { send('goaltest:event', goaltest.state()); keepAwake(); },
+  over: (s) => { if (s.stopped) return; const n = s.models.length; activity.add('task', `Goal test finished for ${n} model${n === 1 ? '' : 's'}`); tellPc('The goal test is finished', 'See which of your models does best.', 'models'); remote.alert('tasks', 'The goal test is finished', 'See the result on your PC, under Models.'); autogoals.next().catch(() => {}); },
+});
 
 // ---------- IPC ----------
 const handlers = new Map(); // also what phone access calls, through its own short list
@@ -344,7 +380,7 @@ function buildBackup(keys) {
   const connectors = store.connectors().map((c) => keys ? c : { ...c, env: blank(c.env), headers: blank(c.headers) });
   const settings = { ...store.getSettings() };
   if (!keys) settings.colibriKey = '';
-  return { app: 'local-studio', version: 1, created: new Date().toISOString(), keysIncluded: !!keys, settings, chats, connectors, schedules: store.schedules(), memory: notes.memory.list(), prompts: notes.prompts.list(), helpers: helpers.list(), skills: skillDirs, characters: characters.pack() };
+  return { app: 'local-studio', version: 1, created: new Date().toISOString(), keysIncluded: !!keys, settings, chats, connectors, schedules: store.schedules(), memory: notes.memory.list(), prompts: notes.prompts.list(), helpers: helpers.list(), recipes: recipes.list(), skills: skillDirs, characters: characters.pack() };
 }
 handle('backup:export', async () => {
   const r = await dialog.showSaveDialog(win, { defaultPath: `local-studio-backup-${new Date().toISOString().slice(0, 10)}.json`, filters: [{ name: 'A. I. Studio backup', extensions: ['json'] }] });
@@ -528,6 +564,7 @@ handle('backup:import', async ({ withSettings }) => {
   const pt = new Set(notes.prompts.list().map((p) => p.title + '\n' + p.text));
   for (const p of (b.prompts || []).slice().reverse()) if (p && p.title && p.text && !pt.has(p.title + '\n' + p.text)) { notes.prompts.save({ title: p.title, text: p.text }); out.prompts++; }
   { const names = new Set(helpers.list().map((x) => x.name.toLowerCase())); for (const x of Array.isArray(b.helpers) ? b.helpers : []) if (x?.name && !names.has(String(x.name).toLowerCase())) try { helpers.save({ ...x, id: undefined }); } catch {} }
+  { const names = new Set(recipes.list().map((x) => x.name.toLowerCase())); for (const x of Array.isArray(b.recipes) ? b.recipes : []) if (x?.name && !names.has(String(x.name).toLowerCase())) try { recipes.save({ ...x, id: undefined }); } catch {} }
   for (const sk of b.skills || []) {
     const name = path.basename(String(sk.dir || ''));
     if (!name || name.startsWith('.')) continue;
@@ -877,7 +914,7 @@ handle('chats:update', ({ id, patch }) => {
   send('chats:changed');
   return c;
 });
-handle('chats:delete', ({ id }) => { runs.get(id)?.ac.abort(); goalrun.rest(id); galleryMod.keep(store.getChat(id)); store.deleteChat(id); allowed.delete(id); send('chats:changed', { deleted: id }); });
+handle('chats:delete', ({ id }) => { runs.get(id)?.ac.abort(); goalrun.rest(id); programs.forget(id); galleryMod.keep(store.getChat(id)); store.deleteChat(id); allowed.delete(id); send('chats:changed', { deleted: id }); });
 // deleted chats: kept for 30 days, then removed for good
 handle('chats:deleted', () => store.listDeleted());
 handle('chats:putBack', ({ id }) => { const c = store.putBack(id); if (!c) throw new Error('That chat is no longer in Recently deleted.'); galleryMod.meta(true); send('chats:changed'); return { id: c.id, title: c.title }; });
@@ -1126,6 +1163,24 @@ handle('chat:truncate', ({ chatId, index }) => {
 });
 handle('chat:running', () => [...runs.keys()]);
 for (const [name, fn] of Object.entries(goalrun.calls)) handle(name, fn);
+handle('goaltest:get', () => goaltest.view());
+handle('goaltest:start', ({ models }) => {
+  if (safemode.active()) throw new Error('Safe mode is on, so every command would have to ask you. Switch it off first.'); if (goalrun.busy()) throw new Error('A goal is at work. Wait until it is done, or pause it.');
+  return goaltest.start(models);
+});
+handle('goaltest:stop', () => goaltest.stop());
+handle('goaltest:forget', ({ model }) => goaltest.forget(String(model)));
+// the plan goes to “Auto”, the rest to the helpers. A helper with the same model as the plan just takes the one of the chat
+handle('goaltest:use', () => {
+  const s = goaltest.suggest(); if (!s.plan) throw new Error('There is no suggestion yet.'); store.setSettings({ taskModels: { ...(store.getSettings().taskModels || {}), goal: s.plan.name } });
+  const set = []; for (const [role, id] of [['code', 'coder'], ['review', 'reviewer']]) { const r = helpers.list().find((x) => x.id === id); if (r && s[role]) { helpers.save({ ...r, model: s[role].name === s.plan.name ? '' : s[role].name }); set.push(r.name); } }
+  return { goal: s.plan.name, helpers: set, settings: store.getSettings() };
+});
+handle('program:list', ({ chatId }) => programs.list(chatId ? String(chatId) : ''));
+handle('program:output', ({ id }) => programs.out(id));
+handle('program:stop', ({ id }) => programs.stop(id));
+handle('program:again', ({ id }) => programs.again(id));
+handle('program:clear', ({ chatId }) => programs.clear(chatId));
 handle('tool:answer', ({ id, decision }) => {
   const p = pending.get(id);
   if (!p) return;
@@ -1187,6 +1242,7 @@ handle('pause:set', ({ queue, tasks, minutes }) => {
   log('INFO', `paused: posts ${p.queue ? 'held' : 'running'}, scheduled tasks ${p.tasks ? 'held' : 'running'}`);
   send('queue:changed'); send('schedules:changed');
   if (queue === false) postqueue.tick().catch(() => {});
+  if (tasks === false) autogoals.next().catch(() => {});
   return p;
 });
 // a pause with a length: put everything back when it is up (also after the app was closed meanwhile)
@@ -1197,7 +1253,7 @@ function pauseCheck(now = Date.now()) {
   activity.add('pause', 'The pause ended: posting and scheduled tasks are running again');
   log('INFO', 'paused: the timed pause ended, everything is running');
   send('queue:changed'); send('schedules:changed');
-  postqueue.tick().catch(() => {});
+  postqueue.tick().catch(() => {}); autogoals.next().catch(() => {});
   return true;
 }
 handle('connectors:toggle', ({ id, enabled }) => {
@@ -1359,10 +1415,10 @@ handle('voice:transcribe', ({ wav, engine }) => voice.transcribe({ wav, engine: 
 
 // schedules
 handle('schedules:list', () => scheduler.list());
-handle('schedules:save', ({ schedule }) => scheduler.save(schedule));
-handle('schedules:delete', ({ id }) => scheduler.remove(id));
-handle('schedules:toggle', ({ id, enabled }) => scheduler.setEnabled(id, enabled));
-handle('schedules:run', ({ id }) => { scheduler.execute(id, true); return true; });
+handle('schedules:save', ({ schedule }) => scheduler.save(schedule.goal ? { ...schedule, goal: autogoals.settle(schedule.goal) } : schedule));
+handle('schedules:delete', ({ id }) => { autogoals.forget(id); return scheduler.remove(id); });
+handle('schedules:toggle', ({ id, enabled }) => { if (!enabled) autogoals.forget(id); return scheduler.setEnabled(id, enabled); });
+handle('schedules:run', ({ id, without }) => { scheduler.execute(id, true, { without }); return true; });
 
 // ---------- post queue ----------
 handle('queue:list', () => postqueue.list());
@@ -1454,29 +1510,36 @@ handle('jobs:stats', ({ days } = {}) => require('./stats').build({ history: requ
 // ---- watch folders: a new file in a folder queues a template with {file} filled in ----
 const watchMod = require('./watch'), paramsMod = require('./params');
 const watchList = () => store.getSettings().watchRules || [];
-handle('watch:list', () => watchList().map((r) => { const t = tplList().find((x) => x.id === r.tpl); return { ...r, tplName: t ? t.name : '(deleted template)', ok: !!t }; }));
+const goalsAsked = () => watchList().some((r) => r.on && r.goal);
+handle('watch:list', () => watchList().map((r) => { if (r.goal) return { ...r, tplName: r.goal.name, ok: true, waiting: autogoals.waiting().filter((j) => j.of === r.id).length }; const t = tplList().find((x) => x.id === r.tpl); return { ...r, tplName: t ? t.name : '(deleted template)', ok: !!t }; }));
 handle('watch:pickDir', async () => { const r = await dialog.showOpenDialog(win, { title: 'Choose the folder to watch', properties: ['openDirectory'] }); return r.canceled ? null : r.filePaths[0]; });
-handle('watch:save', ({ id, tpl, dir, exts, settle, on }) => {
-  const t = tplList().find((x) => x.id === tpl); if (!t) throw new Error('Choose a job template.');
-  const blanks = paramsMod.names(t.command);
+handle('watch:save', ({ id, tpl, dir, exts, settle, on, goal }) => {
+  if (goal) {
+    if (!String(goal.text || '').trim()) throw new Error('Say what is to be done with each new file.'); if (!goal.model) throw new Error('Choose a model.');
+    goal = { name: String(goal.name || '').trim().slice(0, 60) || store.oneLine(goal.text).slice(0, 40), text: String(goal.text).trim().slice(0, 6000), model: String(goal.model), set: goal };
+  }
+  const t = goal || tplList().find((x) => x.id === tpl); if (!t) throw new Error('Choose a job template.');
+  const blanks = goal ? ['file'] : paramsMod.names(t.command);
   if (!blanks.includes('file')) throw new Error(`“${t.name}” has no {file} blank. Put {file} in its command where the file goes, for example python clip.py --in "{file}".`);
   const other = blanks.filter((n) => n !== 'file' && !(t.last || {})[n]);
   if (other.length) throw new Error(`“${t.name}” also needs ${other.map((n) => '{' + n + '}').join(', ')}. Run it once from Job templates so it remembers the value.`);
   dir = String(dir || '').trim(); let st; try { st = fs.statSync(dir); } catch {}
   if (!st || !st.isDirectory()) throw new Error('That folder does not exist.');
-  const before = watchList().find((x) => x.id === id), r = watchMod.clean({ id, tpl, dir, exts, settle, on });
+  if (goal) { const { set, ...rest } = goal; goal = { ...rest, ...autogoals.settle(set, dir) }; }
+  const before = watchList().find((x) => x.id === id), r = watchMod.clean({ id, tpl, dir, exts, settle, on, goal });
   store.setSettings({ watchRules: [...watchList().filter((x) => x.id !== r.id), r] });
   if (!before || before.dir !== r.dir || (!before.on && r.on)) watchMod.baseline(r);
-  send('gpu:changed'); return r;
+  send('gpu:changed'); send('schedules:changed'); return r;
 });
-handle('watch:delete', ({ id }) => { watchMod.forget(id); store.setSettings({ watchRules: watchList().filter((x) => x.id !== id) }); send('gpu:changed'); return true; });
+handle('watch:delete', ({ id }) => { watchMod.forget(id); autogoals.forget(id); store.setSettings({ watchRules: watchList().filter((x) => x.id !== id) }); send('gpu:changed'); send('schedules:changed'); return true; });
 handle('watch:toggle', ({ id, on }) => {
   const r = watchList().find((x) => x.id === id); if (!r) throw new Error('That watch rule is gone.');
   if (on && !r.dir) throw new Error('Choose the folder to watch first.');
   const next = { ...r, on: !!on }; delete next.error;
   store.setSettings({ watchRules: watchList().map((x) => (x.id === id ? next : x)) });
   if (on && !r.on) watchMod.baseline(next); // files that arrived while it was off are not queued
-  send('gpu:changed'); return true;
+  if (!on) autogoals.forget(id);
+  send('gpu:changed'); send('schedules:changed'); return true;
 });
 // look at every watched folder once; returns what was queued
 function watchTick() {
@@ -1484,6 +1547,7 @@ function watchTick() {
   const rules = watchList(); if (!rules.some((r) => r.on)) return { queued: [], problems: [] };
   const { hits, problems } = watchMod.scan(rules), queued = [], errs = new Map();
   for (const h of hits) {
+    if (h.rule.goal) { const { name, text, model, folder, minutes, allow } = h.rule.goal; queued.push({ rule: h.rule.id, file: h.file, goal: name }); activity.add('task', `Watch folder: ${h.name} is there for “${name}”`); autogoals.add({ from: 'watch', of: h.rule.id, name, text, model, folder, minutes, allow, file: h.file }).then((r) => { if (r.error) taskOver(name, '', `${h.name}: ${r.error}`); send('schedules:changed'); }).catch((e) => log('WARN', 'watch folder: ' + (e.message || e))); continue; }
     const t = tplList().find((x) => x.id === h.rule.tpl);
     if (!t) { errs.set(h.rule.id, 'Its job template was deleted.'); continue; }
     try { handlers.get('jobtpl:run')({ id: t.id, values: { file: h.file }, show: { file: h.name } }); queued.push({ rule: h.rule.id, file: h.file, template: t.name }); activity.add('task', `Watch folder: queued “${t.name}” for ${h.name}`); log('INFO', `watch folder: queued "${t.name}" for ${h.file}`); }
@@ -1572,6 +1636,12 @@ async function askModel(prompt, { model = 'auto', schema, images = [], signal, n
   } finally { seat.rest(); }
 }
 motion.init({ ask: askModel, facts: autoFacts, log });
+// a model that can see, for one that cannot (pages.js). None that is too large for this PC is loaded for that
+require('./pages').init({ ask: async (prompt, o) => {
+  if (process.env.LS_TEST && !process.env.LS_EYES) return null; // a test copy loads no model beside those of the user
+  const facts = await autoFacts(); let name = ''; try { name = automodel.choose({ messages: [{ role: 'user', content: 'What is this?', images: ['x'] }] }, facts).name; } catch {}
+  const m = facts.models.find((x) => x.name === name); return m?.vision && !['nofit', 'heavy'].includes(m.fit) ? askModel(prompt, { ...o, model: name }) : null;
+} });
 // ---- the best moments of a long video ----
 const moments = require('./moments');
 const publicMoments = (m) => m && { secs: m.secs, clipped: m.clipped, silent: m.silent, failed: m.failed, spoken: m.spoken, list: m.list };
@@ -1983,7 +2053,7 @@ handle('queue:draft', async ({ model, about, targets }) => {
 let awake = null;
 // A sleeping PC cannot be reached, so while phone access is on it can be asked to stay awake.
 function keepAwake() {
-  const want = (remote.on() && store.getSettings().remoteAwake !== false) || goalrun.busy(); // nor may it fall asleep in the middle of a goal
+  const want = (remote.on() && store.getSettings().remoteAwake !== false) || goalrun.busy() || goaltest.busy(); // nor may it fall asleep in the middle of a goal
   if (want && awake === null) awake = powerSaveBlocker.start('prevent-app-suspension');
   else if (!want && awake !== null) { powerSaveBlocker.stop(awake); awake = null; }
 }
@@ -2052,9 +2122,10 @@ app.whenReady().then(() => {
   if (process.argv.includes('--hidden')) win.once('ready-to-show', () => win.hide());
   gpu.onChange(() => send('gpu:changed'));
   jobs.init({ chatRunning: (id) => runs.has(id), onChange: () => send('gpu:changed'), onFinish: jobFinished, onStall: jobStalled });
-  if (!process.env.LS_TEST) { setInterval(idleCheck, 30000); setInterval(() => jobs.tick(), 30000); setInterval(() => guardCheck().catch(() => {}), 15000); setInterval(() => { try { watchTick(); } catch (e) { log('WARN', 'watch: ' + (e.message || e)); } }, 30000); }
+  if (!process.env.LS_TEST) { setInterval(idleCheck, 30000); setInterval(() => jobs.tick(), 30000); setInterval(() => guardCheck().catch(() => {}), 15000); setInterval(() => { try { watchTick(); } catch (e) { log('WARN', 'watch: ' + (e.message || e)); } if (goalsUp) autogoals.next().catch(() => {}); }, 30000); }
   try { jobs.tick(); jobs.resumeInterrupted(); } catch (e) { log('WARN', 'jobs: ' + (e.message || e)); }
-  if (!process.env.LS_TEST) setTimeout(() => { try { goalrun.wake(); } catch (e) { log('WARN', 'goals: ' + (e.message || e)); } }, 15000);
+  programs.leftovers().then((n) => { if (n) log('WARN', `${n} program(s) from before a crash closed`); }).catch(() => {});
+  if (!process.env.LS_TEST) setTimeout(() => { try { goalrun.wake(); } catch (e) { log('WARN', 'goals: ' + (e.message || e)); } goalsUp = true; }, 15000); // those that were at work go on before a new one starts
   if (app.isPackaged || process.env.LS_BOOT_TEST) {
     try {
       const b = safety.bootStart(app.getVersion());
@@ -2073,5 +2144,5 @@ app.whenReady().then(() => {
   if (!process.env.LS_TEST) { setTimeout(backupCheck, 60000); setInterval(backupCheck, 3600000); setTimeout(backupWatch, 120000); setInterval(backupWatch, 3600000); setInterval(summaryCheck, 60000); setInterval(morningCheck, 60000); setTimeout(diskCheck, 30000); setInterval(diskCheck, 10 * 60000); setTimeout(tsCheck, 45000); setInterval(tsCheck, 30 * 60000); setTimeout(pauseCheck, 5000); setInterval(pauseCheck, 30000); }
   if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs, allowed, backupNow, backupCheck, summaryCheck, morningCheck, diskCheck, diskState, tsCheck, pauseCheck, backupWatch, backupHealth, watchTick, guardCheck, setGuardControl: (f) => { guardControl = f; }, setTakeKey: (f) => { takeKey = f; }, askScreen, trayMenu, goalrun, safety, safetyTest: T_SAFE, offerRollback, diagBuild });
 });
-app.on('before-quit', () => { quitting = true; try { for (const p of jobs.pausedList()) if (p.pid) guardMod.controlSync('resume', p.pid); } catch {} try { safety.bootHealthy(); } catch {} activity.flush(); scheduler.stop(); postqueue.stop(); mcp.closeAll(); for (const r of runs.values()) r.ac.abort('quit'); gpu.quit(); });
-app.on('window-all-closed', () => { if (quitting || (scheduler.activeCount() === 0 && postqueue.pending() === 0 && !remote.on() && !goalrun.atWork().length) || !store.getSettings().trayMode) app.quit(); });
+app.on('before-quit', () => { quitting = true; goaltest.stop(); programs.quit(); try { for (const p of jobs.pausedList()) if (p.pid) guardMod.controlSync('resume', p.pid); } catch {} try { safety.bootHealthy(); } catch {} activity.flush(); scheduler.stop(); postqueue.stop(); mcp.closeAll(); for (const r of runs.values()) r.ac.abort('quit'); gpu.quit(); });
+app.on('window-all-closed', () => { if (quitting || (scheduler.activeCount() === 0 && postqueue.pending() === 0 && !remote.on() && !goalrun.atWork().length && !programs.running().length && !goalsAsked() && !autogoals.waiting().length) || !store.getSettings().trayMode) app.quit(); });

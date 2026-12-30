@@ -679,12 +679,16 @@ const stopChat = () => api('chat:stop', { chatId: S.chat.id });
 // ---------- a goal ----------
 const goalOpen = {}; // chatId -> whether its plan is unfolded
 const goalTools = async () => (await api('connectors:list').catch(() => [])).filter((c) => c.enabled && !['files', 'shell', 'social'].includes(c.id)).map((c) => ({ id: c.id, name: c.name }));
+const progs = {}, progOpen = {}; // chatId -> its programs that keep running, and whether their list is unfolded
+async function loadPrograms(id) { progs[id] = await api('program:list', { chatId: id }).catch(() => []); if (C.of === id) renderGoal(); }
 function renderGoal() {
-  if (!C.goal || !S.chat) return; const chat = S.chat, g = chat.goal, id = chat.id; clear(C.goal); if (!g) return;
+  if (!C.goal || !S.chat) return; const chat = S.chat, g = chat.goal, id = chat.id; clear(C.goal);
+  if (!progs[id]) loadPrograms(id); else if (progs[id].length) C.goal.append(Goals.programs(progs[id], { open: progOpen[id] ?? false, onOpen: (v) => { progOpen[id] = v; renderGoal(); }, visit: (url) => api('app:openExternal', { url }), stop: (p) => api('program:stop', { id: p.id }), again: (p) => api('program:again', { id: p.id }), clear: () => api('program:clear', { chatId: id }), output: async (p) => Goals.printed(await api('program:output', { id: p.id })) }));
+  if (!g) return;
   const names = g.allow.tools.map((t) => (goalOpen.names || []).find((c) => c.id === t)?.name || t);
   if (g.allow.tools.length && !goalOpen.names) goalTools().then((l) => { goalOpen.names = l; if (C.of === id) renderGoal(); });
   const old = $('.goalsteps', C.goal)?.scrollTop;
-  C.goal.append(Goals.plan(g, { open: goalOpen[id] ?? true, onOpen: (v) => { goalOpen[id] = v; renderGoal(); }, folder: chat.project ? chat.project.split(/[\\/]/).pop() : '', names, act: (name) => (name === 'stop' ? stopGoal(id) : api('goal:' + name, { chatId: id })), change: () => changeGoal(chat), changed: g.turns.length > 0 && !g.undone, undo: () => undoGoal(chat) }));
+  C.goal.prepend(Goals.plan(g, { open: goalOpen[id] ?? true, onOpen: (v) => { goalOpen[id] = v; renderGoal(); }, folder: chat.project ? chat.project.split(/[\\/]/).pop() : '', names, act: (name) => (name === 'stop' ? stopGoal(id) : api('goal:' + name, { chatId: id })), change: () => changeGoal(chat), changed: g.turns.length > 0 && !g.undone, undo: () => undoGoal(chat), edits: true, learn: (name, l) => (name === 'edit' ? recipeEditor(l, (change) => api('recipe:keep', { chatId: id, change })) : api('recipe:' + name, { chatId: id })) }));
   if (old) { const s = $('.goalsteps', C.goal); if (s) s.scrollTop = old; }
 }
 async function stopGoal(id) { if (await confirmBox('Stop this goal for good?', 'What it made stays. To go on later, pause it instead.', 'Stop it')) await api('goal:stop', { chatId: id }); }
@@ -702,7 +706,7 @@ async function goalModal(text) {
   if (!modelOf(chat)) { toast('Choose a model first.', 'err'); return openModelPicker(C.modelBtn, { current: '', onPick: setModel }); }
   const m = modelByName(modelOf(chat)); if (m && m.tools === false) return toast(`${m.display} cannot use tools, and a goal needs them. Choose another model.`, 'err');
   const tools = goalOpen.names = await goalTools(); if (C.of !== id) return;
-  Goals.start({ text, folder: chat.project || '', pick: () => api('pick:folder', { title: 'Choose the folder this goal may work in' }), tools, model: chat.auto ? 'Auto' : m?.display, start: async (o) => {
+  Goals.start({ text, folder: chat.project || '', pick: () => api('pick:folder', { title: 'Choose the folder this goal may work in' }), match: (t) => api('recipe:match', { text: t }), tools, model: chat.auto ? 'Auto' : m?.display, start: async (o) => {
     const x = held(id), images = x.attach.map((a) => a.b64), files = x.files; goalOpen[id] = true;
     const r = await api('goal:start', { chatId: id, model: modelOf(chat), ...o, images, files }).catch((e) => { throw new Error(cleanErr(e)); });
     x.attach = []; x.files = []; reword(id, () => ''); if (C.of === id) { S.chat.goal = r.goal; renderAttachments(); await reloadChat(id); C.stick = true; toBottom(); } refreshChats();
@@ -957,6 +961,7 @@ function toolCard(tc, res, live, active) {
     h('summary', {}, icon('tool', 14), h('span', { class: 'nm' }, prettyTool(tc.name)), h('span', { class: 'ar' }, argPreview(tc.args)), h('span', { class: 'pill ' + pill[0] }, pill[1])),
     h('div', { class: 'lbl' }, 'Arguments'), h('pre', {}, JSON.stringify(tc.args || {}, null, 2)));
   if (res) d.append(h('div', { class: 'lbl' }, 'Result'), h('pre', {}, res.content || '(empty)'));
+  if (res?.shot && res.images?.length) d.append(h('div', { class: 'lbl' }, 'What it looked like'), h('div', { class: 'shots', dataset: { shots: String(res.images.length) } }, res.images.map((b, i) => h('img', { src: 'data:image/jpeg;base64,' + b, alt: i ? 'As on a phone' : 'As on a wide screen', loading: 'lazy' }))));
   if (res?.helper?.calls?.length) d.append(h('div', { class: 'lbl' }, `What ${res.helper.name} did, in ${Math.max(1, Math.round(res.helper.ms / 1000))} s`), h('ol', { class: 'helpercalls', dataset: { helperCalls: '1' } }, res.helper.calls.map((c) => h('li', { class: c.status === 'done' ? '' : 'bad' }, prettyTool(c.name), c.what ? h('span', { class: 'faint' }, ' ' + c.what) : null))));
   const undoRow = res?.undo || res?.undoGroup ? (() => {
     const same = (S.chat?.messages || []).filter((m) => m.role === 'tool' && (m.undo || m.undoGroup) && m.turn && m.turn === res.turn);
@@ -977,7 +982,7 @@ function renderMsg(m, i, results, isLastAsst) {
       shown.length ? h('div', { class: 'imgs' }, shown.map((u) => h('img', { src: u }))) : null,
       m.source ? (() => { const im = h('img', { alt: 'The picture being worked on', dataset: { sourcePic: m.source } }); api('gallery:thumb', { file: m.source }).then((u) => { if (u) im.src = u; else im.remove(); }).catch(() => im.remove()); return h('div', { class: 'imgs' }, im); })() : null,
       m.imageRequest ? h('div', { class: 'chips', style: { justifyContent: 'flex-end', marginBottom: '4px' } }, h('span', { class: 'pill acc' }, icon('image', 11), m.videoRequest ? 'video request' : 'image request')) : null,
-      m.goal ? h('div', { class: 'chips', style: { justifyContent: 'flex-end', marginBottom: '4px' } }, h('span', { class: 'pill acc' }, icon('target', 11), 'goal')) : null,
+      m.goal ? h('div', { class: 'chips', style: { justifyContent: 'flex-end', marginBottom: '4px' } }, h('span', { class: 'pill acc' }, icon('target', 11), 'goal'), (m.recipe || []).map((r) => h('span', { class: 'pill', dataset: { usedRecipe: r.id }, title: r.text.map((t) => '- ' + t).join('\n') }, icon('bulb', 11), `with “${r.name}”`))) : null,
       m.files?.length ? h('div', { class: 'chips', style: { justifyContent: 'flex-end', marginBottom: '4px' } }, msgFileChips(m.files)) : null,
       m.skills?.length ? h('div', { class: 'chips', style: { justifyContent: 'flex-end', marginBottom: '4px' } }, m.skills.map((s) => h('span', { class: 'pill acc' }, icon('sparkles', 11), s))) : null,
       m.content ? h('div', { class: 'bubble' }, m.content) : null,

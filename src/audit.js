@@ -28,7 +28,7 @@ const RISKY = [
 
 function flagOf(e) {
   const why = new Set();
-  if (e.tool === 'run_command' || e.tool === 'run_gpu_job' || e.tool === 'start_gpu_job') {
+  if (/^(run_command|start_program|run_gpu_job|start_gpu_job)$/.test(e.tool)) {
     const cmd = String(e.args?.command || '');
     for (const [re, label] of RISKY) if (re.test(cmd)) why.add(label);
     if (require('./secrets').command(e.args)) why.add('touches keys or passwords');
@@ -86,7 +86,7 @@ function list({ limit = 200, filter = 'all', q = '', since = 0 } = {}) {
   let rows = readAll().reverse();
   if (since) rows = rows.filter((r) => r.t > since);
   if (filter === 'flagged') rows = rows.filter((r) => r.flag);
-  else if (filter === 'shell') rows = rows.filter((r) => /^(run_command|run_gpu_job|start_gpu_job)$/.test(r.tool));
+  else if (filter === 'shell') rows = rows.filter((r) => /^(run_command|start_program|program_output|run_gpu_job|start_gpu_job)$/.test(r.tool));
   else if (filter === 'files') rows = rows.filter((r) => /^(write_file|edit_file|read_file|list_dir|search_text)$/.test(r.tool));
   else if (filter === 'denied') rows = rows.filter((r) => r.decision === 'deny');
   const needle = String(q || '').toLowerCase();

@@ -1,7 +1,7 @@
 // Tool registry: built-in connectors, user MCP connectors, plugin connectors, and skills loader.
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 const store = require('./store');
 const mcp = require('./mcp');
 const skills = require('./skills');
@@ -10,13 +10,15 @@ const textfile = require('./textfile');
 const { asksHelper, fileNames } = require('./named');
 const secrets = require('./secrets');
 
+// curl is another command in Windows PowerShell, one that knows none of curl's options and asks questions nobody answers. Windows has the real one too
+const realCurl = (c) => (/(?:^|[\s;|&({])curl\s/i.test(c) && !/\s-(?:uri|usebasicparsing|method|outfile|infile|body|headers\s+@)/i.test(c) ? 'Remove-Item Alias:curl -Force -ErrorAction Ignore; ' + c : c);
 const runShell = ({ command, cwd, seconds = 60 }, { signal } = {}) => new Promise((resolve) => {
-  const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { cwd: path.resolve(process.env.USERPROFILE, String(cwd || '')), windowsHide: true });
+  const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', realCurl(String(command))], { cwd: path.resolve(process.env.USERPROFILE, String(cwd || '')), windowsHide: true });
   let out = '';
   const add = (d) => { out += d.toString(); if (out.length > 60000) out = out.slice(-60000); };
   ps.stdout.on('data', add); ps.stderr.on('data', add);
-  const kill = () => { try { ps.kill(); } catch {} };
-  const t = setTimeout(() => { kill(); out += `\n[timed out after ${seconds}s]`; }, seconds * 1000);
+  const kill = () => { execFile('taskkill', ['/F', '/T', '/PID', String(ps.pid)], { windowsHide: true, timeout: 8000 }, () => { try { ps.kill(); } catch {} }); }; // with what it started: a server would hold on to the output, and the reply would wait for it forever
+  const t = setTimeout(() => { kill(); out += `\n[timed out after ${seconds}s. For something that keeps running or takes longer use start_program]`; }, seconds * 1000);
   signal?.addEventListener('abort', kill, { once: true });
   ps.on('close', (code) => { clearTimeout(t); resolve(clip(out) + `\n[exit ${code}]`); });
   ps.on('error', (e) => { clearTimeout(t); resolve('Error: ' + e.message); });
@@ -65,6 +67,7 @@ function attached(chat, p) {
 const ADDING = /^\s*(append|prepend)/i, ADDS = /\b(?:add|append|prepend|insert|put|include|note|enter|jot|write)\b/i;
 const TOP = /\b(?:at|to|on|in) the (?:very )?(?:top|beginning|start|front)\b|\bas (?:the |its |a )?(?:first line|title|heading)\b/i, END = /\b(?:at|to) the (?:very )?(?:end|bottom)\b|\bas (?:the |its )?last line\b/i;
 const REWORK = /\b(?:translat|summari[sz]|short|longer|better|clearer|nicer|fix|correct|improv|polish|sort|convert|format|reformat|re-?writ|re-?word|rephras|simplif|expand|extend|clean|proofread|chang|edit|updat|delet|remov|replac)\w*/i; // for these it has to know the text
+const RIGHT = /\bput\b(?=(?:[^.!?\n]|\.(?=\w)){1,60}\b(?:right|straight|in order)\b)/gi; // “put span.js right” adds nothing: it is such a job too
 const KEPT = /^Error: “(.+?)” exists already, and this content would replace all that is in it/;
 const newest = (chat) => (chat?.messages || []).findLast((m) => m.role === 'user')?.content || '';
 // the file that would lose what is in it, or null
@@ -86,8 +89,8 @@ function thrownAway(args, chat) {
     const c = m.role === 'tool' && calls.get(m.callId), t = c && c.name.split('__').pop(); if (told(m)) return true; if (t !== 'read_file' && t !== 'write_file') return false;
     try { return m.status === 'done' && safePath(c.args?.path, chat) === it.abs && (t === 'read_file' || !ADDING.test(c.args?.mode || '')); } catch { return false; }
   });
-  const q = newest(chat), adds = ADDS.test(q.replace(/\bwrite\b/gi, '')), reads = (ms[now]?.tool_calls || []).some((c) => { try { return /read_file$/.test(c.name) && safePath(c.args?.path, chat) === it.abs; } catch { return false; } }); // read in the same step: it does not know the text yet
-  if (/^\s*replace/i.test(args.mode || '') && (seen ? !adds || ms.slice(ms.findLastIndex((m) => m.role === 'user'), now).some(told) : !adds && !reads && (!REWORK.test(q) || q.includes(String(args.content).trim())))) return ''; // told once is enough: a file can also be written anew and get something added
+  const q = newest(chat), adds = ADDS.test(q.replace(/\bwrite\b/gi, '').replace(RIGHT, '')), reads = (ms[now]?.tool_calls || []).some((c) => { try { return /read_file$/.test(c.name) && safePath(c.args?.path, chat) === it.abs; } catch { return false; } }); // read in the same step: it does not know the text yet
+  if (/^\s*replace/i.test(args.mode || '') && (seen ? !adds || ms.slice(ms.findLastIndex((m) => m.role === 'user'), now).some(told) : !adds && !reads && ((!REWORK.test(q) && q.search(RIGHT) < 0) || q.includes(String(args.content).trim())))) return ''; // told once is enough: a file can also be written anew and get something added
   return `${it.says}. Nothing was saved yet. This is in the file now:\n\n${clip(it.file.text, 1500)}\n\nCall write_file again now, do not answer yet: with mode "append" to add your text at the end, "prepend" to add it at the beginning, or with the whole new text of the file to put it anywhere else. Only if all of it is to be replaced: mode "replace", with the whole new text written out.`;
 }
 // For reading or changing something that has to be there: what is there instead helps a model more than Windows' own words
@@ -286,6 +289,16 @@ const BUILTIN = {
         },
       },
       {
+        name: 'look_at_page', risk: 'read', description: 'Open a web page as a visitor sees it and look at it: an HTML file in the folder, or the address of a server on this PC (http://localhost:…). Shows you pictures of it, as on a wide screen and on a phone, and says what is broken: missing pictures, errors in scripts, text on other text.',
+        parameters: { type: 'object', properties: { page: { type: 'string', description: 'The HTML file, or an address that begins with http://localhost' } }, required: ['page'] },
+        run: async ({ page, path: p, url }, ctx) => {
+          const pages = require('./pages'), at = String(page || url || p || '').trim(), web = /^https?:/i.test(at); if (web && !pages.isLocal(at)) return 'Only pages on this PC can be looked at like this. For a page on the internet use web_fetch.';
+          const abs = web ? '' : mustBe(at, ctx?.chat); if (abs && !pages.isPage(abs)) return 'That is not an HTML file. Read it with read_file.';
+          const r = await pages.open({ url: web ? at : '', file: abs, root: abs && filesRoots(ctx?.chat).find((x) => !path.relative(x, abs).startsWith('..')), web: !!ctx?.web && !!ctx?.chat?.goal?.allow?.tools?.includes('web') }, { signal: ctx?.signal });
+          return { text: `${web ? at : path.basename(abs)}, opened as in a browser.\n${pages.words(r)}`, images: pages.pictures(r), shot: true };
+        },
+      },
+      {
         name: 'read_file', risk: 'read', description: 'Read a text file from the disk (60 KB at a time; set start to continue). Files attached to the chat are not there: their text is already in the message. A picture file (png, jpg, webp) is shown to you if you can see pictures.',
         parameters: { type: 'object', properties: { path: { type: 'string' }, start: { type: 'integer', description: 'Byte to start from, default 0' } }, required: ['path'] },
         run: async ({ path: p, start }, ctx) => {
@@ -446,6 +459,16 @@ const BUILTIN = {
         return saved ? { text, undoGroup: saved.group, undoCount: saved.count } : text;
       },
     }, {
+      name: 'start_program', risk: 'act', check: secrets.command,
+      description: 'Start a program that keeps running beside the chat, such as a small web server, an app you want to try out, or a build that takes longer than a minute. Returns what it printed first and the address it answers at. run_command waits for the end instead, so never use that for a server.',
+      parameters: { type: 'object', properties: { command: { type: 'string', description: 'The PowerShell command that runs it, such as node server.js or npm run dev. No Start-Process.' }, name: { type: 'string', description: 'A short name for it' }, wait_for: { type: 'string', description: 'Words it prints when it is ready (optional)' }, cwd: { type: 'string', description: 'Working directory (optional)' } }, required: ['command'] },
+      run: (args, ctx) => require('./programs').start(args, ctx),
+    }, {
+      name: 'program_output', risk: 'read', free: true, // the user said yes to the program itself
+      description: 'See what a program started with start_program has printed since you last looked and whether it still runs. With wait it waits up to that many seconds for its end, with stop: true it is stopped.',
+      parameters: { type: 'object', properties: { program: { type: 'integer', description: 'Its number' }, wait: { type: 'integer', description: 'Seconds to wait for it to end, up to 600' }, wait_for: { type: 'string', description: 'Or wait until it prints these words' }, stop: { type: 'boolean' } }, required: ['program'] },
+      run: (args, ctx) => require('./programs').output(args, ctx),
+    }, {
       name: 'run_gpu_job', risk: 'act', check: secrets.command,
       description: 'Run a long PowerShell job that needs the graphics card for ComfyUI (making pictures or video clips). The card is shared with the chat model, so A. I. Studio first unloads the chat model (Colibri), starts ComfyUI, runs your command, closes ComfyUI, and the chat model reloads by itself before your next step. Put the whole batch in ONE command (for example every shot of an episode), because each switch costs a minute or two. Use this instead of run_command for anything that uses ComfyUI. Do not start or stop Colibri or ComfyUI yourself.',
       parameters: { type: 'object', properties: { command: { type: 'string', description: 'The PowerShell command for the whole job' }, cwd: { type: 'string', description: 'Working directory (optional)' }, start_comfyui: { type: 'boolean', description: 'Start ComfyUI first (default true). Use false if the command starts its own ComfyUI.' }, minutes: { type: 'number', description: 'Longest it may run, default 60, at most 240' } }, required: ['command'] },
@@ -553,7 +576,7 @@ async function build({ chat, warn = () => {}, only, without = [] }) {
       for (const t of BUILTIN[c.id].tools) {
         if (t.when && !asked.has(t.when)) asked.set(t.when, await t.when(chat));
         if (t.when && !asked.get(t.when)) continue;
-        add(`${c.id}__${t.name}`, t, { connectorId: c.id, connectorName: c.name, tool: t.name, risk: t.risk, approval: c.approval, run: t.run, fill: t.fill, check: t.check, shows: t.shows });
+        add(`${c.id}__${t.name}`, t, { connectorId: c.id, connectorName: c.name, tool: t.name, risk: t.risk, approval: t.free ? 'auto' : c.approval, run: t.run, fill: t.fill, check: t.check, shows: t.shows });
       }
     } else {
       for (const t of c._tools || []) {
@@ -576,7 +599,7 @@ async function build({ chat, warn = () => {}, only, without = [] }) {
 
   // a goal that may run commands in its folder brings the tool for it along, also when the connector is off for all other chats
   const grants = chat.grants || (chat.goal ? { shell: chat.goal.allow?.shell } : {});
-  if (grants.shell && chat.project && !off.has('shell') && !conns.some((c) => c.id === 'shell')) { const t = BUILTIN.shell.tools.find((x) => x.name === 'run_command'); add('shell__run_command', t, { connectorId: 'shell', connectorName: 'Shell', tool: t.name, risk: t.risk, approval: 'ask', run: t.run, check: t.check }); }
+  if (grants.shell && chat.project && !off.has('shell') && !conns.some((c) => c.id === 'shell')) { for (const t of BUILTIN.shell.tools.filter((x) => /^(run_command|start_program|program_output)$/.test(x.name))) add('shell__' + t.name, t, { connectorId: 'shell', connectorName: 'Shell', tool: t.name, risk: t.risk, approval: t.risk === 'read' ? 'smart' : 'ask', run: t.run, check: t.check }); }
 
   // skills loader
   const enabledSkills = skills.list(plugins.list()).filter((s) => s.enabled);
@@ -598,4 +621,4 @@ async function build({ chat, warn = () => {}, only, without = [] }) {
 // the names of a connector's tools, as far as they are known without starting it
 const toolNames = (c) => (c.kind === 'builtin' ? BUILTIN[c.id]?.tools || [] : mcp.known(c.id)).map((t) => String(t.name));
 
-module.exports = { KEPT, safePath, testTor, projectContext, build, toolNames, allConnectors, BUILTIN, clip, capResult };
+module.exports = { KEPT, realCurl, safePath, testTor, projectContext, build, toolNames, allConnectors, BUILTIN, clip, capResult };

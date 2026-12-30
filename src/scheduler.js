@@ -65,7 +65,13 @@ function setEnabled(id, enabled) {
   if (s) save({ ...s, enabled });
 }
 
-function execute(id, manual = false) {
+// what became of a goal that a schedule started (autogoals.js): it goes on long after execute() is through
+function note(id, { chatId, state, error }) {
+  const all = store.schedules(), h = all.find((x) => x.id === id)?.history || [], r = (chatId && h.find((x) => x.chatId === chatId)) || h.find((x) => x.goal === 'queued'); if (!r) return;
+  Object.assign(r, { chatId: chatId || r.chatId, goal: error && !chatId ? 'failed' : state, ok: !error, error: error || undefined }); store.saveSchedules(all); onChange();
+}
+
+function execute(id, manual = false, more = {}) {
   queue = queue.then(async () => {
     const s = store.schedules().find((x) => x.id === id);
     if (!s || running.has(id)) return;
@@ -74,8 +80,8 @@ function execute(id, manual = false) {
     const t0 = Date.now();
     let rec = { ts: new Date().toISOString(), ok: true, manual };
     try {
-      const r = await runJob(s);
-      rec = { ...rec, chatId: r.chatId, ok: !r.error, error: r.error };
+      const r = await runJob(s, { manual, ...more });
+      rec = { ...rec, chatId: r.chatId, ok: !r.error, error: r.error, ...(r.goal ? { goal: r.goal } : {}) };
     } catch (e) {
       rec = { ...rec, ok: false, error: String(e.message || e) };
     }
@@ -135,4 +141,4 @@ function start(opts) {
 const stop = () => clearInterval(timer);
 const activeCount = () => store.schedules().filter((s) => s.enabled).length;
 
-module.exports = { start, stop, list, save, remove, setEnabled, execute, computeNext, describe, activeCount };
+module.exports = { start, stop, list, save, remove, setEnabled, execute, note, computeNext, describe, activeCount };
