@@ -16,6 +16,7 @@ async function viewHome() {
       act('film', 'Make a short', 'A topic becomes a narrated video', () => go('shorts'), 'short'),
       act('edit', 'Edit a photo', 'Change, enlarge or animate one', () => pickPhoto(), 'photo'),
       S.settings?.screenAsk === false ? null : act('frame', 'Ask about your screen', `Draw a box around anything · ${keyName(S.settings?.screenHotkey || 'Super+Shift+Q')}`, () => api('quick:snip', { aside: true }).catch((e) => toast(cleanErr(e), 'err')), 'screen'),
+      act('target', 'Work on a goal', 'Hand over a whole job, get it back done and checked', () => newGoalAnywhere(), 'goal'),
       act('clock', 'Schedule a task', 'Have a model work on its own', () => go('schedules'), 'task')),
     setup, live, recent);
   const el = live;

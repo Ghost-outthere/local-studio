@@ -29,6 +29,7 @@ const clear = (el) => { while (el.firstChild) el.removeChild(el.firstChild); ret
 
 const ICONS = {
   target: '<circle cx="12" cy="12" r="9.5"/><circle cx="12" cy="12" r="5.5"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/>',
+  globe: '<circle cx="12" cy="12" r="9.5"/><path d="M2.5 12h19M12 2.5c5.4 5.6 5.4 13.4 0 19M12 2.5c-5.4 5.6-5.4 13.4 0 19"/>',
   users: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8',
   plus: 'M5 12h14M12 5v14',
   home: 'M3 11l9-8 9 8M5 9.5V21h5v-6h4v6h5V9.5',

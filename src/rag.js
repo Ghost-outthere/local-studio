@@ -6,7 +6,7 @@ const ollama = require('./ollama');
 
 const TEXT_EXT = new Set(['.txt', '.md', '.markdown', '.csv', '.tsv', '.json', '.jsonl', '.yaml', '.yml', '.toml', '.ini', '.log', '.xml', '.html', '.htm', '.rst', '.tex',
   '.js', '.mjs', '.ts', '.tsx', '.jsx', '.py', '.java', '.c', '.h', '.cpp', '.hpp', '.cs', '.go', '.rs', '.rb', '.php', '.sh', '.ps1', '.bat', '.sql', '.css', '.scss', '.swift', '.kt', '.lua', '.r']);
-const RICH_EXT = new Set(['.pdf', '.docx']);
+const RICH_EXT = new Set(['.pdf', '.docx', '.docm', '.xlsx', '.xlsm', '.pptx']);
 const SKIP_DIRS = /^(node_modules|\.git|\.venv|venv|__pycache__|dist|build|\.next|\.cache)$/i;
 const MAX_FILE = 25 * 1024 * 1024, MAX_FILES = 3000;
 const PREFERRED = ['nomic-embed-text', 'bge-m3', 'mxbai-embed-large', 'embeddinggemma', 'granite-embedding', 'all-minilm'];
@@ -66,13 +66,9 @@ async function extract(file) {
   const ext = path.extname(file).toLowerCase();
   const st = fs.statSync(file);
   if (st.size > MAX_FILE) throw new Error('file is larger than 25 MB');
+  const old = require('./docs').outdated(file); if (old) throw new Error(old);
+  if (RICH_EXT.has(ext)) { const d = await require('./docs').read(file); if (d.scan) throw new Error('it is a scan: there are no words in it, only pictures of pages'); return d.text; }
   const buf = fs.readFileSync(file);
-  if (ext === '.pdf') {
-    const pdf = require('pdf-parse/lib/pdf-parse.js');
-    // Electron's main process mis-parses Node Buffers here; a plain Uint8Array copy works.
-    return (await pdf(new Uint8Array(buf))).text;
-  }
-  if (ext === '.docx') return (await require('mammoth').extractRawText({ buffer: buf })).value;
   const t = require('./textfile').decode(buf)?.text; if (t === undefined) throw new Error('looks like a binary file');
   return ext === '.html' || ext === '.htm' ? stripHtml(t) : t;
 }

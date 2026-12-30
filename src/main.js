@@ -31,7 +31,7 @@ const besttime = require('./besttime');
 const disk = require('./disk');
 const comfy = require('./comfy');
 const audit = require('./audit');
-const undo = require('./undo');
+const undo = require('./undo'), changes = require('./changes');
 const jobs = require('./jobs');
 const gpu = require('./gpu');
 const shellpolicy = require('./shellpolicy');
@@ -182,7 +182,7 @@ function startRun(chat, without) {
 }
 // a goal goes on past a single reply, see goalrun.js
 const goalrun = require('./goalrun')({
-  runs, log, send: (ch, p) => send(ch, p), startRun, over: (chat) => autogoals.over(chat), keepAwake: () => keepAwake(), useModel: (c, m) => useModel(c, m), preset: (c) => applyPresetIfNew(c),
+  runs, log, send: (ch, p) => send(ch, p), startRun, over: (chat) => autogoals.over(chat), rested: () => autogoals.rest(), goesOn: () => autogoals.hold(false), keepAwake: () => keepAwake(), useModel: (c, m) => useModel(c, m), preset: (c) => applyPresetIfNew(c),
   tell: (chat, title, body, urgent) => {
     const data = { chatId: chat.id, urgent }; if (quietHeld('tasks', title, body, data)) return;
     remote.alert('tasks', title, body, data);
@@ -195,7 +195,7 @@ const programs = require('./programs');
 programs.init({ log, tell: (chatId) => send('program:changed', { chatId }) });
 
 function askApproval(chat, req, signal) {
-  if (allowed.get(chat.id)?.has(req.key) && !safemode.active()) return Promise.resolve('allow');
+  if (!req.each && allowed.get(chat.id)?.has(req.key) && !safemode.active()) return Promise.resolve('allow');
   const id = store.uid();
   return new Promise((resolve) => {
     pending.set(id, { resolve, chatId: chat.id, key: req.key, req: { id, chatId: chat.id, ...req } });
@@ -253,9 +253,10 @@ function taskOver(name, chatId, error, snippet = '') {
   send('schedules:changed');
 }
 autogoals.init({
-  log, start: (o) => goalrun.calls['goal:start'](o), ready: () => !store.getSettings().tasksPaused && !safemode.active() && !goaltest.busy(), asks: (id) => [...pending.values()].some((p) => p.chatId === id),
+  log, start: (o) => goalrun.calls['goal:start'](o), ready: () => !store.getSettings().tasksPaused && !safemode.active() && !goaltest.busy(), free: () => !safemode.active() && !goaltest.busy(), changed: () => send('goals:changed'), asks: (id) => [...pending.values()].some((p) => p.chatId === id),
   over: (job, { chatId, state, why, error }) => {
     if (job.from === 'schedule') scheduler.note(job.of, { chatId, state, error });
+    if (job.from === 'line') { if (error && !chatId) { activity.add('task', `“${job.name}” could not start: ${error}`); tellPc(`${job.name} could not start`, error, 'goals'); remote.alert('tasks', 'A goal in your line could not start', 'Open the app to see why.', { failed: true }); } else if (state === 'working') activity.add('task', `The next goal in your line started: “${job.name}”`, chatId); return; } // how it ended is told like that of any goal
     if (error && !chatId) { taskOver(job.name, '', error); activity.add('task', `“${job.name}” could not start: ${error}`); tellPc(`${job.name} could not start`, error, 'schedules'); remote.alert('tasks', `${job.name} could not start`, 'Open the app to see why.', { failed: true }); return; }
     const name = job.file ? `${job.name} · ${path.basename(job.file)}` : job.name; // several files of one folder can be told apart
     if (state === 'working') { activity.add('task', `Goal “${name}” started by itself`, chatId); send('schedules:changed'); return; }
@@ -914,7 +915,7 @@ handle('chats:update', ({ id, patch }) => {
   send('chats:changed');
   return c;
 });
-handle('chats:delete', ({ id }) => { runs.get(id)?.ac.abort(); goalrun.rest(id); programs.forget(id); galleryMod.keep(store.getChat(id)); store.deleteChat(id); allowed.delete(id); send('chats:changed', { deleted: id }); });
+handle('chats:delete', ({ id }) => { runs.get(id)?.ac.abort(); goalrun.rest(id); programs.forget(id); browse.close(id); galleryMod.keep(store.getChat(id)); store.deleteChat(id); allowed.delete(id); send('chats:changed', { deleted: id }); });
 // deleted chats: kept for 30 days, then removed for good
 handle('chats:deleted', () => store.listDeleted());
 handle('chats:putBack', ({ id }) => { const c = store.putBack(id); if (!c) throw new Error('That chat is no longer in Recently deleted.'); galleryMod.meta(true); send('chats:changed'); return { id: c.id, title: c.title }; });
@@ -1163,6 +1164,22 @@ handle('chat:truncate', ({ chatId, index }) => {
 });
 handle('chat:running', () => [...runs.keys()]);
 for (const [name, fn] of Object.entries(goalrun.calls)) handle(name, fn);
+// websites in a window of the app, see browse.js
+const browse = require('./browse');
+browse.init({ log, changed: (chatId) => send('browse:changed', { chatId }), icon: () => appIcon(), tor: async () => (store.getSettings().torEnabled ? tools.torRule() : '') });
+handle('browse:list', () => browse.list());
+handle('browse:open', ({ url }) => browse.openFor(String(url || '')));
+handle('browse:show', ({ chatId, on }) => browse.showFor(String(chatId), on !== false));
+handle('browse:close', ({ chatId }) => browse.close(String(chatId)));
+handle('browse:forget', () => browse.forget());
+handle('browse:sites', () => browse.signedIn());
+// all goals on one screen, and the line of those that wait for their turn
+handle('goals:all', () => autogoals.board());
+handle('line:add', async (o) => { await goalrun.fits(o.model || store.getSettings().defaultModel); return autogoals.lineUp({ ...o, model: o.model || store.getSettings().defaultModel }); });
+handle('line:remove', ({ id }) => autogoals.drop(String(id)));
+handle('line:move', ({ id, by }) => autogoals.move(String(id), Number(by) || 1));
+handle('line:now', ({ id, without }) => autogoals.now(String(id), without));
+handle('line:hold', ({ on }) => { autogoals.hold(!!on); if (!on) autogoals.next().catch(() => {}); return !!on; });
 handle('goaltest:get', () => goaltest.view());
 handle('goaltest:start', ({ models }) => {
   if (safemode.active()) throw new Error('Safe mode is on, so every command would have to ask you. Switch it off first.'); if (goalrun.busy()) throw new Error('A goal is at work. Wait until it is done, or pause it.');
@@ -1185,7 +1202,7 @@ handle('tool:answer', ({ id, decision }) => {
   const p = pending.get(id);
   if (!p) return;
   pending.delete(id);
-  if (decision === 'always') { if (!allowed.has(p.chatId)) allowed.set(p.chatId, new Set()); allowed.get(p.chatId).add(p.key); }
+  if (decision === 'always' && !p.req.each) { if (!allowed.has(p.chatId)) allowed.set(p.chatId, new Set()); allowed.get(p.chatId).add(p.key); }
   p.resolve(decision === 'deny' ? 'deny' : 'allow');
   send('tool:done', { id });
 });
@@ -1399,7 +1416,7 @@ handle('library:delete', ({ id }) => rag.remove(id));
 handle('library:pick', async ({ id, kind }) => {
   const r = await dialog.showOpenDialog(win, kind === 'folder'
     ? { title: 'Choose a folder of documents', properties: ['openDirectory'] }
-    : { title: 'Choose documents', properties: ['openFile', 'multiSelections'], filters: [{ name: 'Documents', extensions: ['pdf', 'docx', 'txt', 'md', 'csv', 'json', 'html', 'js', 'py', 'ts', 'log', 'xml', 'yaml', 'yml'] }, { name: 'All files', extensions: ['*'] }] });
+    : { title: 'Choose documents', properties: ['openFile', 'multiSelections'], filters: [{ name: 'Documents', extensions: ['pdf', 'docx', 'xlsx', 'pptx', 'txt', 'md', 'csv', 'json', 'html', 'js', 'py', 'ts', 'log', 'xml', 'yaml', 'yml'] }, { name: 'All files', extensions: ['*'] }] });
   if (r.canceled || !r.filePaths.length) return false;
   return rag.addSources(id, r.filePaths);
 });
@@ -1435,6 +1452,12 @@ handle('audit:stats', () => audit.stats());
 handle('audit:clear', () => { audit.clear(); return true; });
 handle('undo:restore', ({ id, force }) => { const r = undo.restore(id, { force: !!force }); if (r.ok) send('chats:changed'); return r; });
 handle('undo:restoreTurn', ({ turn, force }) => { const r = undo.restoreTurn(turn, { force: !!force }); send('chats:changed'); return r; });
+// before and after, file by file: of the goal of a chat, or of one reply (its turn)
+const touched = ({ chatId, turn }) => { const c = store.getChat(String(chatId || '')); if (!c) throw new Error('That chat no longer exists.'); if (turn && !c.messages.some((m) => m.turn === turn)) throw new Error('That reply is no longer there.'); if (!turn && !c.goal) throw new Error('This chat has no goal.'); return [turn ? [turn] : c.goal.turns, c.project || '', c]; };
+handle('changes:list', (o) => { const [turns, dir] = touched(o); return changes.list(turns, dir); });
+handle('changes:show', (o) => { const [turns, dir] = touched(o); return changes.show(turns, String(o.id), dir); });
+handle('changes:keep', (o) => { const [turns, dir] = touched(o); return changes.keep(turns, String(o.id), !!o.on, dir); });
+handle('changes:back', (o) => { const [turns, dir, c] = touched(o); if (runs.has(c.id)) throw new Error('It is at work. Pause it first.'); const r = changes.back(turns, String(o.id), !!o.force, dir); if (r.ok) send('chats:changed'); return { ok: r.ok, error: r.error, changed: r.changed }; });
 handle('undo:forChat', ({ id }) => undo.forChat(id));
 handle('gpu:status', async () => ({ ...(await gpu.status()), jobs: jobs.list().slice(0, 12), runningJobs: jobs.active(), budget: jobs.budget(), stallMin: Number.isFinite(+store.getSettings().jobStallMin) ? +store.getSettings().jobStallMin : 20, alertDone: store.getSettings().jobAlertDone || 'all', safe: !!store.getSettings().safeMode, safeState: safemode.state(), autoResume: !!store.getSettings().jobsAutoResume, nightHour: Number.isFinite(+store.getSettings().jobsNightHour) ? +store.getSettings().jobsNightHour : 2 }));
 handle('gpu:test', () => gpu.selfTest({ chatRunning: () => runs.size > 0, notice: (t) => log('INFO', 'GPU test: ' + t) }).finally(() => send('gpu:changed')));
@@ -1909,7 +1932,7 @@ function safeTick(force) {
 }
 safeTick(false);
 if (!process.env.LS_TEST) setInterval(() => safeTick(false), 30000);
-handle('safe:set', ({ on }) => { store.setSettings({ safeMode: !!on }); safeTick(true); activity.add('task', on ? 'Safe mode turned on: every action asks first' : 'Safe mode turned off'); send('safe:changed'); return !!on; });
+handle('safe:set', ({ on }) => { store.setSettings({ safeMode: !!on }); safeTick(true); activity.add('task', on ? 'Safe mode turned on: every action asks first' : 'Safe mode turned off'); send('safe:changed'); send('goals:changed'); if (!on) autogoals.next().catch(() => {}); return !!on; });
 // ---- search everything: messages, tool results, the audit log and GPU jobs ----
 handle('search:all', ({ q }) => {
   q = String(q || '').trim().toLowerCase();
@@ -2144,5 +2167,5 @@ app.whenReady().then(() => {
   if (!process.env.LS_TEST) { setTimeout(backupCheck, 60000); setInterval(backupCheck, 3600000); setTimeout(backupWatch, 120000); setInterval(backupWatch, 3600000); setInterval(summaryCheck, 60000); setInterval(morningCheck, 60000); setTimeout(diskCheck, 30000); setInterval(diskCheck, 10 * 60000); setTimeout(tsCheck, 45000); setInterval(tsCheck, 30 * 60000); setTimeout(pauseCheck, 5000); setInterval(pauseCheck, 30000); }
   if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs, allowed, backupNow, backupCheck, summaryCheck, morningCheck, diskCheck, diskState, tsCheck, pauseCheck, backupWatch, backupHealth, watchTick, guardCheck, setGuardControl: (f) => { guardControl = f; }, setTakeKey: (f) => { takeKey = f; }, askScreen, trayMenu, goalrun, safety, safetyTest: T_SAFE, offerRollback, diagBuild });
 });
-app.on('before-quit', () => { quitting = true; goaltest.stop(); programs.quit(); try { for (const p of jobs.pausedList()) if (p.pid) guardMod.controlSync('resume', p.pid); } catch {} try { safety.bootHealthy(); } catch {} activity.flush(); scheduler.stop(); postqueue.stop(); mcp.closeAll(); for (const r of runs.values()) r.ac.abort('quit'); gpu.quit(); });
+app.on('before-quit', () => { quitting = true; goaltest.stop(); browse.quit(); programs.quit(); try { for (const p of jobs.pausedList()) if (p.pid) guardMod.controlSync('resume', p.pid); } catch {} try { safety.bootHealthy(); } catch {} activity.flush(); scheduler.stop(); postqueue.stop(); mcp.closeAll(); for (const r of runs.values()) r.ac.abort('quit'); gpu.quit(); });
 app.on('window-all-closed', () => { if (quitting || (scheduler.activeCount() === 0 && postqueue.pending() === 0 && !remote.on() && !goalrun.atWork().length && !programs.running().length && !goalsAsked() && !autogoals.waiting().length) || !store.getSettings().trayMode) app.quit(); });

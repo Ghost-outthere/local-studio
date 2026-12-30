@@ -125,6 +125,7 @@ function onEvent(e) {
   else if (e.type === 'chats' && P.tab === 'chats' && !P.chatId) freshList();
   else if (e.type === 'queue' && P.tab === 'queue' && !P.editing) viewQueue();
   else if (e.type === 'tasks' && P.tab === 'tasks') viewTasks();
+  if (['goals', 'chats', 'approvals'].includes(e.type) && P.tab === 'goals' && !P.chatId) goalsSoon();
 }
 async function refresh() {
   try { await askState(15000); } catch { return; }
@@ -143,7 +144,7 @@ function frame(title, { back, action } = {}) {
   const page = h('div'); clear($('#main')).append(page); return page; // one of its own each time: what an older page still gets from the PC ends up in one that nobody sees, not under the new one
 }
 // four tabs; a tab with more than one screen shows them as a row under the title
-const TABS = [['chats', 'Chats', 'chat', [['chats', 'Chats']]], ['create', 'Create', 'image', [['gallery', 'Gallery'], ['shorts', 'Shorts'], ['music', 'Music'], ['clips', 'Clips'], ['queue', 'Posts']]], ['auto', 'Automate', 'bolt', [['tasks', 'Tasks'], ['tools', 'Tools']]], ['more', 'More', 'dots', [['models', 'Models'], ['phone', 'This phone']]]];
+const TABS = [['chats', 'Chats', 'chat', [['chats', 'Chats']]], ['create', 'Create', 'image', [['gallery', 'Gallery'], ['shorts', 'Shorts'], ['music', 'Music'], ['clips', 'Clips'], ['queue', 'Posts']]], ['auto', 'Automate', 'bolt', [['goals', 'Goals'], ['tasks', 'Tasks'], ['tools', 'Tools']]], ['more', 'More', 'dots', [['models', 'Models'], ['phone', 'This phone']]]];
 const groupOf = (tab) => TABS.find((t) => t[3].some(([id]) => id === tab)) || TABS[0];
 function drawSub(hide) {
   const subs = groupOf(P.tab)[3], el = clear($('#sub'));
@@ -159,7 +160,7 @@ function drawTabs() {
 function go(tab) {
   P.moves++; endEar(); P.tab = tab; (P.last ||= {})[groupOf(tab)[0]] = tab; P.chatId = null; P.chat = null; P.editing = false; P.needsPc = false; drawTabs();
   if (P.away && !['chats', 'phone'].includes(tab)) return needsPc(groupOf(tab)[3].find(([id]) => id === tab)[1]);
-  return ({ phone: viewPhone, chats: viewChats, gallery: viewGallery, clips: viewClips, shorts: viewShorts, music: viewMusic, queue: viewQueue, tasks: viewTasks, tools: viewTools, models: viewModels })[tab]();
+  return ({ phone: viewPhone, chats: viewChats, gallery: viewGallery, clips: viewClips, shorts: viewShorts, music: viewMusic, queue: viewQueue, goals: viewGoals, tasks: viewTasks, tools: viewTools, models: viewModels })[tab]();
 }
 
 // ---------------- pairing ----------------
@@ -365,15 +366,15 @@ function askCard(a, showChat) {
   const reply = (decision) => attempt(async () => { await call('answer', { id: a.id, decision }); await refresh(); });
   let args = null; try { args = JSON.parse(a.args); } catch {} // cut off, because it is very long
   return h('div', { class: 'card ask' },
-    h('b', {}, Asking.title(a)),
-    h('div', { class: 'muted' }, `Wants to ${a.risk === 'read' ? 'read data' : 'take an action'} on your PC.`),
+    h('b', {}, a.hand ? 'Your turn on a website' : Asking.title(a)),
+    a.hand ? null : h('div', { class: 'muted' }, `Wants to ${a.risk === 'read' ? 'read data' : 'take an action'} on your PC.`),
     a.by ? h('div', { class: 'muted', dataset: { askedBy: '1' } }, `Asked for by ${a.by}, a helper of this chat.`) : null,
     a.why ? h('div', { class: 'pill warn', dataset: { askWhy: '1' } }, a.why) : null,
     args ? Asking.box(args, a.picture) : h('pre', {}, a.args),
     a.blocked ? h('div', { class: 'muted' }, 'Shell commands can only be approved on the PC.') : null,
     h('div', { class: 'row' },
-      a.blocked ? null : h('button', { class: 'btn primary', onclick: () => reply('once') }, 'Allow once'),
-      h('button', { class: 'btn danger', onclick: () => reply('deny') }, 'Deny'),
+      a.blocked ? null : h('button', { class: 'btn primary', onclick: () => reply('once') }, a.hand ? 'Done, go on' : 'Allow once'),
+      h('button', { class: 'btn danger', onclick: () => reply('deny') }, a.hand ? 'Not now' : 'Deny'),
       showChat ? h('button', { class: 'btn', onclick: () => openChat(a.chatId) }, 'Open chat') : null));
 }
 
@@ -738,7 +739,7 @@ const branchOff = (id, msgId) => attempt(async () => { const from = P.moves, r =
 const branchLine = (b) => h('div', { class: 'branched', dataset: { branched: b.id } }, h('span', {}, `Branched from “${b.title}”`), b.id && !P.away ? h('button', { class: 'btn sm', onclick: () => openChat(b.id) }, 'Original') : null);
 function bubble(m) {
   if (m.role === 'user') return h('div', { class: 'msg user' }, m.goal ? h('div', { class: 'muted' }, icon('target', 13), ' Goal', m.recipe?.length ? ` with “${m.recipe.join('”, “')}”` : '') : null, m.source ? sourcePic(m.source) : null, m.content, m.pictures ? h('div', { class: 'muted' }, `${m.pictures} picture${m.pictures === 1 ? '' : 's'}`) : null, m.files?.length ? h('div', { class: 'muted' }, m.files.join(', ')) : null);
-  if (m.role === 'tool') { const d = h('details', { class: 'msg tool' }, h('summary', {}, `Used ${String(m.name || 'a tool').replace(/__/g, ' › ').replace(/_/g, ' ')}`), h('pre', {}, m.content), m.helper?.calls.length ? [h('div', { class: 'muted' }, `What ${m.helper.name} did:`), h('ol', { class: 'helpercalls', dataset: { helperCalls: '1' } }, m.helper.calls.map((c) => h('li', { class: c.status === 'done' ? '' : 'bad' }, `${c.name.replace(/__/g, ' › ').replace(/_/g, ' ')} ${c.what || ''}`)))] : null); return m.media?.length ? h('div', {}, d, mediaEl(m.media)) : d; }
+  if (m.role === 'tool') { const d = h('details', { class: 'msg tool' }, h('summary', {}, `Used ${String(m.name || 'a tool').replace(/__/g, ' › ').replace(/_/g, ' ')}${m.did ? `: ${m.did}` : ''}`), h('pre', {}, m.content), m.helper?.calls.length ? [h('div', { class: 'muted' }, `What ${m.helper.name} did:`), h('ol', { class: 'helpercalls', dataset: { helperCalls: '1' } }, m.helper.calls.map((c) => h('li', { class: c.status === 'done' ? '' : 'bad' }, `${c.name.replace(/__/g, ' › ').replace(/_/g, ' ')} ${c.what || ''}`)))] : null); return m.media?.length ? h('div', {}, d, mediaEl(m.media)) : d; }
   if (m.role === 'error') return h('div', { class: 'msg err' }, m.content, h('div', { class: 'row' }, m.last && (!m.last.making || m.last.again) ? h('button', { class: 'btn sm', dataset: { again: '1' }, onclick: () => attempt(() => call('regenerate', { chatId: P.chatId })) }, 'Try again') : null, P.away ? null : h('button', { class: 'btn sm', dataset: { doctor: '1' }, onclick: () => phoneDoctor(P.chatId) }, 'Check this chat')));
   return h('div', { class: 'msg' }, m.auto ? h('div', { class: 'muted', dataset: { autoWhy: '1' }, style: { fontSize: '12.5px' } }, `${P.models.find((x) => x.name === m.model)?.display || m.model} · ${m.auto}`) : null, m.content ? h('div', { html: md(m.content) }) : null, m.content && canSpeak ? h('button', { class: 'icon-btn say', dataset: { readAloud: '1' }, 'aria-label': 'Read aloud', onclick: (e) => readAloud(m.content, e.currentTarget) }, icon('speaker', 16)) : null, m.content && m.id && !P.away ? h('button', { class: 'icon-btn say', dataset: { branchHere: m.id }, 'aria-label': 'Branch: go on from here in a copy of the chat', onclick: () => branchOff(P.chatId, m.id) }, icon('branch', 16)) : null, m.media?.length ? mediaEl(m.media) : m.made?.length ? h('div', { class: 'muted' }, `Made a ${m.made[0]}. Open it on your PC.`) : null, m.warning ? h('div', { class: 'err', dataset: { warning: '1' } }, m.warning) : null);
 }
@@ -806,7 +807,7 @@ async function openChat(id, keep, find) {
   if (from && line === -1 && !from.after) main.append(branchLine(from));
   chat.messages.forEach((m, i) => { main.append(bubble(m)); if (from && i === line) main.append(branchLine(from)); });
   if (chat.messages.at(-1)?.making && idle) main.append(h('div', { class: 'row', dataset: { unfinished: '1' }, style: { justifyContent: 'flex-end' } }, h('span', { class: 'muted' }, 'Stopped before it was finished.'), chat.messages.at(-1).again ? h('button', { class: 'btn sm', dataset: { again: '1' }, onclick: () => attempt(() => call('regenerate', { chatId: id })) }, 'Try again') : null));
-  else if (noAnswer(chat.messages.at(-1)) && idle) main.append(h('div', { class: 'row', dataset: { unanswered: '1' }, style: { justifyContent: chat.messages.at(-1).role === 'user' ? 'flex-end' : 'flex-start' } }, h('span', { class: 'muted' }, noAnswer(chat.messages.at(-1))), h('button', { class: 'btn sm', dataset: { getReply: '1' }, onclick: () => attempt(() => call('regenerate', { chatId: id })) }, chat.messages.at(-1).paused ? 'Continue' : 'Get a reply')));
+  else if (noAnswer(chat.messages.at(-1)) && idle) main.append(h('div', { class: 'row', dataset: { unanswered: '1' }, style: { justifyContent: chat.messages.at(-1).role === 'user' ? 'flex-end' : 'flex-start' } }, h('span', { class: 'muted' }, noAnswer(chat.messages.at(-1))), h('button', { class: 'btn sm', dataset: { getReply: '1' }, onclick: () => attempt(() => call('regenerate', { chatId: id })) }, chat.messages.at(-1).paused ? 'Continue' : 'Get a reply'), ['steps', 'same'].includes(chat.messages.at(-1).paused?.why) && !off ? h('button', { class: 'btn sm', dataset: { asGoal: '1' }, onclick: () => attempt(() => newGoal(id, [...chat.messages].reverse().find((m) => m.role === 'user')?.content)) }, 'Go on as a goal') : null));
   if (chat.later) main.append(h('button', { class: 'btn sm', onclick: () => openChat(id, false, '') }, `${chat.later} later messages. Jump to the latest`));
   main.append(...waitsIn(id).map((m) => waitRow(m)));
   const g = going.get(id); if (g && ![...chat.messages, ...P.out].some((m) => m.id === g.id)) main.append(goingRow(g));
@@ -827,12 +828,15 @@ function drawGoal() {
   if (!g) return;
   at.prepend(Goals.plan(g, { open: !!goalOpen[id], onOpen: (v) => { goalOpen[id] = v; drawGoal(); }, folder: g.folder, names: g.allow.tools.length ? [`${g.allow.tools.length} connector${g.allow.tools.length === 1 ? '' : 's'}`] : [], off: !!P.away,
     hint: g.shellOff && g.state === 'working' ? 'Commands are off because it was set going from the phone. Continue it on your PC to allow them again.' : '',
+    changed: !!g.changed && !P.away, changes: () => goalChanges(id),
     learn: async (name) => { P.chat.goal = await call(name === 'keep' ? 'recipeKeep' : 'recipeDrop', { chatId: id }); drawGoal(); },
     act: async (name) => { if (name === 'stop' && !(await confirmBox('Stop this goal for good?', 'What it made stays. To go on later, pause it instead.', 'Stop it'))) return; await call({ pause: 'goalPause', resume: 'goalResume', stop: 'goalStop' }[name], { chatId: id }); if (P.chatId === id) await openChat(id, true); } }));
 }
-async function newGoal(id) {
-  const o = await call('goalOptions', { id }), msgId = crypto.randomUUID?.(); if (P.chatId !== id) return;
-  Goals.start({ text: P.draft[id] || '', folder: o.folder, tools: o.tools, noShell: o.noShell, match: (text) => call('recipeMatch', { text }), model: P.chat.auto ? 'Auto' : P.models.find((m) => m.name === P.chat.model)?.display, start: async (r) => { await call('goalStart', { chatId: id, msgId, text: r.text, minutes: r.minutes, allow: r.allow, recipes: r.recipes }); if (P.draft[id]?.trim() === r.text || !P.draft[id]) { P.draft[id] = ''; const b = boxOf(id); if (b) b.value = ''; } P.toEnd = true; await refresh(); } });
+const goalChanges = (chatId, busy = P.chat?.id === chatId && P.chat?.goal?.state === 'working') => Changes.open({ title: 'What this goal changed', list: () => call('goalChanges', { chatId }), show: (id) => call('goalChange', { chatId, id }), keep: (id, on) => call('goalChangeKeep', { chatId, id, on }), back: (id, force) => call('goalChangeBack', { chatId, id, force }), busy: busy ? 'It is still at work: pause it to take something back.' : '',
+  all: async (left) => { if (!left.length) return toast('Everything here is kept.'); if (!(await confirmBox(`Undo the changes to ${left.length === 1 ? left[0].name : `these ${left.length} files`}?`, 'New files are removed, changed ones go back to how they were. What you kept stays.', 'Undo them'))) return; const r = await call('goalUndo', { chatId }); toast(`${r.restored} undone${r.skipped ? `, ${r.skipped} left alone (${r.why})` : ''}`, r.skipped ? 'err' : ''); } });
+async function newGoal(id, words) {
+  const o = await call('goalOptions', { id }), msgId = crypto.randomUUID?.(), done = (text) => { if (P.draft[id]?.trim() === text || !P.draft[id]) { P.draft[id] = ''; const b = boxOf(id); if (b) { b.value = ''; b.dispatchEvent(new Event('input')); } } }; if (P.chatId !== id) return;
+  Goals.start({ sites: o.sitesOff, text: words || P.draft[id] || '', ...(o.busy ? { lineFirst: true, line: async (r) => { const x = await call('goalNew', { ...r, folder: undefined, place: o.folder ? id : '', model: P.chat.auto ? 'auto' : P.chat.model, line: true }); done(r.text); toast(x.waiting ? 'It is in the line and begins in a chat of its own. You see it under Automate, Goals.' : 'It has begun in a chat of its own.'); } } : {}), folder: o.folder, tools: o.tools, noShell: o.noShell, match: (text) => call('recipeMatch', { text }), model: P.chat.auto ? 'Auto' : P.models.find((m) => m.name === P.chat.model)?.display, start: async (r) => { await call('goalStart', { chatId: id, msgId, text: r.text, minutes: r.minutes, allow: r.allow, recipes: r.recipes }); done(r.text); P.toEnd = true; await refresh(); } });
 }
 function renameChat(chat) {
   const input = h('input', { type: 'text', value: chat.title, maxlength: 120, dataset: { renameInput: '1' }, style: { width: '100%' } });
@@ -899,10 +903,18 @@ function dictate(id) {
   drawMic(); try { rec.start(); } catch { end(); }
 }
 const CHIPS = ['Shorter', 'More detail', 'Summarize in 3 bullets', 'Run it again with fresh results'];
+const refused = {}; // chatId -> the words for which a goal was not wanted
 function composer(running) {
   const id = P.chatId, bag = bagOf(id), off = !!(P.away || P.chat?.fresh);
   const say = h('textarea', { id: 'say', rows: 2, placeholder: 'Message your model…', value: P.draft[id] || '', dataset: { chat: id } });
-  say.addEventListener('input', () => { P.draft[id] = say.value; });
+  say.addEventListener('input', () => { P.draft[id] = say.value; clearTimeout(offerT); offerT = setTimeout(offer, 450); });
+  const offerLine = h('div'); let offerT = 0; // a message that asks for a whole job: a line above the box offers to work on it as a goal
+  const offer = () => {
+    const c = P.chat, text = say.value.trim(), m = P.models.find((x) => x.name === c?.model); if (P.chatId !== id || !c) return; if (!text) delete refused[id];
+    clear(offerLine); if (off || running || !P.state.offer || ['working', 'waiting', 'paused'].includes(c.goal?.state) || m?.tools === false || refused[id] && text.startsWith(refused[id]) || !Bigjob.big(text)) return;
+    offerLine.append(Bigjob.line({ yes: () => attempt(() => newGoal(id)), no: () => { refused[id] = say.value.trim().slice(0, 25); offer(); } }));
+  };
+  setTimeout(offer, 0);
   const thumbs = h('div', { class: 'thumbs' });
   const sees = () => { if (P.chat?.auto) return P.models.some((x) => x.vision); const m = P.models.find((x) => x.name === P.chat?.model); return m ? m.vision : true; }; // unknown counts as yes
   const note = h('div', { class: 'muted' });
@@ -921,7 +933,7 @@ function composer(running) {
   const pick = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true, onchange: () => take(pick) });
   const docsRow = h('div', { class: 'row', style: { flexWrap: 'wrap' } });
   const showDocs = () => clear(docsRow).append(...bag.docs.map((d, i) => h('button', { class: 'btn sm', dataset: { doc: d.fileId }, title: 'Tap to remove', onclick: () => { bag.docs.splice(i, 1); showDocs(); } }, '📄 ' + d.name + ' ✕')));
-  const docPick = h('input', { type: 'file', accept: '.txt,.md,.csv,.json,.log,.pdf,.docx,.html,.htm,.xml,.yml,.yaml,.py,.js,.ts,.rtf', hidden: true, onchange: () => attempt(async () => {
+  const docPick = h('input', { type: 'file', accept: '.txt,.md,.csv,.json,.log,.pdf,.docx,.xlsx,.pptx,.html,.htm,.xml,.yml,.yaml,.py,.js,.ts,.rtf', hidden: true, onchange: () => attempt(async () => {
     const f = docPick.files[0]; docPick.value = '';
     if (!f) return;
     if (bag.docs.length >= 4) throw new Error('Up to 4 files in one message.');
@@ -945,7 +957,7 @@ function composer(running) {
       ...list.map((c) => { const b = h('button', { class: 'btn sm' + (c.on ? ' primary' : ''), onclick: () => attempt(async () => { c.on = !c.on; await call('setChatTool', { chatId: id, id: c.id, on: c.on }); b.className = 'btn sm' + (c.on ? ' primary' : ''); b.textContent = c.on ? 'On' : 'Off'; }) }, c.on ? 'On' : 'Off'); return h('div', { class: 'row' }, h('span', { class: 'grow one' }, `${c.icon || ''} ${c.name}`), b); }));
   }) }, '🔌');
   const mic = !SRec() ? null : h('button', { class: 'btn', dataset: { mic: '1' }, title: 'Dictate', onclick: () => dictate(id) }, '🎤');
-  clear($('#foot')).append(panel, ...(chips ? [chips] : []), photoMenu, docsRow, thumbs, note, h('div', { class: 'row' }, h('button', { class: 'btn', title: 'Add a photo', onclick: () => { if (photoMenu.children.length) return clear(photoMenu); put(photoMenu, h('button', { class: 'btn sm', onclick: () => { clear(photoMenu); camera.click(); } }, '📷 Take a photo'), h('button', { class: 'btn sm', onclick: () => { clear(photoMenu); pick.click(); } }, '🖼 Choose photos'), P.away ? null : h('button', { class: 'btn sm', dataset: { sendfile: '1' }, onclick: () => { clear(photoMenu); docPick.click(); } }, '📄 Send a file')); } }, '+'), ...(off ? [] : [create, tools]), ...(mic ? [mic] : []), ...(running || off ? [] : [talkButton(id)]), main), h('div', { style: { marginTop: '8px' } }, say), pick, camera, docPick);
+  clear($('#foot')).append(panel, ...(chips ? [chips] : []), offerLine, photoMenu, docsRow, thumbs, note, h('div', { class: 'row' }, h('button', { class: 'btn', title: 'Add a photo', onclick: () => { if (photoMenu.children.length) return clear(photoMenu); put(photoMenu, h('button', { class: 'btn sm', onclick: () => { clear(photoMenu); camera.click(); } }, '📷 Take a photo'), h('button', { class: 'btn sm', onclick: () => { clear(photoMenu); pick.click(); } }, '🖼 Choose photos'), P.away ? null : h('button', { class: 'btn sm', dataset: { sendfile: '1' }, onclick: () => { clear(photoMenu); docPick.click(); } }, '📄 Send a file')); } }, '+'), ...(off ? [] : [create, tools]), ...(mic ? [mic] : []), ...(running || off ? [] : [talkButton(id)]), main), h('div', { style: { marginTop: '8px' } }, say), pick, camera, docPick);
   drawBag = () => { showThumbs(); showDocs(); }; drawBag(); drawMic();
 }
 
@@ -1100,6 +1112,24 @@ async function newPost(accounts, clip) {
     viewQueue();
   }) }, 'Review and post');
   main.append(h('div', { class: 'stack' }, pick, note, ...rows.map((r) => r.el), about, model, draft, h('div', { class: 'muted' }, 'When (leave empty to post now)'), time, bestBtn, send));
+}
+
+// ---------------- all goals ----------------
+let goalsT = 0;
+const goalsSoon = () => { if (!goalsT) goalsT = setTimeout(() => { goalsT = 0; if (P.tab === 'goals' && !P.chatId) drawGoals(); }, 400); };
+const boardIo = { open: (id) => openChat(id), model: (n) => P.models?.find((m) => m.name === n)?.display || (n === 'auto' ? 'Auto' : String(n || '').split('::').pop()), hold: async (on) => { await call('lineHold', { on }); await drawGoals(); }, changes: (g) => goalChanges(g.id, g.state === 'working'),
+  act: async (name, id) => { if (name === 'stop' && !(await confirmBox('Stop this goal for good?', 'What it made stays. To go on later, pause it instead.', 'Stop it'))) return; await call({ pause: 'goalPause', resume: 'goalResume', stop: 'goalStop' }[name], { chatId: id }); await drawGoals(); },
+  line: async (name, id, more) => { if (name === 'remove' && !(await confirmBox('Take this goal out of the line?', 'Its words are gone then.', 'Remove'))) return; await call({ remove: 'lineRemove', move: 'lineMove', now: 'lineNow' }[name], { id, ...more }); await drawGoals(); } };
+async function drawGoals() {
+  const box = $('[data-goal-board]'); if (!box) return; const d = await attempt(() => call('goals')); if (!d || !box.isConnected) return;
+  clear(box).append(Goalboard.any(d) ? Goalboard.view(d, boardIo) : h('div', { class: 'muted' }, 'No goals yet. Hand over a whole job: the model makes a plan, does one step after the other and checks each one.'));
+}
+async function viewGoals() {
+  const main = frame('Goals', { action: h('button', { class: 'btn sm primary', dataset: { newGoal: '1' }, onclick: () => attempt(() => goalAnywhere()) }, 'New goal') }); main.append(h('div', { dataset: { goalBoard: '1' } })); if (!P.models?.length) P.models = await attempt(() => call('models')) || []; await drawGoals();
+}
+async function goalAnywhere() {
+  const [o, d] = await Promise.all([call('goalPlaces'), call('goals')]); if (!P.models?.length) P.models = await call('models'); const begin = (line) => async (r) => { const x = await call('goalNew', { text: r.text, minutes: r.minutes, allow: r.allow, place: r.folder, model: r.model, recipes: r.recipes, line }); if (line) { toast(x.waiting ? 'It is in the line. It begins when no other goal is at work.' : 'It has begun, as no other goal is at work.'); await drawGoals(); } else await openChat(x.chatId); };
+  Goals.start({ sites: o.sitesOff, text: '', folder: '', folders: o.folders, tools: o.tools, noShell: o.noShell, match: (text) => call('recipeMatch', { text }), models: [{ name: 'auto', display: 'Auto' }, ...P.models.filter((m) => m.tools !== false)], model: o.model, start: begin(false), line: begin(true), lineFirst: d.working || d.line.some((j) => j.from === 'line') });
 }
 
 // ---------------- tasks and models ----------------

@@ -117,6 +117,8 @@ async function deletedModal() {
 }
 
 // page, icon, name, count, and the group it sits in ('' = always on show)
+// goals that wait for the user
+const goalsNeed = () => S.chats.filter((c) => c.aim && (c.aim.state === 'waiting' && c.aim.why === 'ask' || c.aim.state === 'paused' && c.aim.why !== 'user' || S.approvals.some((a) => a.chatId === c.id) && c.aim.state === 'working')).length;
 const NAV = [
   ['home', 'home', 'Home', () => S.approvals.length || '', ''],
   ['search', 'search', 'Search all', () => '', 'chat'],
@@ -128,6 +130,7 @@ const NAV = [
   ['music', 'music', 'Music', () => '', 'create'],
   ['clips', 'film', 'Clip editor', () => '', 'create'],
   ['queue', 'send', 'Post queue', () => S.queued || '', 'create'],
+  ['goals', 'target', 'Goals', () => goalsNeed() || '', 'auto'],
   ['schedules', 'clock', 'Schedules', () => S.activeSchedules || '', 'auto'],
   ['connectors', 'plug', 'Connectors', () => S.connectors.filter((c) => c.enabled).length || '', 'auto'],
   ['skills', 'sparkles', 'Skills', () => S.skills.filter?.((s) => s.enabled).length || '', 'auto'],
@@ -138,7 +141,7 @@ const NAV = [
   ['settings', 'gear', 'Settings', () => '', ''],
 ];
 const GROUPS = [['chat', 'chat', 'Chat'], ['create', 'image', 'Create'], ['auto', 'bolt', 'Automate'], ['manage', 'sliders', 'Manage']];
-const ALERTS = new Set(['queue', 'audit']); // counts that ask for attention also show on a folded group
+const ALERTS = new Set(['queue', 'audit', 'goals']); // counts that ask for attention also show on a folded group
 const openGroups = () => { try { return new Set(JSON.parse(localStorage.getItem('ls-navopen') || '[]')); } catch { return new Set(); } };
 // which menu items show, and in what order (Settings always shows; hidden ones are still in Ctrl+K)
 const navPrefs = () => { try { const o = JSON.parse(localStorage.getItem('ls-nav') || '{}') || {}; return { order: Array.isArray(o.order) ? o.order : [], hidden: Array.isArray(o.hidden) ? o.hidden : [], flat: !!o.flat }; } catch { return { order: [], hidden: [], flat: false }; } };
@@ -192,7 +195,7 @@ function renderNav() {
   put(item(all.at(-1)));
 }
 
-const VIEWS = { home: () => viewHome(), gallery: () => viewGallery(), clips: () => viewClips(), shorts: () => viewShorts(), music: () => viewMusic(), search: () => viewSearch(), audit: () => viewAudit(), queue: () => viewQueue(), usage: () => viewUsage(), compare: () => viewCompare(), notes: () => viewNotes(), schedules: () => viewSchedules(), library: () => viewLibrary(), connectors: () => viewConnectors(), skills: () => viewSkills(), plugins: () => viewPlugins(), models: () => viewModels(), settings: () => viewSettings() };
+const VIEWS = { home: () => viewHome(), gallery: () => viewGallery(), clips: () => viewClips(), shorts: () => viewShorts(), music: () => viewMusic(), search: () => viewSearch(), audit: () => viewAudit(), queue: () => viewQueue(), usage: () => viewUsage(), compare: () => viewCompare(), notes: () => viewNotes(), goals: () => viewGoals(), schedules: () => viewSchedules(), library: () => viewLibrary(), connectors: () => viewConnectors(), skills: () => viewSkills(), plugins: () => viewPlugins(), models: () => viewModels(), settings: () => viewSettings() };
 async function openFromSearch(id, q) {
   if (!(await openChat(id))) return;
   setTimeout(() => { if (C.of === id) try { window.getSelection().removeAllRanges(); window.find(q, false, false, true); } catch {} }, 250);
@@ -229,6 +232,7 @@ async function go(view) {
   window.ls.on('chat:event', onChatEvent);
   window.ls.on('goaltest:event', (s) => goalTestSay?.(s));
   window.ls.on('program:changed', ({ chatId }) => { if (C.of === chatId) loadPrograms(chatId); else delete progs[chatId]; });
+  window.ls.on('browse:changed', () => { clearTimeout(loadSites.t); loadSites.t = setTimeout(() => loadSites(C.of), 150); });
   window.ls.on('compare:event', onCompareEvent);
   window.ls.on('clips:event', onClipEvent);
   window.ls.on('shorts:event', onShortEvent);
@@ -240,10 +244,11 @@ async function go(view) {
   speechSynthesis.getVoices();
   window.ls.on('update:state', onUpdateState);
   api('update:state').then(onUpdateState).catch(() => {});
-  window.ls.on('chats:changed', (e) => { refreshChats(); if (e?.deleted) chatGone(e.deleted); });
+  window.ls.on('goals:changed', () => goalsChanged());
+  window.ls.on('chats:changed', (e) => { refreshChats().then(goalsChanged); if (e?.deleted) chatGone(e.deleted); });
   window.ls.on('models:changed', () => refreshModels().catch(() => {}));
   // a request answered on the phone, or one that no longer matters, leaves the screen here too
-  window.ls.on('tool:done', ({ id }) => { if (!S.approvals.some((a) => a.id === id)) return; S.approvals = S.approvals.filter((a) => a.id !== id); if (S.view === 'chat') renderThread(); renderNav(); });
+  window.ls.on('tool:done', ({ id }) => { if (!S.approvals.some((a) => a.id === id)) return; S.approvals = S.approvals.filter((a) => a.id !== id); if (S.view === 'chat') renderThread(); renderNav(); goalsChanged(); });
   window.ls.on('chat:external', async ({ chatId }) => { await refreshChats(); await reloadChat(chatId); });
   window.ls.on('remote:changed', () => { const box = document.querySelector('[data-phone]'); if (box) drawPhone(box); });
   window.ls.on('schedules:changed', () => { refreshScheduleCount(); if (S.view === 'schedules') viewSchedules(); });

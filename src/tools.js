@@ -132,6 +132,47 @@ function safePath(p, chat) {
   return abs;
 }
 
+// ---------- documents (docs.js) ----------
+const docs = require('./docs');
+// a file is long: what was shown of it, and where to go on. t: a part of a text file that begins at byte “at”
+function goesOn(t, at, size, cap = Infinity) {
+  let text = t.text, end = at + 60000; if (text.length > cap) { text = text.slice(0, Math.max(800, cap - 200)); const nl = text.lastIndexOf('\n'); if (nl > text.length / 2) text = text.slice(0, nl + 1); end = at + (t.bom && !at ? (t.enc === 'utf16le' ? 2 : 3) : 0) + (t.enc === 'utf16le' ? text.length * 2 : t.enc === 'west' ? text.length : Buffer.byteLength(text)); }
+  return end < size ? `${text.replace(/\n$/, '')}\n…(There is more: this was byte ${at} to ${end} of ${size}. Go on with read_file and start ${end}, or use search_text to find a certain place.)` : t.text;
+}
+async function readDoc(abs, start, ctx) {
+  const d = await docs.read(abs), name = path.basename(abs), from = Math.max(0, Math.floor(Number(start)) || 0), cap = Math.max(1000, Math.min(60000, ctx?.cap || 60000) - 300);
+  if (d.scan) {
+    if (!ctx?.sees) return `“${name}” is a scan: its ${d.pages} page${d.pages > 1 ? 's hold pictures' : ' holds a picture'} and no words, and you cannot see pictures. Say so, and that a model that can see pictures is needed for this file.`;
+    const most = require('./backends').owns(ctx.chat?.model) ? 1 : 3; // Colibri takes one picture at a time, and of three pages beside each other nothing can be read
+    const first = Math.min(d.pages, Math.max(1, from)), images = await docs.draw(abs, first, Math.min(most, d.pages - first + 1), ctx.signal), last = first + images.length - 1; if (!images.length) return `“${name}” is a scan without words, and its pages could not be shown.`;
+    return { text: `“${name}” is a scan of ${d.pages} page${d.pages > 1 ? 's' : ''}: there are no words in it that could be read. Here ${images.length > 1 ? `are pictures of the pages ${first} to ${last}` : `is a picture of page ${first}`}: read them yourself, and look closely at figures.${last < d.pages ? ` For the next pages call read_file with start ${last + 1}.` : ''}`, images, pic: true };
+  }
+  const all = d.text || '(There is no text in it.)'; if (from >= all.length) return `(That is the end of the file: its text has ${all.length} characters.)`;
+  let piece = all.slice(from, from + cap); const nl = piece.lastIndexOf('\n'); if (from + cap < all.length && nl > cap / 2) piece = piece.slice(0, nl); const end = from + piece.length;
+  return `${from ? '' : `“${name}”, ${d.kind}${d.kind === 'PDF' && d.pages > 1 ? `, ${d.pages} pages` : ''}. This is its text:\n\n`}${piece}${end < all.length ? `\n…(There is more: this was ${from} to ${end} of ${all.length}. Go on with read_file and start ${end}.)` : ''}`;
+}
+const isDoc = (args, chat) => { try { return /^(\.docx|\.xlsx|\.pdf)$/i.test(path.extname(safePath(args?.path, chat))); } catch { return false; } };
+const cellsOf = (c) => { if (typeof c === 'string') { try { c = JSON.parse(c); } catch { return null; } } return c && typeof c === 'object' && !Array.isArray(c) && Object.keys(c).length ? c : null; };
+// Written anew, a document of the user would lose its look: colours, widths, letterhead. Returns why the call goes back to the model
+async function lookLost(args, chat) {
+  let abs; try { abs = safePath(args?.path, chat); } catch { return ''; } const name = path.basename(abs), there = fs.existsSync(abs), xls = /\.xls[xm]$/i.test(abs);
+  if (cellsOf(args.cells) && !String(args.content || '').trim()) return !xls ? `“cells” are only for Excel files. ${docs.kind(abs) === 'Word' ? 'Change words in a Word file with edit_file.' : 'Give the whole text in “content”.'}` : there ? '' : `There is no “${name}” yet, so there are no cells to change. Give the whole table in “content”.`;
+  if (there && ADDING.test(args.mode || '')) return `Nothing was saved: adding with “mode” works for text files only, and “${name}” is ${docs.kind(abs) === 'Word' ? 'a Word file. To add something, call edit_file with a line that stands in it as old_text, and the same line with yours after it as new_text' : xls ? 'an Excel file. To add something, call write_document with “cells”, such as {"A9": "Rye", "B9": "4.20"}' : 'a PDF. Write all of it anew with write_document'}.`;
+  if (!there || String(args.replace) === 'true' || require('./undo').made(abs) || await docs.ours(abs)) return '';
+  return `“${name}” is there already and was not made by you. Written anew it would lose how it looks, such as colours, widths and pictures. Nothing was saved. ${xls ? 'To change some of its cells call write_document with “cells”, such as {"B5": "12.50"}.' : /docx$/i.test(abs) ? 'To change words in it use edit_file.' : 'A PDF cannot be changed in place.'} Or save yours under another name. Only if the user wants all of it replaced, call write_document again with replace: true.`;
+}
+// puts it on the disk, with a copy for undo
+function kept(abs, buf, ctx, text) {
+  const undo = require('./undo'), uid = undo.snap(abs, { chat: ctx?.chat, turn: ctx?.turn });
+  try { fs.mkdirSync(path.dirname(abs), { recursive: true }); fs.writeFileSync(abs, buf); } catch (e) { if (uid) undo.drop(uid); if (/^(EBUSY|EPERM|EACCES)$/.test(e.code) && fs.existsSync(abs)) throw new Error(`“${path.basename(abs)}” cannot be written: it seems to be open in another program. Save it under another name, or ask the user to close it.`); throw e; }
+  if (uid) undo.done(uid, abs); return { text, undo: uid || undefined };
+}
+async function saveDoc({ path: p, content, cells }, ctx) {
+  const abs = safePath(p, ctx?.chat), set = cellsOf(cells), only = set && !String(content || '').trim(); if (cells && !set && !String(content || '').trim()) throw new Error('“cells” has to look like {"B5": "12.50", "C5": "=B5*2"}.');
+  if (!(only ? /\.xls[xm]$/i : /\.(docx|xlsx|pdf)$/i).test(abs)) throw new Error('The name of the file has to end in .docx, .xlsx or .pdf.');
+  const r = only ? await docs.change(fs.readFileSync(abs), set) : await docs.make(abs, content); return kept(abs, r.buf, ctx, `Saved ${abs}, ${Math.max(1, Math.round(r.buf.length / 1024))} KB.${r.says ? '\n' + r.says : ''}`);
+}
+
 async function chatModels() {
   const a = await require('./ollama').listModels().catch(() => []);
   const b = await require('./backends').listModels().catch(() => []);
@@ -151,11 +192,13 @@ const helping = async (chat) => {
 // With Tor on, every request goes through a SOCKS5 proxy (Tor Browser listens on 9150, the Tor service on 9050).
 // The proxy rule has no "direct" fallback, so if Tor is not running the request fails instead of leaking your IP.
 let torSes = null, torRule = '';
-async function torSession() {
-  const { session } = require('electron');
+function torRuleOf() {
   const addr = String(store.getSettings().torProxy || '127.0.0.1:9150').trim().replace(/^socks5h?:\/\//i, '');
   if (!/^[\w.\-\[\]:]+:\d{2,5}$/.test(addr)) throw new Error('The Tor proxy address should look like 127.0.0.1:9150.');
-  const rule = 'socks5://' + addr;
+  return 'socks5://' + addr;
+}
+async function torSession() {
+  const { session } = require('electron'), rule = torRuleOf();
   if (!torSes) torSes = session.fromPartition('tor-web');
   if (torRule !== rule) { await torSes.setProxy({ proxyRules: rule }); torRule = rule; }
   return torSes;
@@ -250,6 +293,10 @@ const BUILTIN = {
       },
     ],
   },
+  browse: {
+    name: 'Websites', icon: '🧭', description: 'Open websites in a window of the app, press buttons, fill in forms and collect information. What sends, buys, deletes or agrees to something asks you every time. Signing in is your part.',
+    tools: require('./browse').TOOLS,
+  },
   image: {
     name: 'Images (ComfyUI)', icon: '🎨', description: 'Lets the model make pictures with your local ComfyUI. Heavy on the GPU, so it asks first.',
     tools: [{
@@ -299,8 +346,8 @@ const BUILTIN = {
         },
       },
       {
-        name: 'read_file', risk: 'read', description: 'Read a text file from the disk (60 KB at a time; set start to continue). Files attached to the chat are not there: their text is already in the message. A picture file (png, jpg, webp) is shown to you if you can see pictures.',
-        parameters: { type: 'object', properties: { path: { type: 'string' }, start: { type: 'integer', description: 'Byte to start from, default 0' } }, required: ['path'] },
+        name: 'read_file', risk: 'read', description: 'Read a file from the disk: text, PDF, Word, Excel or PowerPoint (a long one in parts; set start to go on). Files attached to the chat are not there: their text is already in the message. A picture file (png, jpg, webp) is shown to you if you can see pictures.',
+        parameters: { type: 'object', properties: { path: { type: 'string' }, start: { type: 'integer', description: 'Where to go on reading, default 0' } }, required: ['path'] },
         run: async ({ path: p, start }, ctx) => {
           const own = attached(ctx?.chat, p);
           if (own && !onDisk(p, ctx?.chat)) return own.text.length > 12000 ? `“${own.name}” is attached to this chat: its text is in the user’s message above. Answer from it.` : `“${own.name}” is attached to this chat. This is its text${own.truncated ? ' (only the beginning)' : ''}:\n\n${own.text}`;
@@ -308,16 +355,18 @@ const BUILTIN = {
           if (PIC.test(abs)) return pictureFor(abs);
           if (VID.test(abs)) return `This is a video file (${Math.round(fs.statSync(abs).size / 1048576)} MB). Videos can't be read as text here; use list_dir to see it.`;
           if (AUD.test(abs)) return `This is an audio file. It can't be read as text.`;
+          if (docs.outdated(abs)) return docs.outdated(abs); if (docs.kind(abs)) return readDoc(abs, start, ctx);
           const t = textfile.part(abs, start, 60000);
           if (!t) return `This is a binary file (${path.extname(abs) || 'no extension'}, ${fs.statSync(abs).size} bytes), not text, so it can't be read as text. Use list_dir to see it; don't try to read pictures, videos or audio.`;
           if (!t.text) { const { size } = fs.statSync(abs); return size ? `(That is the end of the file: it has ${size} bytes.)` : '(This file is empty: it has 0 bytes. Reading it again, or in another way, will not change that.)'; } // an answer without a word sends a model looking for it again and again
-          return t.text;
+          return goesOn(t, Math.max(0, Math.floor(Number(start)) || 0), fs.statSync(abs).size, ctx?.cap);
         },
       },
       {
-        name: 'write_file', risk: 'act', fill: whereTo, check: thrownAway, description: 'Save text in a file. A file that is not there is created. For a file that exists, set mode: "append" adds the content at its end, "prepend" at its beginning, and both keep what is in it; "replace" puts the content in place of all that is in it.',
+        name: 'write_file', risk: 'act', fill: whereTo, check: (args, chat) => (isDoc(args, chat) ? lookLost(args, chat) : thrownAway(args, chat)), description: 'Save text in a file. A file that is not there is created. For a file that exists, set mode: "append" adds the content at its end, "prepend" at its beginning, and both keep what is in it; "replace" puts the content in place of all that is in it.',
         parameters: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' }, mode: { type: 'string', enum: ['append', 'prepend', 'replace'], description: 'For a file that exists: "append" or "prepend" to add to it, "replace" to write all of it anew' } }, required: ['path', 'content'] },
         run: async ({ path: p, content, mode }, ctx) => {
+          if (isDoc({ path: p }, ctx?.chat)) return saveDoc({ path: p, content }, ctx); // text under such a name would be a broken file
           const abs = safePath(p, ctx?.chat), old = fs.existsSync(abs) ? textfile.open(abs) : null, more = !!old?.text && ADDING.exec(mode || '')?.[1].toLowerCase(), first = more === 'prepend';
           const data = old ? textfile.encode(more ? textfile.added(old, content, first) : textfile.ends(content, old.nl), old) : Buffer.from(String(content ?? '')); // it stays the kind of file it was
           const undo = require('./undo'), uid = undo.snap(abs, { chat: ctx?.chat, turn: ctx?.turn });
@@ -327,7 +376,12 @@ const BUILTIN = {
         },
       },
       {
-        name: 'search_text', risk: 'read', description: 'Search for text (case-insensitive) inside the files of a folder, recursively, or in one file. Returns up to 60 matching lines as path:line: text.',
+        name: 'write_document', risk: 'act', check: lookLost, description: 'Make a Word (.docx), Excel (.xlsx) or PDF file. Word and PDF: “content” is Markdown with headings, lists, **bold** and tables. Excel: “content” is a table, one line for each row with | between the cells; a line “# Name” begins another sheet; a cell that begins with = is a formula, such as =SUM(C2:C9). Let formulas work out every sum: the answer tells you what they give. To change only some cells of an Excel file that exists, give “cells” instead. Words in a Word file are changed with edit_file.',
+        parameters: { type: 'object', properties: { path: { type: 'string', description: 'The file, ending in .docx, .xlsx or .pdf' }, content: { type: 'string', description: 'Markdown, or the table for Excel' }, cells: { type: 'object', description: 'Only for an Excel file that exists: the cells to change and what goes in, such as {"B5": "12.50", "Prices!C3": "=B3*2"}', additionalProperties: { type: 'string' } }, replace: { type: 'boolean', description: 'true: write a file anew that is there already and was not made by you' } }, required: ['path'] },
+        run: (args, ctx) => saveDoc(args, ctx),
+      },
+      {
+        name: 'search_text', risk: 'read', description: 'Search for text (case-insensitive) inside the files of a folder, recursively, or in one file, also in PDF, Word and Excel files. Returns up to 60 matching lines as path:line: text.',
         parameters: { type: 'object', properties: { query: { type: 'string' }, path: { type: 'string', description: 'Folder or file to search, default "."' } }, required: ['query'] },
         run: async ({ query, path: p }, ctx) => {
           const q = String(query || '').toLowerCase(), out = [], here = onDisk(p, ctx?.chat), own = !here && attached(ctx?.chat, p); let root;
@@ -338,11 +392,14 @@ const BUILTIN = {
           if (own) return out.join('\n') || 'No matches.';
           try { root = safePath(p, ctx?.chat); if (!here) throw new Error('That folder does not exist. Use list_dir on "." to see the real folders.'); } catch (e) { if (out.length) return out.join('\n'); throw e; }
           const SKIP = /^(node_modules|\.git|dist|build|out|__pycache__|\.venv|venv|target|\.next)$/i;
-          const shut = secrets.marks(), inFile = (fp, name) => {
+          const papers = [], shut = secrets.marks(), inFile = (fp, name) => {
+            if (docs.kind(fp)) { if (!secrets.is(fp, shut)) papers.push([fp, name]); return; }
             let text; try { if (fs.statSync(fp).size > 1_500_000 || secrets.is(fp, shut)) return; const t = textfile.decode(fs.readFileSync(fp)); if (!t) return; text = t.text; } catch { return; }
             find(name, text);
           };
-          if (fs.statSync(root).isFile()) { inFile(root, path.basename(root)); return out.join('\n') || 'No matches.'; }
+          // documents have to be unpacked first, so they come last and not without end
+          const inPapers = async () => { const t0 = Date.now(); let left = 0; for (const [fp, name] of papers) { if (out.length >= 60) break; if (ctx?.signal?.aborted) throw new Error('Stopped.'); if (Date.now() - t0 > 20000) { left++; continue; } try { find(name, (await docs.read(fp)).text); } catch {} } return (out.join('\n') || 'No matches.') + (left ? `\n(${left} more document${left > 1 ? 's were' : ' was'} not searched: it took too long. Search in one of them, or in a smaller folder.)` : ''); };
+          if (fs.statSync(root).isFile()) { inFile(root, path.basename(root)); return inPapers(); }
           const walk = (dir, depth) => {
             if (out.length >= 60 || depth > 8) return;
             let ents; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
@@ -354,14 +411,16 @@ const BUILTIN = {
             }
           };
           walk(root, 0);
-          return out.length ? out.join('\n') : 'No matches.';
+          return inPapers();
         },
       },
       {
-        name: 'edit_file', risk: 'act', description: 'Edit a text file by replacing one exact piece of text, which can span several lines, with another. old_text must appear exactly once; include enough surrounding lines to make it unique.',
+        name: 'edit_file', risk: 'act', description: 'Edit a text or Word file by replacing one exact piece of text, which can span several lines, with another. old_text must appear exactly once; include enough surrounding lines to make it unique.',
         parameters: { type: 'object', properties: { path: { type: 'string' }, old_text: { type: 'string' }, new_text: { type: 'string' } }, required: ['path', 'old_text', 'new_text'] },
         run: async ({ path: p, old_text, new_text }, ctx) => {
           const own = attached(ctx?.chat, p); if (own && !onDisk(p, ctx?.chat)) throw new Error(`“${own.name}” is only attached to this chat, it is not a file in the shared folder. Put the new text in your answer, or save it with write_file if the user wants a file.`);
+          const doc = docs.kind(mustBe(p, ctx?.chat)); if (doc === 'Word') { const abs = mustBe(p, ctx?.chat); return kept(abs, await docs.reword(fs.readFileSync(abs), old_text, new_text), ctx, `Edited ${abs}`); }
+          if (doc) throw new Error(doc === 'Excel' ? 'In an Excel file the cells are changed: call write_document with this path and “cells”, such as {"B5": "12.50"}.' : `A ${doc} file cannot be changed here. Make a new file with write_document instead.`);
           const abs = mustBe(p, ctx?.chat), old = textfile.open(abs), { n, text, there } = textfile.changed(old, old_text, new_text);
           if (n === 1 && there) return `Nothing was changed in ${abs}: what you want to write there is in this place already, so this change was made before. Go on with the next one.`;
           if (n === 0 && there) throw new Error('old_text is not in the file, but new_text is, so this change seems to be made already. Read the file again before you change more.');
@@ -551,7 +610,7 @@ function projectContext(chat, anew = true) {
     }
   };
   walk(root, 0, '');
-  const text = `The user is working in the project folder "${path.basename(root)}" (${root}). Use the file tools (list_dir, read_file, search_text, edit_file, write_file) with paths relative to it; read before you edit, prefer small edit_file changes over rewriting whole files, and explain what you change. Folder overview (files may have come or gone since; list_dir shows it as it is now):\n${lines.join('\n')}${notes}`;
+  const text = `The user is working in the project folder "${path.basename(root)}" (${root}). Use the file tools (list_dir, read_file, search_text, edit_file, write_file) with paths relative to it; write_document makes Word, Excel and PDF files; read before you edit, prefer small edit_file changes over rewriting whole files, and explain what you change. Folder overview (files may have come or gone since; list_dir shows it as it is now):\n${lines.join('\n')}${notes}`;
   told.set(chat.id, { root, notes, text }); return text;
 }
 
@@ -579,7 +638,7 @@ async function build({ chat, warn = () => {}, only, without = [] }) {
       for (const t of BUILTIN[c.id].tools) {
         if (t.when && !asked.has(t.when)) asked.set(t.when, await t.when(chat));
         if (t.when && !asked.get(t.when)) continue;
-        add(`${c.id}__${t.name}`, t, { connectorId: c.id, connectorName: c.name, tool: t.name, risk: t.risk, approval: t.free ? 'auto' : c.approval, run: t.run, fill: t.fill, check: t.check, shows: t.shows });
+        add(`${c.id}__${t.name}`, t, { connectorId: c.id, connectorName: c.name, tool: t.name, risk: t.risk, approval: t.free ? 'auto' : c.approval, run: t.run, fill: t.fill, check: t.check, weigh: t.weigh, key: t.key, shows: t.shows });
       }
     } else {
       for (const t of c._tools || []) {
@@ -624,4 +683,4 @@ async function build({ chat, warn = () => {}, only, without = [] }) {
 // the names of a connector's tools, as far as they are known without starting it
 const toolNames = (c) => (c.kind === 'builtin' ? BUILTIN[c.id]?.tools || [] : mcp.known(c.id)).map((t) => String(t.name));
 
-module.exports = { KEPT, realCurl, safePath, testTor, projectContext, build, toolNames, allConnectors, BUILTIN, clip, capResult };
+module.exports = { torRule: torRuleOf, KEPT, realCurl, safePath, testTor, projectContext, build, toolNames, allConnectors, BUILTIN, clip, capResult };

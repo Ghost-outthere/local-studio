@@ -57,8 +57,10 @@ const full = (name) => (/:[^/]*$/.test(name) ? name : name + ':latest');
 const asked = new Set(), used = (name) => (name ? asked.has(full(name)) : asked.size > 0), forget = () => asked.clear(); // models of this app that may still be loaded
 // Its turn beside Colibri, see turns.js. Whoever asks several times, or has a time limit, takes the seat first and passes it on
 const seat = (model, o) => (backends.owns(model) ? turns.seat('colibri', o) : modelsCache.find((m) => m.name === full(model))?.cloud ? turns.FREE : turns.seat('ollama', o));
+// Nothing in Ollama ends an answer that does not end by itself: gemma4 once wrote for 71 minutes, and everything else waited. A tool call shows only once it is whole, so nobody saw what was going on
+const MOST = 32768;
 async function* own(body, signal, { seat: mine = seat(body.model) } = {}) {
-  try { yield* mine.turn(signal); asked.add(full(body.model)); await beforeChat().catch(() => {}); yield* ndjson('/api/chat', { stream: true, ...body }, signal); } finally { mine.rest(); }
+  try { yield* mine.turn(signal); asked.add(full(body.model)); await beforeChat().catch(() => {}); yield* ndjson('/api/chat', { stream: true, ...body, options: { num_predict: MOST, ...body.options } }, signal); } finally { mine.rest(); }
 }
 const chat = (body, signal, o) => (backends.owns(body.model) ? backends.chat(body, signal, o) : own(body, signal, o));
 // text to speech, for the models that can: answers with a WAV

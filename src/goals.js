@@ -16,7 +16,7 @@ const SLOW = [30, 60];        // tool results without a finished step: say so, s
 const TRIES = [3, 6];         // failed checks of one step: say so, stop
 const QUIET = 3;              // times in a row that the model just stops although steps are open
 const RETRIES = [20e3, 90e3]; // after an error (the engine went down, no connection) it is tried again after so long
-const LONG = [6000, 40e3];     // characters of thoughts in one step: from here on circles are looked for, and here it is enough
+const LONG = [6000, 40e3, 100e3]; // characters of thoughts in one step: from here on circles are looked for, and here it is enough. The last one is for a chat without a goal, where long thinking may be what was asked for
 const MINUTES = [15, 30, 60, 120, 240, 480];
 const DAY = 24 * 3600e3;
 
@@ -67,6 +67,13 @@ function failed(chat, message) {
 const OUTWARD = new Set('post posts publish repost unpublish send delete remove erase drop destroy purge wipe clear trash archive share schedule scheduled tweet comment reply message email mail invite pay buy order purchase checkout transfer withdraw deposit trade book submit cancel revoke subscribe unsubscribe follow unfollow like dm upload merge deploy release push sign approve decline reset uninstall install overwrite charge refund donate create_schedule'.split(' '));
 const words = (name) => String(name || '').replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z]+/).filter(Boolean);
 const outward = (tool, args) => words(tool).some((w) => OUTWARD.has(w)) || Object.entries(args || {}).some(([k, v]) => typeof v === 'string' && ((/method|action|operation|verb/i.test(k) && (/^\s*(post|put|patch|delete)\s*$/i.test(v) || words(v).some((w) => OUTWARD.has(w)))) || (/sql|query|statement|mutation/i.test(k) && /^\s*(delete|drop|truncate|update|insert|alter|create|grant|mutation)\b/i.test(v))));
+// The same for a browser that is driven through a connector, such as Playwright: there it depends on what is pressed, and the tool only says what the model calls it
+function drives(tool, args = {}) {
+  const t = words(tool).join('_'); if (!/^(?:browser_|page_|puppeteer_|playwright_|chrome_)/.test(t)) return false; if (/evaluate|run_code|script|upload|dialog|install|download/.test(t)) return true;
+  if (/press_key|keyboard|key_press/.test(t)) return /enter|return|space/i.test(String(args.key ?? args.text ?? args.keys ?? '')); if (args.submit === true || args.submit === 'true') return true;
+  const names = [args.element, args.text && /click|press|tap/.test(t) ? args.text : '', args.selector, args.name, args.label, ...(Array.isArray(args.fields) ? args.fields.map((f) => f?.name || f?.element) : [])].filter((x) => typeof x === 'string' && x.trim()).join(' · ');
+  if (/click|press|tap|drag/.test(t)) { const b = require('./browse'); return !names || !!b.why(names) || /\b(?:sign|log)[ -]?(?:in|up|on)\b|\b(?:continue|checkout|submit|proceed|finish|complete)\b/i.test(names); } return /type|fill|select/.test(t) && /password|passcode|card|cvv|cvc|\bcode\b|iban|ssn/i.test(names);
+}
 const real = (p) => { for (let up = path.resolve(p), rest = ''; ; rest = path.join(path.basename(up), rest), up = path.dirname(up)) { try { return path.join(fs.realpathSync(up), rest); } catch { if (path.dirname(up) === up) return path.resolve(p); } } }; // where it really is, also behind a link
 const within = (root, p) => { const r = path.relative(real(root), real(p)); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
 // Returns null when this goal says nothing about it, { ok: true, cwd? } or { why } when it has to be asked although its kind was ticked
@@ -84,7 +91,7 @@ function permits(chat, t, args) {
   }
   if (id === 'social' || !a.tools.includes(id)) return null;
   if (id === 'agents' && t.tool !== 'delegate_task') return null;
-  return t.danger || outward(t.tool, args) ? { why: 'Posting, sending, deleting and buying always ask, also during a goal.' } : { ok: true };
+  return t.danger || outward(t.tool, args) || t.connectorId !== 'browse' && drives(t.tool, args) ? { why: 'Posting, sending, deleting and buying always ask, also during a goal.' } : { ok: true };
 }
 // connectors this goal needs, for a model that otherwise only gets the ones its user talks about (see named.js)
 const needs = (chat, c) => { const a = chat?.goal?.allow; return !!a && (a.tools.includes(c.id) || (c.id === 'shell' && a.shell) || (c.id === 'files' && a.files)); };
@@ -140,10 +147,14 @@ function tick(chat, ms = 0) {
   return g.spentMs >= g.limitMin * 60000 ? 'time' : g.calls >= SLOW[1] ? 'slow' : '';
 }
 // Thinks without end, or the same again and again: nobody is there to press Stop
-const circles = (t) => t.length > LONG[1] || (t.length > LONG[0] && t.slice(-20e3).split(t.slice(-160)).length > 4);
-const act = (thoughts) => say(`you have been thinking for a long time without doing anything. Do not think it all through again. Your last thoughts were: “…${String(thoughts || '').slice(-1200).trim()}”. Act on them now: call a tool.`);
+const circles = (t, chat) => t.length > LONG[chat ? 2 : 1] || (t.length > LONG[0] && t.slice(-20e3).split(t.slice(-160)).length > 4) || ring(t, 2400, 300); // the last: one short sentence over and over
+// an answer that only says the same again and again: its last 12,000 characters are one piece repeated exactly
+function ring(t, n = 12e3, most = 3000) { if (t.length < n) return false; const end = t.slice(-n), at = end.lastIndexOf(end.slice(-60), end.length - 61), by = end.length - 60 - at; if (at < 0 || by > most) return false; for (let i = by; i < end.length; i++) if (end[i] !== end[i - by]) return false; return true; }
+const act = (thoughts, g) => say(`you have been thinking for a long time without doing anything. Do not think it all through again. Your last thoughts were: “…${String(thoughts || '').slice(-1200).trim()}”. Act on them now: call a tool${g ? '' : ', or answer'}.`);
+// A call that never came to an end. Ollama shows a call only once it is whole, so of this one there is nothing to see
+const shorter = () => say('your last step was so long that it was cut off, and nothing of it was done. Do it again and keep it short. A long file goes in parts: write the first part, then add the next ones.');
 // It was stopped for that. Returns what to tell it, '' when that did not help a few times
-function overthought(chat, thoughts) { const g = active(chat); if (!g) return ''; g.long = (g.long || 0) + 1; if (g.long > 2) { pause(chat, 'long'); return ''; } return act(thoughts); }
+function overthought(chat, thoughts, cut) { const g = active(chat); if (!g) return ''; g.long = (g.long || 0) + 1; if (g.long > 2) { pause(chat, 'long'); return ''; } return cut ? shorter() : act(thoughts, g); }
 // a tool has answered
 function worked(chat, name) { const g = active(chat); if (!g) return; g.quiet = 0; g.errors = 0; g.long = 0; if (!/^goal__/.test(name)) g.calls = (g.calls || 0) + 1; }
 
@@ -152,15 +163,20 @@ const size = (n) => (n < 1024 ? `${n} bytes` : n < 1048576 ? `${(n / 1024).toFix
 const flat = (s) => String(s).replace(/\s+/g, ' ').toLowerCase().trim();
 const NOTHING = /^\s*(?:(?:echo|write-(?:host|output)|print|rem|exit\s+0|cd|pwd|get-location|get-date|whoami|start-sleep|\$?true)\b[^;&|\n]*|(?:dir|ls|gci|get-childitem|tree|cls|clear|ps|get-process|tasklist|netstat|history)(?:\s+[-/]\w+)*\s*|#.*)?$/i; // commands that work whatever was done
 
-function checkFile(chat, file, contains) {
+async function checkFile(chat, file, contains) {
   const g = chat.goal; let abs; try { abs = require('./tools').safePath(file, chat); } catch (e) { return { ok: false, says: e.message }; }
   const name = path.basename(abs); let st; try { st = fs.statSync(abs); } catch { return { ok: false, says: `There is no file “${file}”.` }; }
   if (st.isDirectory()) { const n = fs.readdirSync(abs).length; return contains ? { ok: false, says: `“${file}” is a folder. Name the file that has to contain the text.` } : n ? { ok: true, says: `the folder ${name} is there, with ${n} item${n > 1 ? 's' : ''}` } : { ok: false, says: `The folder “${file}” is empty.` }; }
   if (!st.size) return { ok: false, says: `“${file}” is there, but it is empty.` };
+  if (contains && require('./docs').kind(abs)) {
+    let d; try { d = await require('./docs').read(abs); } catch (e) { return { ok: false, says: e.message }; }
+    const bare = (t) => flat(t.replace(/\*\*|__|`|[|#]/g, ' ')); return bare(d.text).includes(bare(contains)) ? { ok: true, says: `${name} contains “${one(contains, 60)}”` } : { ok: false, says: `“${file}” is there, but the text “${one(contains, 120)}” is not in it.${d.kind === 'Excel' ? ' In an Excel file the cells of a row stand apart: name what is in one cell.' : ''}` };
+  }
   if (contains) {
     const t = require('./textfile').decode(fs.readFileSync(abs)); if (!t) return { ok: true, says: `${name} is there (${size(st.size)})` }; // a picture or a program holds no words to look for
     return flat(t.text).includes(flat(contains)) ? { ok: true, says: `${name} contains “${one(contains, 60)}”` } : { ok: false, says: `“${file}” is there, but the text “${one(contains, 120)}” is not in it.` };
   }
+  if (require('./docs').makes(abs)) try { await require('./docs').read(abs); } catch (e) { return { ok: false, says: e.message }; } // a file that only has the name of a document
   if (Math.max(st.mtimeMs, st.birthtimeMs || 0) < g.started - 2000) return { ok: false, says: `“${file}” was there before this goal began and has not been changed since, so it does not show that the step was done. Name in “contains” what is in it, or another check.` };
   return { ok: true, says: `${name} is there (${size(st.size)})` };
 }
@@ -234,7 +250,7 @@ async function check(chat, { file, contains, command, page }, ctx) {
     if (contains && !file && !page && !flat(text).includes(flat(contains))) return { ok: false, says: `\`${one(command, 120)}\` ran, but “${one(contains, 120)}” is not in what it printed:\n${text.slice(-1000).trim()}` };
     if (!file && !page) return { ok: true, says: `\`${one(command, 80)}\` ran without an error` };
   }
-  if (file) { const all = Array.isArray(file) ? file : [file], got = all.map((f) => checkFile(chat, f, contains)), bad = got.find((r) => !r.ok); return bad || { ok: true, says: got.map((r) => r.says).join(', ') }; }
+  if (file) { const all = Array.isArray(file) ? file : [file], got = await Promise.all(all.map((f) => checkFile(chat, f, contains))), bad = got.find((r) => !r.ok); return bad || { ok: true, says: got.map((r) => r.says).join(', ') }; }
   return checkPage(String(page), contains, ctx);
 }
 
@@ -304,7 +320,7 @@ async function stepDone(chat, args, ctx) {
 }
 function askUser(chat, args) {
   const g = active(chat); if (!g) return OVER;
-  const q = String(args.question || args.text || '').trim(); if (!q) throw new Error('Say in “question” what you need to know.');
+  const q = String(args.question || args.text || '').trim(); if (!q) throw new Error('Say in “question” what you need to know.'); const own = require('./browse').secret(chat.id, q); if (own) throw new Error(own);
   halt(chat, 'waiting', 'ask', { ask: one(q, 400) });
   return { text: 'The user was asked. The work goes on when they answer.', says: q };
 }
@@ -322,4 +338,7 @@ const tools = () => TOOLS.map((t) => ({ def: { name: 'goal__' + t.name, descript
 // for the lists of chats
 const brief = (g) => (g ? { state: g.state, done: g.steps.length - left(g).length, of: g.steps.length, ...(g.auto ? { auto: g.auto.of, why: g.why } : {}) } : undefined);
 
-module.exports = { start, active, pause, halt, resume, reset, stale, failed, permits, needs, note, ending, claims, aside, tick, circles, act, overthought, worked, tools, allowance, brief, planText, outward, within, RULES, ALONE, MINUTES, _check: check };
+// for the screen with all goals (autogoals.js, renderer/goalboard.js)
+const sum = (g) => { const at = next(g), s = g.steps[at]; return { state: g.state, why: g.why || '', ask: one(g.ask), error: one(g.error), text: one(g.text), done: g.steps.length - left(g).length, of: g.steps.length, at, now: s ? one(s.text, 200) : '', proof: s?.tries ? one(s.proof, 200) : '', unchecked: g.steps.some((x) => x.state === 'done' && !x.checked), perMin: g.perMin, limitMin: g.limitMin, spentMs: g.spentMs, retryAt: g.retryAt || 0, from: g.auto?.from || '', changed: !!g.turns?.length && !g.undone }; };
+
+module.exports = { sum, start, active, pause, halt, resume, reset, stale, failed, permits, needs, note, ending, claims, aside, tick, circles, ring, act, shorter, overthought, worked, tools, allowance, brief, planText, outward, drives, within, RULES, ALONE, MINUTES, _check: check };

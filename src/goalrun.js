@@ -54,6 +54,7 @@ module.exports = (d) => {
 
   const of = (id) => { const chat = store.getChat(id); if (!chat?.goal) throw new Error('This chat has no goal.'); return chat; };
   const inFolder = (chat, a) => (chat.project ? a : { ...a, files: false, shell: false }); // files and commands only inside a folder
+  const fits = async (use) => { if (!use) throw new Error('Pick a model first.'); if (use === 'auto') return; const info = await require('./ollama').modelInfo(use).catch(() => null); if (String(use).startsWith('comfy::') || (info && !info.tools)) throw new Error(`${info?.display || use} cannot use tools, and a goal needs them. Choose another model.`); };
   const calls = {
     // What a goal may do without asking is settled here, by the user and by nobody else
     'goal:start': async ({ chatId, msgId, text, minutes, allow, folder, model, without, images, files, recipes: like, title, scheduleId, auto }) => {
@@ -62,7 +63,7 @@ module.exports = (d) => {
       if (chat && runs.has(chat.id)) throw new Error('This chat is already generating.');
       if (['working', 'waiting'].includes(chat?.goal?.state)) throw new Error('This chat has a goal already. Stop that one first, or start the new one in a new chat.');
       const use = model || (chat?.auto ? 'auto' : chat?.model) || store.getSettings().defaultModel; if (!use) throw new Error('Pick a model first.');
-      if (use !== 'auto') { const info = await require('./ollama').modelInfo(use).catch(() => null); if (String(use).startsWith('comfy::') || (info && !info.tools)) throw new Error(`${info?.display || use} cannot use tools, and a goal needs them. Choose another model.`); }
+      await fits(use);
       let dir = ''; if (folder) { dir = path.resolve(String(folder)); let st = null; try { st = fs.statSync(dir); } catch {} if (!st?.isDirectory()) throw new Error('That is not a folder.'); if (path.dirname(dir) === dir) throw new Error('Choose a folder, not a whole drive.'); }
       if (!chat) chat = store.createChat({ model: use, ...(title ? { title: String(title).slice(0, 160) } : {}), ...(scheduleId ? { scheduleId } : {}) }); else d.useModel(chat, use);
       if (dir) { chat.project = dir; d.preset(chat); }
@@ -73,8 +74,8 @@ module.exports = (d) => {
       store.saveChat(chat); log('INFO', `goal started in "${chat.title}" (${chat.model || 'auto'}), ${chat.goal.limitMin} min`);
       d.startRun(chat, without); return { chatId: chat.id, goal: chat.goal };
     },
-    'goal:pause': ({ chatId }) => { const chat = of(chatId), r = runs.get(chatId); rest(chatId); if (r) r.ac.abort(); else if (['working', 'waiting'].includes(chat.goal.state)) { goals.pause(chat, 'user'); said(chat); } return true; },
-    'goal:resume': ({ chatId, minutes, without }) => { const chat = of(chatId); if (minutes) chat.goal.perMin = mins(minutes); return go(chat, 'user', without); },
+    'goal:pause': ({ chatId }) => { const chat = of(chatId), r = runs.get(chatId); rest(chatId); d.rested?.(); if (r) r.ac.abort(); else if (['working', 'waiting'].includes(chat.goal.state)) { goals.pause(chat, 'user'); said(chat); } return true; },
+    'goal:resume': ({ chatId, minutes, without }) => { const chat = of(chatId); if (minutes) chat.goal.perMin = mins(minutes); d.goesOn?.(); return go(chat, 'user', without); },
     'goal:stop': ({ chatId }) => { const chat = of(chatId); rest(chatId); if (chat.goal.state !== 'done') goals.halt(chat, 'stopped', ''); runs.get(chatId)?.ac.abort(); programs.goalOver(chat.goal.id); said(chat); return true; },
     'goal:set': ({ chatId, minutes, allow }) => {
       const chat = of(chatId), g = chat.goal; if (runs.has(chatId)) throw new Error('Pause the goal first.');
@@ -83,18 +84,18 @@ module.exports = (d) => {
       said(chat); return g;
     },
     // the files it changed, each as it is called in its folder. fresh: it was not there before
-    'goal:changes': ({ chatId }) => { const chat = of(chatId), seen = new Map(); for (const r of undo.forTurns(chat.goal.turns)) if (!r.undone && !seen.has(r.file)) seen.set(r.file, { file: (chat.project && path.relative(chat.project, r.file)) || r.file, fresh: !r.existed }); return [...seen.values()]; },
+    'goal:changes': ({ chatId }) => { const chat = of(chatId), seen = new Map(); for (const r of undo.forTurns(chat.goal.turns)) if (!r.undone && !r.kept && !seen.has(r.file)) seen.set(r.file, { file: (chat.project && path.relative(chat.project, r.file)) || r.file, fresh: !r.existed }); return [...seen.values()]; },
     'goal:undo': ({ chatId, force }) => {
       const chat = of(chatId); if (runs.has(chatId)) throw new Error('Pause the goal first.');
-      const r = undo.restoreTurn(chat.goal.turns, { force: !!force }); if (r.restored) { chat.goal.undone = Date.now(); said(chat); }
+      const r = undo.restoreTurn(chat.goal.turns, { force: !!force }); if (r.restored) { if (!undo.forTurns(chat.goal.turns).some((x) => !x.undone)) chat.goal.undone = Date.now(); said(chat); }
       return { restored: r.restored, skipped: r.skipped.map((x) => ({ ...x, file: (chat.project && path.relative(chat.project, x.file)) || x.file })) };
     },
     // “Stop everything”: also those that wait for a GPU job or are about to be tried again
-    'goal:pauseAll': () => { let n = 0; for (const c of store.listChats()) { if (!['working', 'waiting'].includes(c.goal?.state)) continue; const chat = store.getChat(c.id); if (!chat || chat.goal.why === 'ask') continue; rest(c.id); n++; const r = runs.get(c.id); if (r) r.ac.abort(); else { goals.pause(chat, 'user'); said(chat); } } for (const p of programs.running()) programs.stop(p.id, 'you stopped everything'); return n; },
+    'goal:pauseAll': () => { let n = 0; d.rested?.(); for (const c of store.listChats()) { if (!['working', 'waiting'].includes(c.goal?.state)) continue; const chat = store.getChat(c.id); if (!chat || chat.goal.why === 'ask') continue; rest(c.id); n++; const r = runs.get(c.id); if (r) r.ac.abort(); else { goals.pause(chat, 'user'); said(chat); } } for (const p of programs.running()) programs.stop(p.id, 'you stopped everything'); return n; },
     // what was learned from goals (recipes.js). A model only ever proposes one: here the user keeps it or not
     'recipe:list': () => recipes.list(), 'recipe:save': (r) => recipes.save(r), 'recipe:delete': ({ id }) => recipes.remove(id), 'recipe:match': ({ text }) => recipes.match(String(text || '').slice(0, 6000)),
     'recipe:keep': ({ chatId, change }) => { const chat = of(chatId); recipes.keep(chat, change); said(chat); return chat.goal; }, 'recipe:drop': ({ chatId }) => { const chat = of(chatId); recipes.drop(chat); said(chat); return chat.goal; },
     'helpers:list': () => helpers.list(), 'helpers:save': (r) => helpers.save(r), 'helpers:delete': ({ id }) => helpers.remove(id), 'helpers:restore': () => helpers.restore(),
   };
-  return { atWork, busy, rest, go, after, wake, message, jobOver, stop, cut, unfinished, calls, timers };
+  return { fits, atWork, busy, rest, go, after, wake, message, jobOver, stop, cut, unfinished, calls, timers };
 };

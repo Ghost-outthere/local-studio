@@ -372,6 +372,8 @@ input.title-edit:focus { border-color: var(--accent); background: var(--bg); }
 /* home */
 .homeacts { display: grid; align-items: stretch; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin: 4px 0 16px; }
 .homeacts:has(> :nth-child(6)) { grid-template-columns: repeat(3, 1fr); } @media (min-width: 1380px) { .homeacts:has(> :nth-child(6)) { grid-template-columns: repeat(6, 1fr); } }
+/* seven of them: the goal takes two places, so both rows are full */
+.homeacts:has(> :nth-child(7)) { grid-template-columns: repeat(4, 1fr); } .homeacts:has(> :nth-child(7)) > [data-home-act="goal"] { grid-column: span 2; }
 .homeact { display: grid; align-content: start; gap: 3px; justify-items: start; text-align: left; padding: 14px; border-radius: 14px; border: 1px solid var(--border); background: var(--panel); color: var(--text); }
 .homeact:hover { border-color: var(--accent); } .homeact .ico { color: var(--accent); margin-bottom: 4px; } .homeact .faint { font-size: 12.5px; }
 .homegrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; align-items: start; }

@@ -79,7 +79,7 @@ const told = (g) => (g.full ? { full: clip(g.full, 2000), ...(Array.isArray(g.ke
 function goalOf(c) {
   const g = c?.goal; if (!g) return undefined;
   return { state: g.state, why: g.why, ask: g.ask || '', error: clip(g.error, 300), text: clip(g.text, 1500), steps: g.steps.map((s) => ({ text: s.text, state: s.state, proof: clip(s.proof, 300), checked: s.checked, tries: s.tries })), limitMin: g.limitMin, perMin: g.perMin, spentMs: g.spentMs, retryAt: g.retryAt || 0,
-    allow: { files: g.allow.files, shell: g.allow.shell, tools: g.allow.tools }, folder: c.project ? path.basename(c.project) : '', shellOff: !!g.allow.shell && !!g.without?.includes('shell'), learned: g.learned && { name: g.learned.name, use: g.learned.use, text: g.learned.text, state: g.learned.state, better: !!g.learned.better, was: g.learned.was } };
+    allow: { files: g.allow.files, shell: g.allow.shell, tools: g.allow.tools }, folder: c.project ? path.basename(c.project) : '', changed: !!g.turns?.length && !g.undone, shellOff: !!g.allow.shell && !!g.without?.includes('shell'), learned: g.learned && { name: g.learned.name, use: g.learned.use, text: g.learned.text, state: g.learned.state, better: !!g.learned.better, was: g.learned.was } };
 }
 // Programs that keep running beside a chat. The phone sees what they are called and can stop them; starting one is a command, and for the PC
 const programsOf = (id) => require('./programs').list(id).slice(-20).map((p) => ({ n: p.n, name: p.name, state: p.state, code: p.code, ts: p.ts, url: p.url, why: p.why }));
@@ -88,7 +88,7 @@ function message(m) {
     id: m.id, role: m.role, ts: m.ts, model: m.model, name: m.name,
     content: m.role === 'tool' ? clip(m.content, 1500) : m.content || '',
     thinking: m.thinking ? clip(m.thinking, 4000) : undefined, stopped: m.stopped || undefined, paused: m.paused || undefined, warning: m.warning || undefined,
-    calls: m.tool_calls?.map((t) => t.name),
+    calls: m.tool_calls?.map((t) => t.name), did: m.did || undefined,
     pictures: m.images?.length || undefined,
     files: m.files?.map((f) => f.name), goal: m.goal || undefined, recipe: m.recipe?.map((r) => r.name),
     helper: m.helper ? { name: m.helper.name, ms: m.helper.ms, calls: (m.helper.calls || []).map((x) => ({ name: x.name, what: clip(x.what, 90), status: x.status })) } : undefined,
@@ -101,12 +101,12 @@ function message(m) {
 const shellBlocked = () => !deps.settings().remoteShell;
 const without = () => (shellBlocked() ? ['shell'] : []);
 function approvals() {
-  return deps.approvals().map((a) => ({ id: a.id, chatId: a.chatId, connector: a.connector, tool: a.tool, args: clip(JSON.stringify(a.args || {}, null, 2), 4000), risk: a.risk, why: a.why || '', safe: !!a.safe, by: a.by ? clip(a.by, 40) : undefined, blocked: shellBlocked() && String(a.name).startsWith('shell__'), ...(a.picture ? { picture: a.picture } : {}) }));
+  return deps.approvals().map((a) => ({ id: a.id, chatId: a.chatId, connector: a.connector, tool: a.tool, args: clip(JSON.stringify(a.args || {}, null, 2), 4000), risk: a.risk, why: a.why || '', safe: !!a.safe, ...(a.hand ? { hand: true } : {}), by: a.by ? clip(a.by, 40) : undefined, blocked: shellBlocked() && String(a.name).startsWith('shell__'), ...(a.picture ? { picture: a.picture } : {}) }));
 }
 const need = (v, what) => { if (typeof v !== 'string' || !v) throw new Refused(400, what + ' is missing.'); return v; };
 const chatOf = (id) => { const c = deps.chat(need(id, 'The chat')); if (!c) throw new Refused(404, 'That chat no longer exists.'); return c; };
 // documents sent from the phone for one message: read once, then removed
-const DOCS = /\.(txt|md|csv|json|log|pdf|docx|html?|xml|ya?ml|py|js|ts|rtf)$/i, MAX_DOC = 25 * 1024 * 1024;
+const DOCS = /\.(txt|md|csv|json|log|pdf|docx|xlsx|pptx|html?|xml|ya?ml|py|js|ts|rtf)$/i, MAX_DOC = 25 * 1024 * 1024;
 const docs = () => file('phone-files');
 function sentFile(id) {
   const f = path.join(docs(), path.basename(need(id, 'The file')));
@@ -116,7 +116,7 @@ function sentFile(id) {
 async function receiveDoc(req, url) {
   const name = String(url.searchParams.get('name') || '');
   const ext = (DOCS.exec(name) || [])[0];
-  if (!ext) throw new Refused(400, 'Send a text, Markdown, CSV, JSON, log, PDF, Word, HTML, XML or code file.');
+  if (!ext) throw new Refused(400, 'Send a text, Markdown, CSV, JSON, log, PDF, Word, Excel, PowerPoint, HTML, XML or code file.');
   if (Number(req.headers['content-length']) > MAX_DOC) throw new Refused(413, 'Files from the phone can be at most 25 MB.');
   const room = await deps.call('disk:room').catch(() => Infinity);
   if (Number(req.headers['content-length']) + 256 * 1024 * 1024 > room) throw new Refused(507, 'The PC is too low on disk space for this file. Free some space first.');
@@ -196,7 +196,7 @@ async function updateInfo() {
   return { status: u.status, current: u.current, version: u.version, percent: u.percent || 0, checked: u.checked || 0, error: clip(u.error, 160), busy: { replies: deps.runningIds().length, uploading } };
 }
 const routes = {
-  state: async () => ({ version: deps.version, edition: edition(), running: deps.runningIds(), approvals: approvals(), live: Object.fromEntries(live), shell: !shellBlocked(), n: news }),
+  state: async () => ({ version: deps.version, edition: edition(), running: deps.runningIds(), approvals: approvals(), live: Object.fromEntries(live), shell: !shellBlocked(), offer: deps.settings().goalOffer !== false, n: news }),
   // what the PC is busy with, for the phone's status card
   status: async () => {
     const [col, ps, sched, queue] = await Promise.all([deps.call('colibri:status').catch(() => null), deps.call('models:ps').catch(() => []), deps.call('schedules:list').catch(() => []), deps.call('queue:list').catch(() => [])]);
@@ -245,7 +245,7 @@ const routes = {
   // ---- goals. The phone names no folder: a goal works in the one its chat has. Commands stay off unless this PC allows them from the phone ----
   goalOptions: async ({ id }) => {
     const c = chatOf(id), list = await deps.call('connectors:list');
-    return { folder: c.project ? path.basename(c.project) : '', noShell: shellBlocked() ? 'Commands can only be allowed on your PC.' : '', tools: list.filter((x) => x.enabled && !['files', 'shell', 'social'].includes(x.id)).slice(0, 60).map((x) => ({ id: x.id, name: clip(x.name, 60) })) };
+    return { busy: (await deps.call('goals:all')).working, folder: c.project ? path.basename(c.project) : '', noShell: shellBlocked() ? 'Commands can only be allowed on your PC.' : '', sitesOff: !deps.settings().builtin?.browse?.enabled, tools: list.filter((x) => x.enabled && !['files', 'shell', 'social'].includes(x.id)).slice(0, 60).map((x) => ({ id: x.id, name: clip(x.name, 60) })) };
   },
   goalStart: async ({ chatId, text, minutes, allow, msgId, recipes }) => {
     chatOf(chatId); if (deps.runningIds().includes(chatId)) throw new Refused(409, 'Wait for the reply to finish, or press Stop first.');
@@ -256,9 +256,36 @@ const routes = {
   recipeMatch: async ({ text }) => (await deps.call('recipe:match', { text: clip(text, 6000) })).map((r) => ({ id: r.id, name: r.name, text: r.text })),
   recipeKeep: async ({ chatId }) => { chatOf(chatId); await deps.call('recipe:keep', { chatId }); return goalOf(chatOf(chatId)); },
   recipeDrop: async ({ chatId }) => { chatOf(chatId); await deps.call('recipe:drop', { chatId }); return goalOf(chatOf(chatId)); },
+  // all goals on one screen, and the line of those that wait. A folder is chosen by the chat that has it, never by its path
+  goals: async () => {
+    const d = await deps.call('goals:all'), own = (g) => ({ id: g.id, title: clip(g.title, 160), state: g.state, why: g.why, ask: g.ask, error: g.error, done: g.done, of: g.of, at: g.at, now: g.now, proof: g.proof, unchecked: g.unchecked, perMin: g.perMin, limitMin: g.limitMin, spentMs: g.spentMs, retryAt: g.retryAt, from: g.from, changed: g.changed, folder: g.folder, model: g.model, ok: g.ok });
+    return { needs: d.needs.map(own), work: d.work.map(own), paused: d.paused.map(own), done: d.done.map(own), line: d.line, held: d.held, free: d.free, working: d.working };
+  },
+  goalPlaces: async () => {
+    const list = [], had = new Set(); for (const c of await deps.call('chats:list')) { const f = c.place; if (!f || had.has(f.toLowerCase())) continue; // newest first
+      had.add(f.toLowerCase()); list.push({ id: c.id, name: path.basename(f) }); if (list.length >= 30) break; }
+    const o = (await deps.call('connectors:list')).filter((x) => x.enabled && !['files', 'shell', 'social'].includes(x.id)).slice(0, 60).map((x) => ({ id: x.id, name: clip(x.name, 60) }));
+    return { folders: list, tools: o, noShell: shellBlocked() ? 'Commands can only be allowed on your PC.' : '', sitesOff: !deps.settings().builtin?.browse?.enabled, model: deps.settings().defaultModel || '' };
+  },
+  goalNew: async ({ text, minutes, allow, place, model, recipes, line }) => {
+    const c = place ? chatOf(place) : null, a = allow && typeof allow === 'object' ? allow : {}, use = model === 'auto' || offered.has(model) ? model : ''; if (!use) throw new Refused(400, 'Choose a model from the list.'); if (place && !c.project) throw new Refused(409, 'That folder is not there any more.');
+    const o = { text: clip(text, 6000), minutes: Number(minutes) || 60, folder: c?.project || '', model: use, allow: { files: !!a.files, shell: !!a.shell && !shellBlocked(), tools: Array.isArray(a.tools) ? a.tools.map(String).slice(0, 40) : [] }, recipes: Array.isArray(recipes) ? recipes.map(String).slice(0, 4) : undefined, without: without() };
+    if (line) { const r = await deps.call('line:add', o); return { waiting: !!r.waiting, chatId: r.chatId || '' }; }
+    const r = await deps.call('goal:start', o); deps.external(r.chatId); return { chatId: r.chatId };
+  },
+  lineRemove: async ({ id }) => deps.call('line:remove', { id: need(id, 'The goal') }),
+  lineMove: async ({ id, by }) => deps.call('line:move', { id: need(id, 'The goal'), by: Number(by) < 0 ? -1 : 1 }),
+  lineNow: async ({ id }) => { const r = await deps.call('line:now', { id: need(id, 'The goal'), without: without() }); return { chatId: r?.chatId || '' }; },
+  lineHold: async ({ on }) => deps.call('line:hold', { on: !!on }),
   goalPause: async ({ chatId }) => { chatOf(chatId); return deps.call('goal:pause', { chatId }); },
   goalResume: async ({ chatId }) => { chatOf(chatId); const r = await deps.call('goal:resume', { chatId, without: without() }); deps.external(chatId); return r; },
   goalStop: async ({ chatId }) => { chatOf(chatId); return deps.call('goal:stop', { chatId }); },
+  // what it did to the files: each by an id the PC gave out, never by a path
+  goalChanges: async ({ chatId }) => (await deps.call('changes:list', { chatId: chatOf(chatId).id })).slice(0, 400),
+  goalChange: async ({ chatId, id }) => { const d = await deps.call('changes:show', { chatId: chatOf(chatId).id, id: need(id, 'The file') }); return { ...d, ...(d.rows ? { rows: d.rows.slice(0, 1500), more: (d.more || 0) + Math.max(0, d.rows.length - 1500) } : {}) }; },
+  goalChangeKeep: async ({ chatId, id, on }) => deps.call('changes:keep', { chatId: chatOf(chatId).id, id: need(id, 'The file'), on: !!on }),
+  goalChangeBack: async ({ chatId, id, force }) => deps.call('changes:back', { chatId: chatOf(chatId).id, id: need(id, 'The file'), force: force === true }),
+  goalUndo: async ({ chatId }) => { const r = await deps.call('goal:undo', { chatId: chatOf(chatId).id }); return { restored: r.restored, skipped: r.skipped.length, why: clip(r.skipped[0]?.error || '', 200) }; },
   programStop: async ({ chatId, n }) => { const p = require('./programs').list(chatOf(chatId).id).find((x) => x.n === Number(n)); if (!p) throw new Refused(404, 'That program is not on the list any more.'); return deps.call('program:stop', { id: p.id }); },
   programOutput: async ({ chatId, n }) => { const p = require('./programs').list(chatOf(chatId).id).find((x) => x.n === Number(n)); if (!p) throw new Refused(404, 'That program is not on the list any more.'); const o = await deps.call('program:output', { id: p.id }); return { n: p.n, name: p.name, command: clip(p.command, 400), text: o.text.slice(-6000) }; },
   chatPin: async ({ id, pinned }) => { chatOf(id); await deps.call('chats:update', { id, patch: { pinned: !!pinned } }); return { pinned: !!pinned }; },
@@ -392,7 +419,7 @@ const routes = {
   models: async () => {
     const [l, ps] = await Promise.all([deps.call('models:list'), deps.call('models:ps')]);
     const loaded = new Set(ps.map((m) => m.name)), list = l.models.filter((m) => !m.embedding && m.chat !== false); offered.clear(); for (const m of list) offered.add(m.name);
-    return list.map((m) => ({ name: m.name, display: m.display, provider: m.provider || 'ollama', size: m.sizeLabel, vision: !!m.vision, loaded: loaded.has(m.name) || (m.provider === 'colibri' && !m.offline) }));
+    return list.map((m) => ({ name: m.name, display: m.display, provider: m.provider || 'ollama', size: m.sizeLabel, vision: !!m.vision, tools: m.tools !== false, loaded: loaded.has(m.name) || (m.provider === 'colibri' && !m.offline) }));
   },
   unload: async ({ name }) => { await deps.call('models:unload', { name: need(name, 'The model') }); return true; },
   colibri: async () => { const s = await deps.call('colibri:status'); return { enabled: s.enabled, installed: s.installed, running: s.running, loading: s.loading || '', models: s.models || [] }; },
@@ -656,6 +683,7 @@ function event(channel, p) {
   else if (channel === 'chats:changed') out = { type: 'chats', deleted: p?.deleted };
   else if (channel === 'queue:changed') out = { type: 'queue' };
   else if (channel === 'schedules:changed') out = { type: 'tasks' };
+  else if (channel === 'goals:changed') out = { type: 'goals' };
   else if (channel === 'program:changed' && p?.chatId) out = { type: 'programs', chatId: p.chatId, list: programsOf(p.chatId) };
   if (!out) return;
   out.n = ++news; if (!streams.size) return;
@@ -666,7 +694,7 @@ function event(channel, p) {
 // ---------------- http ----------------
 const PAGES = {
   '/': ['phone/index.html', 'text/html'], '/app.js': ['phone/app.js', 'text/javascript'], '/style.css': ['phone/style.css', 'text/css'],
-  '/util.js': ['renderer/util.js', 'text/javascript'], '/kept.js': ['phone/kept.js', 'text/javascript'], '/asking.js': ['renderer/asking.js', 'text/javascript'], '/goals.js': ['renderer/goals.js', 'text/javascript'], '/away.js': ['phone/away.js', 'text/javascript'], '/native.js': ['phone/native.js', 'text/javascript'], '/talk.js': ['phone/talk.js', 'text/javascript'], '/share.js': ['phone/share.js', 'text/javascript'], '/clipedit.js': ['renderer/clipedit.js', 'text/javascript'], '/shortmaker.js': ['renderer/shortmaker.js', 'text/javascript'], '/songs.js': ['renderer/songs.js', 'text/javascript'], '/castname.js': ['renderer/castname.js', 'text/javascript'], '/cast.js': ['renderer/cast.js', 'text/javascript'], '/change.js': ['renderer/change.js', 'text/javascript'], '/paint.js': ['renderer/paint.js', 'text/javascript'], '/create.css': ['renderer/create.css', 'text/css'], '/sw.js': ['phone/sw.js', 'text/javascript'],
+  '/util.js': ['renderer/util.js', 'text/javascript'], '/kept.js': ['phone/kept.js', 'text/javascript'], '/asking.js': ['renderer/asking.js', 'text/javascript'], '/goals.js': ['renderer/goals.js', 'text/javascript'], '/changes.js': ['renderer/changes.js', 'text/javascript'], '/goalboard.js': ['renderer/goalboard.js', 'text/javascript'], '/bigjob.js': ['renderer/bigjob.js', 'text/javascript'], '/away.js': ['phone/away.js', 'text/javascript'], '/native.js': ['phone/native.js', 'text/javascript'], '/talk.js': ['phone/talk.js', 'text/javascript'], '/share.js': ['phone/share.js', 'text/javascript'], '/clipedit.js': ['renderer/clipedit.js', 'text/javascript'], '/shortmaker.js': ['renderer/shortmaker.js', 'text/javascript'], '/songs.js': ['renderer/songs.js', 'text/javascript'], '/castname.js': ['renderer/castname.js', 'text/javascript'], '/cast.js': ['renderer/cast.js', 'text/javascript'], '/change.js': ['renderer/change.js', 'text/javascript'], '/paint.js': ['renderer/paint.js', 'text/javascript'], '/create.css': ['renderer/create.css', 'text/css'], '/sw.js': ['phone/sw.js', 'text/javascript'],
 };
 // All files of the page carry one edition number, and its worker (phone/sw.js) keeps that set on the phone: so the page also opens
 // while this PC is off, and never with files of two versions mixed.

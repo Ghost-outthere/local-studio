@@ -28,6 +28,7 @@ const estTokens = (s) => Math.ceil((s || '').length / 3.4);
 // gets it too. In a long Colibri chat the time stands beside the question instead, so that not even this one reads everything
 // again. Other models read quickly, and with two times in the chat gemma4 took the wrong one a quarter of the time.
 const ASKS_TIME = /\b(time is it|what(?:’|')?s? (?:is )?the (?:exact |current )?time|current time|time (?:right )?now|time ?stamp|remind me|how (?:long|many (?:hours?|minutes?|mins?|seconds?))\b.{0,60}?\b(?:until|till|til|before|left|since|ago)|(?:in|within) (?:an?|one|two|three|a few|half an?|\d+) ?(?:hours?|hrs?|h|minutes?|mins?)|(?:hours?|minutes?|mins?) from now|(?:until|till|by) \d{1,2} ?(?:am|pm|:\d\d)|too (?:late|early)|still open|wie sp(?:ä|ae)t|uhrzeit|qu(?:é|e) hora|quelle heure|che ora|que horas)\b|^(?:and |what about )*now\W*$/i;
+const quietMs = () => Number(process.env.LS_TEST && process.env.LS_QUIET) || 40e3; // this long without a word before the user is told that it is still at work
 const LONG_CHAT = 5000, isLong = (chat) => (chat.messages.findLast((m) => m.stats)?.stats.promptTokens || 0) > LONG_CHAT; // tokens
 function setClock(chat, now = Date.now()) {
   const was = chat.clock || 0, asked = [...chat.messages].reverse().find((m) => m.role === 'user') || {};
@@ -174,7 +175,7 @@ function toWire(chat, canSee = true, blind = false, made = null, tools = false, 
   const old = new Set(toolMsgs.slice(0, upTo)), faded = new Set(toolMsgs.slice(0, Math.max(0, toolMsgs.length - RECENT_TOOLS)));
   const from = (o, m) => Object.defineProperty(o, 'of', { value: m.id, configurable: true }); // which message it came from; not sent
   const showFrames = () => {
-    if (frames.length) out.push({ role: 'user', content: picNote === 'shot' ? '(Note from A. I. Studio: these are the pictures of the page the tool just opened: first as on a wide screen, then as on a phone. A long page is cut off at the bottom.)' : picNote ? '(Note from A. I. Studio: this is the picture the tool just opened.)' : '(Note from A. I. Studio: these are the still frames from the video the tool just fetched, in order.)', images: frames });
+    if (frames.length) out.push({ role: 'user', content: picNote === 'shot' ? '(Note from A. I. Studio: these are the pictures of the page the tool just opened: first as on a wide screen, then as on a phone. A long page is cut off at the bottom.)' : picNote ? (frames.length > 1 ? '(Note from A. I. Studio: these are the pictures the tool just opened, in order.)' : '(Note from A. I. Studio: this is the picture the tool just opened.)') : '(Note from A. I. Studio: these are the still frames from the video the tool just fetched, in order.)', images: frames });
     frames = []; picNote = false;
   };
   for (const [i, m] of chat.messages.entries()) {
@@ -398,10 +399,12 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
     // the time can also be up in the middle of a step
     clocked = () => Date.now() - mark - waited - (asking ? Date.now() - asking : 0);
     if (goal) { const limit = new AbortController(); signal = AbortSignal.any([signal, limit.signal]); clock = setInterval(() => { if (!asking && goal.spentMs + clocked() > goal.limitMin * 60000) limit.abort('time'); }, 2000); }
-    let looked = 0, long = 0, brisk = false; // see goals.circles. brisk: the next step without thinking, where that can be switched off
+    let looked = 0, read = 0, round = false, long = 0, brisk = false, tight = false; // see goals.circles and goals.ring. brisk: the next step without thinking, where that can be switched off. tight: and with a brake on repeating itself, as Ollama has none of its own
     const told = () => { store.saveChat(chat); emit({ type: 'goal', goal: chat.goal }); };
     // May this call run? The user is asked where they have to be. One place for it, so that a check of a goal cannot do what a call may not
+    const noes = new Map(); let judged = 0, insists = 0; // what the user said no to, and when. gemma4 pressed “Buy now” five times in a row although the answer was no each time. insists: how often it tried again all the same
     const decide = async (t, name, args, callId) => {
+      judged++;
       let decision = 'allow', note = '', needsOk = t.approval === 'ask' || (t.approval === 'smart' && t.risk !== 'read');
       // this chat's own limits on shell commands
       const pol = shellpolicy.check(chat, t.connectorId, t.tool, args || {});
@@ -412,15 +415,21 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
       else if ((pol.action === 'auto' || job?.ok) && !unattended && !safe) { needsOk = false; decision = 'auto'; }
       const own = (args || {}).cwd, cwd = t.connectorId === 'shell' && chat.project && shellpolicy.SHELL_TOOLS.has(t.tool) ? path.resolve(chat.project, String(own || '')) : own ? '' : pol.cwd || job?.cwd; if (cwd && cwd !== own) args = { ...(args || {}), cwd }; // in a chat with a folder commands run there, like the file tools: a model that had just written a script there never found it again
       if (t.fill) args = t.fill(args, chat); // what the question says and the model left out
-      const no = decision !== 'deny' && t.check ? t.check(args || {}, chat) : ''; // a call that would do harm goes back to the model before anybody is asked
+      let w = null; if (decision !== 'deny' && t.weigh) { try { w = await t.weigh(args || {}, chat); } catch (e) { w = { no: String(e.message || e) }; } } // some calls can only be judged by what they are about to touch, see browse.js
+      const no = w ? w.no || '' : decision !== 'deny' && t.check ? await t.check(args || {}, chat) : ''; // a call that would do harm goes back to the model before anybody is asked
+      if (w?.must && !no) { needsOk = true; decision = 'allow'; } // whatever was allowed for the chat, the goal or the schedule
       if (needsOk && !no) {
-        if (unattended) decision = allowActions && !safe ? 'allow' : 'deny';
-        else { let picture; try { picture = t.shows?.(args || {}, chat) || undefined; } catch {} decision = await ask({ callId, name, connector: t.connectorName, tool: t.tool, args, risk: t.risk, key: `${t.connectorId}:${t.tool}`, why: safe && t.risk !== 'read' ? 'Safe mode is on, so every action asks first.' : job?.why || pol.reason || '', goal: !!job?.why, safe: safe && t.risk !== 'read', picture }); }
+        if (unattended) { decision = allowActions && !safe && !w?.must ? 'allow' : 'deny'; if (w?.must) return { decision, args, shown: w.shown, status: 'denied', result: `Denied: ${w.must} The user has to say yes to that each time, and nobody is there. Leave it, and say what is still to be done.` }; }
+        else {
+          const same = `${name} ${JSON.stringify(w?.shown || args || {})}`; if (judged - (noes.get(same) ?? -99) < 12) { noes.set(same, judged); insists++; return { decision: 'deny', args, shown: w?.shown, status: 'denied', result: 'The user has already said no to exactly this, so it was not asked again and nothing was done. It is not a fault, and no other way will do. Make no more calls for it: tell the user what is done, that this was left out because they said no, and ask what they want instead.' }; }
+          insists = 0;
+          let picture; try { picture = t.shows?.(args || {}, chat) || undefined; } catch {} decision = await ask({ callId, name, connector: t.connectorName, tool: t.tool, args: w?.shown || args, risk: t.risk, key: t.key || `${t.connectorId}:${t.tool}`, ...(w?.must ? { each: true } : {}), why: safe && t.risk !== 'read' ? 'Safe mode is on, so every action asks first.' : w?.must || job?.why || pol.reason || '', goal: !!job?.why || !!w?.must, safe: safe && t.risk !== 'read', picture: w?.picture || picture }); if (decision === 'deny') noes.set(same, judged);
+        }
       }
-      if (decision === 'deny') return { decision, args, status: 'denied', result: note ? 'Denied by this chat\'s shell limits: ' + note : unattended ? (safe ? 'Denied: safe mode is on, so scheduled runs cannot take actions.' : 'Denied: this scheduled run is not allowed to take actions.') : 'The user denied this tool call.' };
-      return no ? { decision, args, status: 'error', result: 'Error: ' + no } : { decision, args };
+      if (decision === 'deny') return { decision, args, shown: w?.shown, status: 'denied', result: note ? 'Denied by this chat\'s shell limits: ' + note : unattended ? (safe ? 'Denied: safe mode is on, so scheduled runs cannot take actions.' : 'Denied: this scheduled run is not allowed to take actions.') : 'The user was asked and said no, so nothing was done. This is what they decided, not a fault of the tool or of a website. Do not try the same thing again, and not in another way either: go on without it, or tell them what is done and what was left out, and ask what they want instead.' };
+      return no ? { decision, args, status: 'error', result: 'Error: ' + no } : { decision, args, shown: w?.shown, asked: !!w?.must };
     };
-    const context = (callId) => ({ signal, chat, turn, look: true, sees: !!info?.vision, web: Object.values(reg.byName).some((t) => t.connectorId === 'web'), numCtx: context.room, seat, without, permit, approve: ask, notice: (text) => emit({ type: 'notice', text }), status: (text) => emit({ type: 'status', text }), progress: (p) => emit({ type: 'progress', ...p }), shell: (command) => testRun(command, callId) });
+    const context = (callId, asked = false) => ({ callId, asked, alone: !!unattended, signal, chat, turn, cap: toolCap(), look: true, sees: !!info?.vision, web: Object.values(reg.byName).some((t) => t.connectorId === 'web'), numCtx: context.room, seat, without, permit, approve: ask, notice: (text) => emit({ type: 'notice', text }), status: (text) => emit({ type: 'status', text }), progress: (p) => emit({ type: 'progress', ...p }), shell: (command) => testRun(command, callId) });
     // a command that shows whether a step of the goal is done. It asks for an OK like any other, and stands in the record like any other
     const testRun = async (command, callId) => {
       const name = Object.keys(reg.byName).find((n) => reg.byName[n].connectorId === 'shell' && reg.byName[n].tool === 'run_command'), t = reg.byName[name];
@@ -478,16 +487,23 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
       if (useThink !== undefined) body.think = useThink && !brisk;
       // Some models in Ollama think although their entry does not say that they can. Asking them to is an error, but they do stop when told not to
       else if (!backends.owns(chat.model) && (brisk || (chat.think ?? settings.think) === false) && thinks && stops) body.think = false;
-      brisk = false; looked = 0; const own = new AbortController();
+      if (!backends.owns(chat.model)) {
+        if (sendDefs.length) body.options.num_predict = useThink && !brisk && !goal && !helper ? 24576 : 16384; // see MOST in ollama.js. gemma4 wrote on one call for 14 minutes; with tools Ollama does not show what is being written
+        if (tight) Object.assign(body.options, { repeat_penalty: 1.1, repeat_last_n: 256 });
+      }
+      brisk = tight = false; looked = read = 0; round = false; const own = new AbortController();
 
       if (lesson) body.options.num_predict = body.think !== false && thinks ? 3000 : 700; const show = lesson ? () => {} : emit; // what it learned is not part of the chat
       partial = { content: '', thinking: '', calls: [], final: null, t0: Date.now(), tFirst: 0 };
       const unwatch = backends.owns(chat.model) ? backends.watch((text) => emit({ type: 'status', text })) : null;
+      let lastAt = Date.now(), theirs = '', hinted = false; const heard = () => { lastAt = Date.now(); if (hinted) { hinted = false; emit({ type: 'status', text: '' }); } };
+      const hush = unwatch || lesson ? null : setInterval(() => { if (hinted || theirs || Date.now() - lastAt < quietMs()) return; hinted = true; emit({ type: 'status', text: 'Still at work: it is reading, or writing something longer such as a file. That shows once it is finished.' }); }, 2000);
       try {
-        for await (const part of ollama.chat(body, goal || helper ? AbortSignal.any([signal, own.signal]) : signal, { seat, fresh: true })) {
+        for await (const part of ollama.chat(body, AbortSignal.any([signal, own.signal]), { seat, fresh: true })) {
           const m = part.message || {};
           if (part.notice) emit({ type: 'notice', text: part.notice });
-          if (part.status !== undefined) emit({ type: 'status', text: part.status });
+          if (part.status !== undefined) { theirs = part.status; lastAt = Date.now(); emit({ type: 'status', text: part.status }); }
+          if (m.content || m.thinking || m.tool_calls || part.done) heard();
           if (part.waited) partial.t0 = Date.now(); // waiting for its turn is not the time the answer took
           if (part.fresh) { partial = { content: '', thinking: '', calls: [], final: null, t0: partial.t0, tFirst: 0 }; show({ type: 'delta', fresh: true }); } // it starts over
           if (!partial.tFirst && (m.content || m.thinking || m.tool_calls)) partial.tFirst = Date.now();
@@ -497,7 +513,8 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
           if (m.content) { partial.content += m.content; if (partial.shown || !MAYBE_MARK.test(partial.content)) { show({ type: 'delta', content: partial.shown ? m.content : partial.content }); partial.shown = true; } }
           if (m.tool_calls?.length) partial.calls.push(...m.tool_calls);
           if (part.done) partial.final = part;
-          if ((goal || helper) && !partial.content && !partial.calls.length && partial.thinking.length > looked + 1500) { looked = partial.thinking.length; if (goals.circles(partial.thinking)) { own.abort(); break; } }
+          if (!partial.content && !partial.calls.length && partial.thinking.length > looked + 1500) { looked = partial.thinking.length; if (goals.circles(partial.thinking, !goal && !helper)) { own.abort(); break; } }
+          if (partial.content.length > read + 2000) { read = partial.content.length; if (goals.ring(partial.content)) { round = true; own.abort(); break; } }
         }
       } catch (err) {
         if (signal.aborted) throw err;
@@ -511,12 +528,14 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
         }
         if (msg) throw err;
       } finally {
-        unwatch?.();
+        unwatch?.(); clearInterval(hush); heard();
       }
       if (lesson) { const got = own.signal.aborted ? null : recipes.read(chat, partial.content); partial = null; emit({ type: 'status', text: '' }); if (got) chat.goal.learned = { ...got, state: 'new' }; store.saveChat(chat); break; }
-      if (own.signal.aborted) {
-        const on = goal ? goals.overthought(chat, partial.thinking) : ++long > 2 ? '' : goals.act(partial.thinking); partial = null; emit({ type: 'delta', fresh: true });
-        if (on) { emit({ type: 'notice', text: 'The model kept thinking without doing anything, so it was told to act.' }); remind = on; brisk = true; continue; } if (goal) break; throw new Error(`${info?.display || chat.model} kept thinking without doing anything.`);
+      const over = own.signal.aborted && !round, cap = backends.owns(chat.model) ? 0 : body.options.num_predict || 0; // cut: it ran into the limit set above, and nothing came of it but thoughts. A chat that is full ends the same way, but earlier
+      const cut = !over && !round && cap > 0 && partial.final?.done_reason === 'length' && partial.final.eval_count >= cap - 16 && !partial.calls.length && !partial.content.trim();
+      if (over || cut) {
+        const all = partial.thinking, unseen = cut && all.length < 20e3; const on = goal ? goals.overthought(chat, all, unseen) : ++long > 2 ? '' : unseen ? goals.shorter() : goals.act(all, helper); partial = null; emit({ type: 'delta', fresh: true });
+        if (on) { emit({ type: 'notice', text: unseen ? 'What the model was writing had no end, so it was told to do it again and shorter.' : 'The model kept thinking without doing anything, so it was told to act.' }); remind = on; brisk = tight = true; continue; } if (goal) break; throw new Error(`${info?.display || chat.model} ${unseen ? 'kept writing without coming to an end. Ask for less at once' : 'kept thinking without coming to an answer. Ask in another way, switch thinking off for this chat'}, or choose another model.`);
       }
 
       const f = partial.final || {}; if (ONLY_MARKS.test(partial.content)) partial.content = '';
@@ -555,7 +574,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
       if (untold.length && !asst.tool_calls && step < most - 1) { held = asst; heldFor = 'tools'; partial = null; emit({ type: 'delta', fresh: true }); remind = about.again(untold); continue; }
       if (asst.tool_calls && (goal || heldFor === 'tools')) { held = null; heldFor = ''; }
       const lost = asst.tool_calls ? [] : about.wrong(asst.content, used).filter((t) => t.exact).map((t) => `“${t.own}”`);
-      if (!asst.tool_calls) asst.warning = (lost.length && `${lost.slice(0, 4).join(', ')} ${lost.length > 1 ? 'are' : 'is'} there: the model took ${lost.length > 1 ? 'them' : 'it'} for missing. Ask again, and name the tool.`) || (claims && `“${kept.name}” is as it was, nothing was saved in it: its text would have been lost. Say whether to add to it or to replace all of it.`) || fakeAction(asst.content) || (canTools && unopened(chat, reg, asst.content)) || (f.done_reason === 'length' ? 'This answer is cut off: the model reached its length limit. Write “go on” to get the rest.' : undefined);
+      if (!asst.tool_calls) asst.warning = (round && 'The model wrote the same again and again without coming to an end, so its answer was ended here.') || (lost.length && `${lost.slice(0, 4).join(', ')} ${lost.length > 1 ? 'are' : 'is'} there: the model took ${lost.length > 1 ? 'them' : 'it'} for missing. Ask again, and name the tool.`) || (claims && `“${kept.name}” is as it was, nothing was saved in it: its text would have been lost. Say whether to add to it or to replace all of it.`) || fakeAction(asst.content) || (canTools && unopened(chat, reg, asst.content)) || (f.done_reason === 'length' ? 'This answer is cut off: the model reached its length limit. Write “go on” to get the rest.' : undefined);
       chat.messages.push(asst);
       store.saveChat(chat);
       emit({ type: 'assistant', message: asst });
@@ -566,19 +585,19 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
       for (const tc of asst.tool_calls) {
         const t = reg.byName[tc.name];
         let result, status = 'done', gen, undo, ugroup, ucount; let frames, look, picFrames = false, shot = false;
-        let decision = 'allow', helped, says;
+        let decision = 'allow', helped, says, shown;
         if (!t) { result = `Error: no tool named "${tc.name}" is available.`; status = 'error'; }
         else {
-          const d = await decide(t, tc.name, tc.args, tc.id); decision = d.decision; tc.args = d.args;
+          const d = await decide(t, tc.name, tc.args, tc.id); decision = d.decision; tc.args = d.args; shown = d.shown;
           if (d.result) { result = d.result; status = d.status; }
           else {
             emit({ type: 'toolRunning', callId: tc.id });
-            try { const rr = await t.run(tc.args || {}, context(tc.id)); if (rr && typeof rr === 'object' && 'text' in rr) { gen = rr.gen; undo = rr.undo; ugroup = rr.undoGroup; ucount = rr.undoCount; frames = rr.images?.length ? rr.images : undefined; look = rr.look; helped = rr.helper; says = rr.says; result = tools.capResult(String(rr.text), toolCap()); picFrames = !!rr.pic; shot = !!rr.shot; } else result = tools.capResult(String(rr), toolCap()); }
+            try { const rr = await t.run(tc.args || {}, context(tc.id, d.asked)); if (rr && typeof rr === 'object' && 'text' in rr) { gen = rr.gen; undo = rr.undo; ugroup = rr.undoGroup; ucount = rr.undoCount; frames = rr.images?.length ? rr.images : undefined; look = rr.look; helped = rr.helper; says = rr.says; result = tools.capResult(String(rr.text), toolCap()); picFrames = !!rr.pic; shot = !!rr.shot; } else result = tools.capResult(String(rr), toolCap()); }
             catch (e) { if (signal.aborted) throw e; result = 'Error: ' + (e.message || e); status = 'error'; if (e.images?.length) { frames = e.images; shot = true; } }
           }
         }
-        audit.record({ chatId: chat.from || chat.id, chatTitle: chat.title, model: chat.model, unattended, connector: t?.connectorName || '', tool: t?.tool || tc.name, risk: t?.risk || '', decision, status, args: tc.args, result, undo, project: chat.project });
-        const tm = { id: store.uid(), role: 'tool', callId: tc.id, name: tc.name, content: result, status, ts: Date.now(), ...(gen ? { gen } : {}), ...(frames ? { images: frames } : {}), ...(look ? { look } : {}), ...(picFrames ? { pic: true } : {}), ...(shot ? { shot: true } : {}), ...(undo ? { undo, turn } : {}), ...(ugroup ? { undoGroup: ugroup, undoCount: ucount, turn } : {}), ...(helped ? { helper: helped } : {}) };
+        audit.record({ chatId: chat.from || chat.id, chatTitle: chat.title, model: chat.model, unattended, connector: t?.connectorName || '', tool: t?.tool || tc.name, risk: t?.risk || '', decision, status, args: shown || tc.args, result, undo, project: chat.project });
+        const tm = { id: store.uid(), role: 'tool', callId: tc.id, name: tc.name, content: result, status, ts: Date.now(), ...(shown ? { did: Object.values(shown).map((x) => String(x).replace(/\s+/g, ' ')).join(' · ').slice(0, 200) } : {}), ...(gen ? { gen } : {}), ...(frames ? { images: frames } : {}), ...(look ? { look } : {}), ...(picFrames ? { pic: true } : {}), ...(shot ? { shot: true } : {}), ...(undo ? { undo, turn } : {}), ...(ugroup ? { undoGroup: ugroup, undoCount: ucount, turn } : {}), ...(helped ? { helper: helped } : {}) };
         chat.messages.push(tm);
         store.saveChat(chat);
         emit({ type: 'tool', message: tm });
@@ -591,7 +610,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
       if (goal && !goals.active(chat)) break; // it asked the user, or a check failed too often
       stale = news ? 0 : stale + 1;
       nudge = stale >= 2 ? '(Note from A. I. Studio: your last steps repeated calls you had already made, and the results were the same. Do not make them again. Try something else, or tell me what is done and what is in the way.)' : '';
-      const n = step + 1, why = goal && jobWaits?.() ? 'job' : n >= most ? 'steps' : n < FEW_STEPS ? '' : stale >= 4 ? 'same' : jobWaits?.() ? 'job' : '';
+      const n = step + 1, why = goal && jobWaits?.() ? 'job' : n >= most ? 'steps' : insists > 2 ? 'same' : n < FEW_STEPS ? '' : stale >= 4 ? 'same' : jobWaits?.() ? 'job' : '';
       if (why && goal) { why === 'job' ? goals.halt(chat, 'waiting', 'job') : goals.pause(chat, why); break; }
       if (why) { paused = chat.messages.at(-1).paused = { why, steps: n }; store.saveChat(chat); break; }
     }

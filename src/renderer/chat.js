@@ -229,8 +229,9 @@ function renderChat() {
   keepAtBottom();
 
   C.ta = h('textarea', { rows: 1, placeholder: 'Message your local model…   (Enter to send, Shift+Enter for a new line, / for commands, + to add files)', spellcheck: true });
-  C.ta.addEventListener('input', () => { autosize(); slashCheck(); });
-  C.ta.addEventListener('keydown', onComposerKey);
+  // another page was opened, but it is not there yet and the box still is: what is typed into it now stays with this chat
+  C.ta.addEventListener('input', (e) => { if (C.ta !== e.currentTarget) { S.drafts[chat.id] = e.currentTarget.value; return; } autosize(); slashCheck(); offerSoon(); });
+  C.ta.addEventListener('keydown', (e) => { if (C.ta === e.currentTarget) onComposerKey(e); else if (e.key === 'Enter') e.preventDefault(); });
   C.ta.addEventListener('paste', (e) => { const pics = [...(e.clipboardData?.items || [])].filter((it) => it.type.startsWith('image/')).map((it) => it.getAsFile()); if (pics.length) { e.preventDefault(); addImages(pics); } });
   C.ta.value = S.drafts[chat.id] || '';
   C.att = h('div', { class: 'attachments' });
@@ -242,8 +243,9 @@ function renderChat() {
   C.send = h('button', { class: 'send', onclick: onSendClick, title: 'Send' }, icon('send', 18));
   C.info = h('span', { class: 'faint', style: { fontSize: '12px' } });
   const composerBox = h('div', { class: 'composer' }, C.att, C.ta, h('div', { class: 'bar2' }, C.attachBtn, C.micBtn, C.convoBtn, C.thinkBtn, C.micStatus, h('div', { class: 'spacer' }), C.info, C.send));
+  C.offer = h('div'); offerGoal();
   main.append(C.scroller, h('div', { class: 'composer-wrap' }, h('div', { class: 'composer-in' },
-    composerBox,
+    C.offer, composerBox,
     C.foot = h('div', { class: 'foot-hint' }))));
 
   renderGoal(); renderThread(true);
@@ -266,7 +268,8 @@ function keepAtBottom() {
   watch.observe(at.thread); watch.observe(s);
 }
 function toBottom() { C.scroller.scrollTop = C.scroller.scrollHeight; C.lastTop = C.scroller.scrollTop; }
-function autosize() { C.ta.style.height = 'auto'; C.ta.style.height = Math.min(C.ta.scrollHeight, 240) + 'px'; }
+const lastWords = (chat) => [...chat.messages].reverse().find((m) => m.role === 'user' && m.content)?.content || '';
+function autosize() { if (C.offer?.firstChild && !C.ta.value.trim()) clear(C.offer); C.ta.style.height = 'auto'; C.ta.style.height = Math.min(C.ta.scrollHeight, 240) + 'px'; }
 
 // the open chat gets its name while it is on screen (after its first reply): show it at the top too, but never over a name being typed
 function showTitle() {
@@ -484,7 +487,7 @@ function openAddMenu() {
     h('div', { class: 'main' }, h('div', { class: 'nm' }, label), sub ? h('div', { class: 'sub' }, sub) : null), extra || null);
   const m = modelByName(modelOf(S.chat));
   const list = h('div', { class: 'picker-list', style: { width: '300px' } },
-    item('file', 'Add files', 'Text, code, PDF, Word…', () => pickFiles('files')),
+    item('file', 'Add files', 'Text, code, PDF, Word, Excel…', () => pickFiles('files')),
     item('folder', 'Add folder', S.chat.project ? 'Now: ' + S.chat.project.split(/[\\/]/).pop() + ' · click to change' : 'The model can read, search and edit everything in it', () => pickProject()),
     item('image', 'Add photos', m && !m.vision ? `${m.display} can’t see images` : 'Images for vision models', pickImages),
     item('frame', 'Part of your screen', m && !m.vision ? `${m.display} can’t see images` : 'Draw a box around something you see', pickScreen),
@@ -679,20 +682,33 @@ const stopChat = () => api('chat:stop', { chatId: S.chat.id });
 // ---------- a goal ----------
 const goalOpen = {}; // chatId -> whether its plan is unfolded
 const goalTools = async () => (await api('connectors:list').catch(() => [])).filter((c) => c.enabled && !['files', 'shell', 'social'].includes(c.id)).map((c) => ({ id: c.id, name: c.name }));
+// for the goal window: switches the connector for websites on, null when it is on
+const sitesOff = async () => { const c = (await api('connectors:list').catch(() => [])).find((x) => x.id === 'browse'); return c && !c.enabled ? async () => { await api('connectors:save', { connector: { ...c, enabled: true } }); S.connectors = await api('connectors:list'); return { id: c.id, name: c.name }; } : null; };
 const progs = {}, progOpen = {}; // chatId -> its programs that keep running, and whether their list is unfolded
+const sites = {}; // chatId -> the website it has open, see src/browse.js
+async function loadSites(id) { const l = await api('browse:list').catch(() => []); for (const k of Object.keys(sites)) delete sites[k]; for (const s of l) sites[s.chatId] = s; if (C.of === id) renderGoal(); }
+function siteCard(s) {
+  const btn = (label, name, run) => h('button', { class: 'btn sm', dataset: { siteDo: name }, onclick: () => run().catch((e) => toast(cleanErr(e), 'err')) }, label);
+  return h('div', { class: 'goalcard', dataset: { site: s.site } }, h('div', { class: 'goalhead', style: { cursor: 'default' } }, h('span', { class: 'goalicon' }, icon('globe', 16)), h('span', { class: 'goalname' }, h('b', {}, 'Website'), h('span', { class: 'goalnow' }, [s.site, s.title].filter(Boolean).join(' · '))),
+    s.shown ? btn('Hide the window', 'hide', () => api('browse:show', { chatId: s.chatId, on: false })) : btn('Show the window', 'show', () => api('browse:show', { chatId: s.chatId })), btn('Close', 'close', () => api('browse:close', { chatId: s.chatId }))));
+}
 async function loadPrograms(id) { progs[id] = await api('program:list', { chatId: id }).catch(() => []); if (C.of === id) renderGoal(); }
 function renderGoal() {
   if (!C.goal || !S.chat) return; const chat = S.chat, g = chat.goal, id = chat.id; clear(C.goal);
   if (!progs[id]) loadPrograms(id); else if (progs[id].length) C.goal.append(Goals.programs(progs[id], { open: progOpen[id] ?? false, onOpen: (v) => { progOpen[id] = v; renderGoal(); }, visit: (url) => api('app:openExternal', { url }), stop: (p) => api('program:stop', { id: p.id }), again: (p) => api('program:again', { id: p.id }), clear: () => api('program:clear', { chatId: id }), output: async (p) => Goals.printed(await api('program:output', { id: p.id })) }));
+  if (sites[id]?.site) C.goal.append(siteCard(sites[id]));
   if (!g) return;
   const names = g.allow.tools.map((t) => (goalOpen.names || []).find((c) => c.id === t)?.name || t);
   if (g.allow.tools.length && !goalOpen.names) goalTools().then((l) => { goalOpen.names = l; if (C.of === id) renderGoal(); });
   const old = $('.goalsteps', C.goal)?.scrollTop;
-  C.goal.prepend(Goals.plan(g, { open: goalOpen[id] ?? true, onOpen: (v) => { goalOpen[id] = v; renderGoal(); }, folder: chat.project ? chat.project.split(/[\\/]/).pop() : '', names, act: (name) => (name === 'stop' ? stopGoal(id) : api('goal:' + name, { chatId: id })), change: () => changeGoal(chat), changed: g.turns.length > 0 && !g.undone, undo: () => undoGoal(chat), edits: true, learn: (name, l) => (name === 'edit' ? recipeEditor(l, (change) => api('recipe:keep', { chatId: id, change })) : api('recipe:' + name, { chatId: id })) }));
+  C.goal.prepend(Goals.plan(g, { open: goalOpen[id] ?? true, onOpen: (v) => { goalOpen[id] = v; renderGoal(); }, folder: chat.project ? chat.project.split(/[\\/]/).pop() : '', names, act: (name) => (name === 'stop' ? stopGoal(id) : api('goal:' + name, { chatId: id })), change: () => changeGoal(chat), changed: g.turns.length > 0 && !g.undone, undo: () => undoGoal(chat), changes: () => changesOf(chat.id), edits: true, learn: (name, l) => (name === 'edit' ? recipeEditor(l, (change) => api('recipe:keep', { chatId: id, change })) : api('recipe:' + name, { chatId: id })) }));
   if (old) { const s = $('.goalsteps', C.goal); if (s) s.scrollTop = old; }
 }
 async function stopGoal(id) { if (await confirmBox('Stop this goal for good?', 'What it made stays. To go on later, pause it instead.', 'Stop it')) await api('goal:stop', { chatId: id }); }
 async function changeGoal(chat) { Goals.change({ goal: chat.goal, folder: chat.project, tools: await goalTools(), save: (o) => api('goal:set', { chatId: chat.id, ...o }) }); }
+// each file before and after: of the goal, or of one reply
+const changesOf = (chatId, turn) => Changes.open({ title: turn ? 'What this reply changed' : 'What this goal changed', list: () => api('changes:list', { chatId, turn }), show: (id) => api('changes:show', { chatId, turn, id }), keep: (id, on) => api('changes:keep', { chatId, turn, id, on }), back: (id, force) => api('changes:back', { chatId, turn, id, force }), busy: S.running.has(chatId) ? 'It is still at work: pause it to take something back.' : '',
+  all: async (left) => { if (!left.length) return toast('Everything here is kept.'); if (!(await confirmBox(left.length === 1 ? `Undo the changes to ${left[0].name}?` : `Undo the changes to these ${left.length} files?`, `${left.slice(0, 12).map((f) => f.name + (f.state === 'new' ? ' (new, will be removed)' : '')).join(', ')}${left.length > 12 ? ` and ${left.length - 12} more` : ''}. What you kept stays.`, 'Undo them'))) return; const r = turn ? await api('undo:restoreTurn', { turn }) : await api('goal:undo', { chatId }); toast(`${r.restored} change${r.restored === 1 ? '' : 's'} undone` + (r.skipped.length ? `, ${r.skipped.length} left alone (${r.skipped[0].error})` : ''), r.skipped.length ? 'err' : ''); } });
 async function undoGoal(chat) {
   const list = await api('goal:changes', { chatId: chat.id }); if (!list.length) return toast('It changed no files, or all of it is undone already.');
   if (!(await confirmBox('Undo everything this goal changed?', `${list.length} file${list.length === 1 ? '' : 's'}: ${list.slice(0, 12).map((f) => f.file + (f.fresh ? ' (new, will be removed)' : '')).join(', ')}${list.length > 12 ? ` and ${list.length - 12} more` : ''}. They go back to how they were before it began.`, 'Undo all of it'))) return;
@@ -700,13 +716,21 @@ async function undoGoal(chat) {
   toast(`${r.restored} change${r.restored === 1 ? '' : 's'} undone` + (r.skipped.length ? `, ${r.skipped.length} left alone (${r.skipped[0].error})` : ''), r.skipped.length ? 'err' : '');
   if (since.length && await confirmBox('Files changed since', `${since.map((s) => s.file).slice(0, 8).join(', ')}: changed after the model wrote ${since.length === 1 ? 'it' : 'them'}. Undo anyway and lose those later changes?`, 'Undo anyway')) { await api('goal:undo', { chatId: chat.id, force: true }); toast('Undone'); }
 }
+// A message that asks for a whole job: a line above the box offers to work on it as a goal. Sending it as it is stays the usual way
+let offerT = 0; const offered = {}; // chatId -> the words it was refused for
+const offerSoon = () => { clearTimeout(offerT); offerT = setTimeout(offerGoal, C.offer?.firstChild ? 0 : 450); };
+function offerGoal() {
+  const chat = S.chat, at = C, id = chat?.id; if (!at.offer) return; const text = at.ta.value.trim(), m = chat && modelByName(modelOf(chat));
+  const fits = !!text && S.settings.goalOffer !== false && !S.running.has(id) && !['working', 'waiting', 'paused'].includes(chat.goal?.state) && !String(modelOf(chat)).startsWith('comfy::') && m?.tools !== false && !(offered[id] && text.startsWith(offered[id])) && Bigjob.big(text);
+  if (!text) delete offered[id]; if (fits === !!at.offer.firstChild) return; clear(at.offer);
+  if (fits) at.offer.append(Bigjob.line({ yes: () => goalModal(at.ta.value.trim()), no: () => { offered[id] = at.ta.value.trim().slice(0, 25); offerGoal(); at.ta.focus(); } }));
+}
 async function goalModal(text) {
-  const chat = S.chat, id = chat.id; if (S.running.has(id)) return toast('Stop the current reply first, or start the goal in a new chat.', 'err');
-  if (['working', 'waiting'].includes(chat.goal?.state)) return toast('This chat has a goal already. Stop that one first, or start the new one in a new chat.', 'err');
+  const chat = S.chat, id = chat.id, has = ['working', 'waiting'].includes(chat.goal?.state); if (S.running.has(id) && !has) return toast('Stop the current reply first, or start the goal in a new chat.', 'err');
   if (!modelOf(chat)) { toast('Choose a model first.', 'err'); return openModelPicker(C.modelBtn, { current: '', onPick: setModel }); }
   const m = modelByName(modelOf(chat)); if (m && m.tools === false) return toast(`${m.display} cannot use tools, and a goal needs them. Choose another model.`, 'err');
   const tools = goalOpen.names = await goalTools(); if (C.of !== id) return;
-  Goals.start({ text, folder: chat.project || '', pick: () => api('pick:folder', { title: 'Choose the folder this goal may work in' }), match: (t) => api('recipe:match', { text: t }), tools, model: chat.auto ? 'Auto' : m?.display, start: async (o) => {
+  Goals.start({ text, folder: chat.project || '', pick: () => api('pick:folder', { title: 'Choose the folder this goal may work in' }), match: (t) => api('recipe:match', { text: t }), tools, sites: await sitesOff(), model: chat.auto ? 'Auto' : m?.display, ...(has || S.chats.some((c) => c.aim?.state === 'working') ? { lineFirst: true, line: async (o) => { const r = await api('line:add', { ...o, model: chat.auto ? 'auto' : modelOf(chat) }); reword(id, (was) => (/^\s*\/goal\b/i.test(was) || was.trim() === text ? '' : was)); refreshChats(); toast(r.waiting ? 'It is in the line and begins in a chat of its own, when no other goal is at work. You see it under Goals.' : 'It has begun in a chat of its own.'); } } : {}), start: has ? null : async (o) => {
     const x = held(id), images = x.attach.map((a) => a.b64), files = x.files; goalOpen[id] = true;
     const r = await api('goal:start', { chatId: id, model: modelOf(chat), ...o, images, files }).catch((e) => { throw new Error(cleanErr(e)); });
     x.attach = []; x.files = []; reword(id, () => ''); if (C.of === id) { S.chat.goal = r.goal; renderAttachments(); await reloadChat(id); C.stick = true; toBottom(); } refreshChats();
@@ -958,7 +982,7 @@ function toolCard(tc, res, live, active) {
   const status = res ? res.status : !active ? 'stopped' : live === tc.id ? 'running' : 'waiting'; // no result and no reply under way: it was stopped
   const pill = { done: ['ok', 'done'], error: ['err', 'error'], denied: ['warn', 'denied'], running: ['acc', 'running…'], waiting: ['', 'waiting'], stopped: ['warn', 'stopped'] }[status];
   const d = h('details', { class: 'tool' },
-    h('summary', {}, icon('tool', 14), h('span', { class: 'nm' }, prettyTool(tc.name)), h('span', { class: 'ar' }, argPreview(tc.args)), h('span', { class: 'pill ' + pill[0] }, pill[1])),
+    h('summary', {}, icon('tool', 14), h('span', { class: 'nm' }, prettyTool(tc.name)), h('span', { class: 'ar' }, res?.did || argPreview(tc.args)), h('span', { class: 'pill ' + pill[0] }, pill[1])),
     h('div', { class: 'lbl' }, 'Arguments'), h('pre', {}, JSON.stringify(tc.args || {}, null, 2)));
   if (res) d.append(h('div', { class: 'lbl' }, 'Result'), h('pre', {}, res.content || '(empty)'));
   if (res?.shot && res.images?.length) d.append(h('div', { class: 'lbl' }, 'What it looked like'), h('div', { class: 'shots', dataset: { shots: String(res.images.length) } }, res.images.map((b, i) => h('img', { src: 'data:image/jpeg;base64,' + b, alt: i ? 'As on a phone' : 'As on a wide screen', loading: 'lazy' }))));
@@ -966,7 +990,7 @@ function toolCard(tc, res, live, active) {
   const undoRow = res?.undo || res?.undoGroup ? (() => {
     const same = (S.chat?.messages || []).filter((m) => m.role === 'tool' && (m.undo || m.undoGroup) && m.turn && m.turn === res.turn);
     const total = same.reduce((n, m) => n + (m.undoCount || 1), 0);
-    return h('div', { class: 'row', style: { gap: '8px', margin: '2px 0 6px 4px', flexWrap: 'wrap' } }, res.undo ? undoButton(res.undo) : undoGroupButton(res.undoGroup, res.undoCount, res.helper?.name), total > 1 && same[same.length - 1].id === res.id && same.length > 1 ? undoTurnButton(res.turn, total) : null);
+    return h('div', { class: 'row', style: { gap: '8px', margin: '2px 0 6px 4px', flexWrap: 'wrap' } }, res.undo ? undoButton(res.undo) : undoGroupButton(res.undoGroup, res.undoCount, res.helper?.name), total > 1 && same[same.length - 1].id === res.id && same.length > 1 ? undoTurnButton(res.turn, total) : null, res.turn && same.at(-1)?.id === res.id ? h('button', { class: 'btn sm ghost', dataset: { turnChanges: res.turn }, onclick: () => changesOf(S.chat.id, res.turn).catch((e) => toast(e.message, 'err')) }, icon('eye', 13), 'Before and after') : null);
   })() : null;
   if (res?.gen?.length) return h('div', {}, d, genImages(res.gen, null), undoRow);
   return undoRow ? h('div', {}, d, undoRow) : d;
@@ -1041,7 +1065,7 @@ function renderThread(forceBottom) {
   for (const a of S.approvals.filter((x) => x.chatId === chat.id)) C.thread.append(approvalCard(a));
   const last = msgs.at(-1);
   if (!running && last?.imageRequest) C.thread.append(h('div', { class: 'row', dataset: { unfinished: '1' }, style: { justifyContent: 'flex-end', gap: '8px', marginTop: '4px' } }, h('span', { class: 'faint' }, 'Stopped before it was finished.'), last.ask ? h('button', { class: 'mini', dataset: { retry: '1' }, onclick: () => retryImage(last) }, 'Try again') : null));
-  else if (!running && noAnswer(last) && !['working', 'waiting', 'paused'].includes(chat.goal?.state)) C.thread.append(h('div', { class: 'row', dataset: { unanswered: '1' }, style: { justifyContent: last.role === 'user' ? 'flex-end' : 'flex-start', gap: '8px', marginTop: '4px' } }, h('span', { class: 'faint' }, noAnswer(last)), h('button', { class: 'mini', dataset: { getReply: '1' }, onclick: () => regenerate(true) }, last.paused ? 'Continue' : 'Get a reply')));
+  else if (!running && noAnswer(last) && !['working', 'waiting', 'paused'].includes(chat.goal?.state)) C.thread.append(h('div', { class: 'row', dataset: { unanswered: '1' }, style: { justifyContent: last.role === 'user' ? 'flex-end' : 'flex-start', gap: '8px', marginTop: '4px' } }, h('span', { class: 'faint' }, noAnswer(last)), h('button', { class: 'mini', dataset: { getReply: '1' }, onclick: () => regenerate(true) }, last.paused ? 'Continue' : 'Get a reply'), last.paused && ['steps', 'same'].includes(last.paused.why) && modelByName(modelOf(chat))?.tools !== false ? h('button', { class: 'mini', dataset: { asGoal: '1' }, title: 'It makes a plan, checks each step and keeps going until it is done', onclick: () => goalModal(lastWords(chat)) }, 'Go on as a goal') : null));
   if (running) { C.live = buildLive(); C.thread.append(C.live.el); updateLive(); } else C.live = null;
   if (forceBottom || C.stick) toBottom();
 }
@@ -1069,12 +1093,13 @@ function approvalCard(a) {
     await api('tool:answer', { id: a.id, decision });
   } }, label);
   return h('div', { class: 'approval' },
-    h('div', { style: { fontWeight: 600 } }, `Allow “${Asking.title(a)}”?`),
-    h('div', { class: 'muted', style: { fontSize: '12.5px' } }, `${a.connector} wants to ${a.risk === 'read' ? 'read data' : 'take an action'} on your behalf.`),
+    h('div', { style: { fontWeight: 600 } }, a.hand ? 'Your turn on a website' : `Allow “${Asking.title(a)}”?`),
+    a.hand ? null : h('div', { class: 'muted', style: { fontSize: '12.5px' } }, `${a.connector} wants to ${a.risk === 'read' ? 'read data' : 'take an action'} on your behalf.`),
     a.why ? h('div', { class: 'notice', style: { margin: '6px 0' } }, a.safe || a.goal ? a.why : 'This chat\'s shell limits want you to look at this one: ' + a.why) : null,
     a.by ? h('div', { class: 'faint', dataset: { askedBy: '1' }, style: { fontSize: '12.5px' } }, `Asked for by ${a.by}, a helper of this chat.`) : null,
     Asking.box(a.args, a.picture),
-    h('div', { class: 'row' }, btn('Allow once', 'once', 'primary'), btn('Allow for this chat', 'always'), btn('Deny', 'deny', 'danger')));
+    a.hand ? h('div', { class: 'row' }, btn('Done, go on', 'once', 'primary'), h('button', { class: 'btn sm', onclick: () => api('browse:show', { chatId: a.site || a.chatId }).catch((e) => toast(cleanErr(e), 'err')) }, 'Show the window'), btn('Not now', 'deny'))
+      : h('div', { class: 'row' }, btn('Allow once', 'once', 'primary'), a.each ? null : btn('Allow for this chat', 'always'), btn('Deny', 'deny', 'danger'), a.each ? h('span', { class: 'faint', style: { fontSize: '12px' } }, 'This is asked every time.') : null));
 }
 
 // live (streaming) block
@@ -1203,7 +1228,7 @@ function onChatEvent(e) {
 }
 
 function onToolRequest(r) {
-  S.approvals.push(r); renderNav();
+  S.approvals.push(r); renderNav(); goalsChanged();
   if (C.of === r.chatId) renderThread();
   else toast(`A chat is waiting for your approval: ${Asking.title(r)}`);
 }

@@ -125,7 +125,10 @@ function restoreGroup(group, { force = false } = {}) {
   return out;
 }
 
+// was it written by a model, and not changed since?
+const made = (abs) => { const rows = load().filter((r) => r.file === abs && r.after && !r.undone); if (!rows.length) return false; const now = hashOf(abs); return rows.some((r) => r.after === now); };
 function info(id) { return load().find((r) => r.id === id) || null; }
+const chats = () => new Set(load().filter((r) => !r.undone && r.turn).map((r) => r.chatId)); // those in which files were changed
 const forTurns = (turns) => { const t = new Set(turns); return load().filter((r) => r.turn && t.has(r.turn)); };
 function forChat(chatId) { return load().filter((r) => r.chatId === chatId).map((r) => ({ id: r.id, t: r.t, turn: r.turn, file: r.file, existed: r.existed, undone: r.undone })); }
 
@@ -134,6 +137,7 @@ function restoreOne(rows, r, force) {
   const later = rows.find((x) => x.file === r.file && x.t > r.t && !x.undone && x.id !== r.id);
   if (later) return { ok: false, blocked: true, error: 'A later change to this file has to be undone first.' };
   const now = fs.existsSync(r.file) ? hashOf(r.file) : '';
+  if (!r.existed && !now) { r.undone = true; return { ok: true, file: r.file, removed: true }; } // it was made and is gone again already
   if (r.after && now !== r.after && !force) return { ok: false, changed: true, error: 'The file was changed after the model wrote it (by you or another program). Undoing would overwrite that.' };
   try {
     if (r.existed) {
@@ -154,11 +158,20 @@ function restore(id, { force = false } = {}) {
 }
 // everything one reply changed, or all replies that worked on one goal (a list), newest first so each file steps back through its own history
 function restoreTurn(turn, { force = false } = {}) {
-  const rows = load(), turns = new Set([turn].flat()), mine = rows.filter((r) => turns.has(r.turn) && !r.undone).reverse().sort((a, b) => b.t - a.t);
+  const rows = load(), turns = new Set([turn].flat()), mine = rows.filter((r) => turns.has(r.turn) && !r.undone && !r.kept).reverse() /* what the user chose to keep stays */.sort((a, b) => b.t - a.t);
   const out = { restored: 0, skipped: [] };
   for (const r of mine) { const res = restoreOne(rows, r, force); if (res.ok) out.restored++; else out.skipped.push({ file: r.file, error: res.error, changed: !!res.changed }); }
   save(rows);
   return out;
 }
 
-module.exports = { snap, done, drop, info, forTurns, forChat, restore, restoreTurn, shellBefore, restoreGroup, walk, named };
+// the changes to one file, see changes.js: newest first
+function restoreRows(ids, { force = false } = {}) {
+  const rows = load(), set = new Set(ids), mine = rows.filter((r) => set.has(r.id) && !r.undone).reverse().sort((a, b) => b.t - a.t); let res = { ok: false, error: 'That change is no longer on record.' };
+  const first = mine.at(-1); if (first?.existed && !(first.backup && fs.existsSync(first.backup))) return { ok: false, error: 'The saved copy is gone, so this cannot be undone.' };
+  for (const [i, r] of mine.entries()) { res = restoreOne(rows, r, force || i > 0); if (!res.ok) break; delete r.kept; }
+  save(rows); return res;
+}
+function mark(ids, what) { const rows = load(), set = new Set(ids); for (const r of rows) if (set.has(r.id)) Object.assign(r, what); save(rows); }
+
+module.exports = { chats, restoreRows, mark, sha, snap, done, drop, info, made, forTurns, forChat, restore, restoreTurn, shellBefore, restoreGroup, walk, named };

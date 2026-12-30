@@ -1,7 +1,7 @@
 {
   "name": "local-llm-studio",
   "productName": "A. I. Studio",
-  "version": "1.51.1",
+  "version": "1.52.0",
   "description": "Desktop chat app for every Ollama model on this machine, with connectors, skills, plugins and schedules.",
   "main": "src/main.js",
   "scripts": {
@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "electron-updater": "^6.8.11",
+    "jszip": "^3.10.2",
     "mammoth": "^1.13.1",
     "pdf-parse": "^1.1.1"
   },

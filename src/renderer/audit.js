@@ -8,7 +8,7 @@ function auditSummary(r) {
   const a = r.args || {};
   if (a._clipped) return a._clipped.slice(0, 160);
   if (a.command) return a.command;
-  if (a.path) return (r.tool === 'write_file' ? 'write ' : r.tool === 'edit_file' ? 'edit ' : r.tool === 'read_file' ? 'read ' : '') + a.path;
+  if (a.path) return (r.tool === 'write_file' || r.tool === 'write_document' ? 'write ' : r.tool === 'edit_file' ? 'edit ' : r.tool === 'read_file' ? 'read ' : '') + a.path;
   const first = Object.values(a).find((v) => typeof v === 'string' && v);
   return first ? String(first) : '';
 }

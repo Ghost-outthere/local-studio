@@ -41,7 +41,7 @@ function flagOf(e) {
       }
     }
   }
-  if (e.tool === 'write_file' || e.tool === 'edit_file') {
+  if (/^(write_file|write_document|edit_file)$/.test(e.tool)) {
     const p = String(e.args?.path || '');
     if (/^[a-z]:|^\\\\|(^|[\\/])\.\.([\\/]|$)/i.test(p)) why.add('writes outside the project folder');
     if (/\.(exe|dll|bat|cmd|ps1|vbs|js|msi|reg)$/i.test(p)) why.add('writes a program or script');
@@ -87,7 +87,7 @@ function list({ limit = 200, filter = 'all', q = '', since = 0 } = {}) {
   if (since) rows = rows.filter((r) => r.t > since);
   if (filter === 'flagged') rows = rows.filter((r) => r.flag);
   else if (filter === 'shell') rows = rows.filter((r) => /^(run_command|start_program|program_output|run_gpu_job|start_gpu_job)$/.test(r.tool));
-  else if (filter === 'files') rows = rows.filter((r) => /^(write_file|edit_file|read_file|list_dir|search_text)$/.test(r.tool));
+  else if (filter === 'files') rows = rows.filter((r) => /^(write_file|write_document|edit_file|read_file|list_dir|search_text)$/.test(r.tool));
   else if (filter === 'denied') rows = rows.filter((r) => r.decision === 'deny');
   const needle = String(q || '').toLowerCase();
   if (needle) rows = rows.filter((r) => JSON.stringify([r.chat, r.tool, r.connector, r.args, r.result, r.flag]).toLowerCase().includes(needle));

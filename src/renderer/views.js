@@ -152,6 +152,27 @@ async function viewUsage() {
 }
 
 // =============== SCHEDULES ===============
+// =============== GOALS ===============
+const goalModels = () => [{ name: 'auto', display: 'Auto' }, ...chatModels().filter((m) => m.tools !== false).map((m) => ({ name: m.name, display: m.display }))];
+// text: what is in the box already
+async function newGoalAnywhere(text = '') {
+  const [tools, d] = await Promise.all([goalTools(), api('goals:all')]), models = goalModels(); if (!models.length) return toast('Install a model first. It has to be able to use tools.', 'err');
+  const begin = (line) => async (o) => { const r = await api(line ? 'line:add' : 'goal:start', o); refreshChats(); if (line) { toast(r.waiting ? 'It is in the line. It begins when no other goal is at work.' : 'It has begun, as no other goal is at work.'); if (S.view === 'goals') drawGoals(); } else await openChat(r.chatId); };
+  Goals.start({ text, folder: '', pick: () => api('pick:folder', { title: 'Choose the folder this goal may work in' }), match: (t) => api('recipe:match', { text: t }), tools, sites: await sitesOff(), models, model: S.settings.defaultModel, start: begin(false), line: begin(true), lineFirst: d.working || d.line.some((j) => j.from === 'line') });
+}
+const boardIo = { open: (id) => openChat(id), model: (n) => modelByName(n)?.display || (n === 'auto' ? 'Auto' : String(n || '').split('::').pop()), hold: async (on) => { await api('line:hold', { on }); drawGoals(); }, changes: (g) => changesOf(g.id),
+  act: async (name, id) => { if (name === 'stop') await stopGoal(id); else await api('goal:' + name, { chatId: id }); drawGoals(); }, line: async (name, id, more) => { if (name === 'remove' && !(await confirmBox('Take this goal out of the line?', 'Its words are gone then.', 'Remove'))) return; await api('line:' + name, { id, ...more }); drawGoals(); } };
+let goalsSoon = 0;
+const goalsChanged = () => { if (S.view === 'goals' && !goalsSoon) goalsSoon = setTimeout(() => { goalsSoon = 0; drawGoals(); }, 350); };
+async function drawGoals() {
+  const box = document.querySelector('[data-goal-board]'); if (!box) return; const d = await api('goals:all'); if (!box.isConnected) return;
+  clear(box).append(Goalboard.any(d) ? Goalboard.view(d, boardIo) : emptyState('No goals yet', 'Hand over a whole job, such as “sort these invoices and write me a summary in Excel”. The model makes a plan, does one step after the other and checks each one.', h('button', { class: 'btn primary', onclick: () => newGoalAnywhere() }, 'Start your first goal')));
+}
+async function viewGoals() {
+  const el = page('Goals', 'You hand over a job and get back finished, checked work. Everything that is at work, needs you or waits for its turn is here.', h('button', { class: 'btn primary', dataset: { newGoal: '1' }, onclick: () => newGoalAnywhere().catch((e) => toast(cleanErr(e), 'err')) }, icon('plus', 15), 'New goal'));
+  $('.page-in', el).append(h('div', { dataset: { goalBoard: '1' } })); await drawGoals();
+}
+
 async function viewSchedules() {
   const list = await api('schedules:list');
   const add = h('button', { class: 'btn primary', onclick: () => scheduleForm() }, icon('plus', 15), 'New schedule');
@@ -566,6 +587,16 @@ async function signInConnector(id, name) {
   CONNECTOR_WAIT.delete(id);
   viewConnectors();
 }
+// websites: signing in by hand, and forgetting it again
+function sitesBox() {
+  const at = h('input', { placeholder: 'Address of a website, such as example.com', style: { flex: 1, minWidth: '200px' }, dataset: { siteAddress: '1' }, onkeydown: (e) => { if (e.key === 'Enter') go.click(); } });
+  const go = h('button', { class: 'btn sm', dataset: { siteOpen: '1' }, onclick: async () => { if (!at.value.trim()) return at.focus(); try { await api('browse:open', { url: at.value }); } catch (e) { toast(cleanErr(e), 'err'); } } }, 'Open it'), known = h('div', { class: 'row', style: { flexWrap: 'wrap' } });
+  api('browse:sites').then((l) => { if (l.length) known.append(h('span', { class: 'faint', style: { fontSize: '12.5px' } }, `Sites that have kept something here, such as a sign-in: ${l.slice(0, 12).join(', ')}${l.length > 12 ? ` and ${l.length - 12} more` : ''}`), h('button', { class: 'btn sm ghost', dataset: { siteForget: '1' }, onclick: async () => { if (await confirmBox('Sign out everywhere and forget it all?', 'All sign-ins, cookies and settings of websites in this app are deleted. Your own browser is not touched.', 'Forget it all')) { await api('browse:forget'); known.replaceChildren(); toast('Forgotten.'); } } }, 'Forget it all')); }).catch(() => {});
+  return h('div', { style: { margin: '10px 0 0 48px', display: 'grid', gap: '8px' } },
+    h('div', { class: 'hint' }, 'It works in a window of its own, apart from your browser. For a site where you have an account, open it here first and sign in yourself: that stays until you forget it. A model never types passwords, codes or card numbers. Some sites, such as Google, refuse to let you sign in outside a normal browser.'),
+    h('div', { class: 'row' }, at, go), known,
+    h('div', { class: 'hint' }, 'A page can try to talk the model into something. That is why everything that sends, buys, deletes or agrees asks you each time, with a picture of the page, whatever you allowed before.'));
+}
 function connectorCard(c) {
   const save = async (patch) => { await api('connectors:save', { connector: { ...c, ...patch } }); S.connectors = await api('connectors:list'); };
   const approval = h('select', { style: { width: 'auto', padding: '3px 8px', fontSize: '12.5px' }, onchange: (e) => save({ approval: e.target.value }) },
@@ -618,6 +649,7 @@ function connectorCard(c) {
         } }, 'Test Tor'), msg) : null,
         S.settings.torEnabled ? h('div', { class: 'hint' }, 'Start Tor Browser first (its proxy is 127.0.0.1:9150). The standalone Tor service uses 127.0.0.1:9050.') : null));
     }
+    if (c.id === 'browse') card.append(sitesBox());
     if (c.id === 'web') card.append(h('div', { class: 'hint', style: { margin: '8px 0 0 48px' } }, 'Fetched pages are untrusted text. A page could try to instruct the model, so keep approvals on when combining Web with Files or Shell.'));
   }
   return card;
@@ -1120,6 +1152,7 @@ async function viewSettings() {
       row('Temperature', 'Lower is more focused, higher is more creative.', num('temperature', 0, 2, 0.1)),
       row('Context length', 'Tokens the model remembers per chat. Higher uses much more memory.', num('numCtx', 512, 262144, 512)),
       row('Keep model loaded', 'How long Ollama keeps a model in memory after use (e.g. 5m, 1h, -1 = forever).', h('input', { value: s.keepAlive, onchange: (e) => set({ keepAlive: e.target.value.trim() || '10m' }) })),
+      row('Offer to work on a goal', 'When a message asks for a job with several steps, a line above the box offers it. Your messages go out as always.', h('div', { dataset: { goalOffer: '1' } }, toggle(s.goalOffer !== false, (v) => set({ goalOffer: v })))),
       row('Show reasoning', 'For models that think before answering.', toggle(s.think, (v) => set({ think: v }))),
       h('div', { class: 'field', style: { margin: '10px 0' } }, h('span', { class: 'field-l' }, 'Global system prompt'), sys)),
     h('div', { class: 'sect' }, h('h3', {}, 'App'),

@@ -17,6 +17,11 @@ const VIDEO_SITE = '(?:youtube\\.com|youtu\\.be|tiktok\\.com|instagram\\.com|fac
 const { MEDIA, REMAKE, CHANGE, uncount } = require('./renderer/wish.js');
 const MEANT = {
   time: [/\btime tool\b/i], // the time stands at the top of every chat, so the word alone needs no tool
+  browse: [
+    /\b(?:go to|open|visit|use|on|from|at) (?:the |this |that |their |my |a )?(?:[\w-]+ ){0,3}?(?:web ?sites?|web ?pages?|sites?|online (?:shop|store))\b/i,
+    /\b(?:click|press|tap)\b[^.?!\n]{0,40}\b(?:on|button|link|the)\b/i, /\bfill (?:in|out)\b[^.?!\n]{0,40}\bforms?\b|\badd\b[^.?!\n]{0,40}\bto (?:the |my )?(?:cart|basket)\b/i,
+    new RegExp(`(?:https?://|\\bwww\\.)(?!(?:[\\w-]+\\.)*${VIDEO_SITE}|localhost\\b|127\\.)`, 'i'),
+  ],
   web: [
     new RegExp(`(?:https?://|\\bwww\\.)(?!(?:[\\w-]+\\.)*${VIDEO_SITE}|localhost\\b|127\\.)`, 'i'),
     new RegExp(`(?<![\\w@./-])(?!(?:[\\w-]+\\.)*${VIDEO_SITE})[\\w-]+(?:\\.[\\w-]+)*\\.(?:com|org|net|edu|gov|io|info|de|co\\.uk)\\b`, 'i'),
@@ -51,7 +56,7 @@ const MEANT = {
 };
 // Files on the disk. “This file” is one the user has attached, if there is one; a folder, a place, or the name of another file is not.
 const FOLDER = /\b(?:sub)?folders?\b|\bdirector(?:y|ies)\b/i, FILE = /\bfiles\b|\b(?:an?|the|this|that|my|which|any|each|text) file\b|\bfile\b(?! (?:an?|for|your|suit|charges|taxes)\b)/i;
-const PLACE = /\b(?:on|to|from|in|onto) (?:the |my |this |our )?(?:hard )?(?:disk|drive|desktop|downloads)\b|(?<![a-z])[a-z]:[\\/](?![\\/])|\b(?:save|write|put|store|export|copy)\b[^.?!\n]{0,60}\b(?:as|in|into|to) (?:an? |the |my |one )?(?:new )?(?:text |word |markdown |csv |html )?(?:files?|documents?)\b|\bfiles (?:connector|tools?)\b/i;
+const PLACE = /\b(?:on|to|from|in|onto) (?:the |my |this |our )?(?:hard )?(?:disk|drive|desktop|downloads)\b|(?<![a-z])[a-z]:[\\/](?![\\/])|\b(?:save|write|put|store|export|copy)\b[^.?!\n]{0,60}\b(?:as|in|into|to) (?:an? |the |my |one )?(?:new )?(?:text |word |excel |pdf |markdown |csv |html )?(?:files?|documents?|spreadsheets?)\b|\bfiles (?:connector|tools?)\b|\b(?:make|create|write|give|build|prepare|fill (?:in|out)|update) (?:me |us )?(?:an?|the|this|that|my) (?:[\w-]+ ){0,3}?(?:spreadsheet|excel (?:file|sheet|table|workbook)|word (?:file|document)|pdf(?: (?:file|document|report))?)\b/i;
 const FILE_NAME = /(?<![\w@/.-])(?!(?:node|vue|next|nuxt|three|d3|react|express|discord|chart|p5|ember|socket|moment)\.js\b)[\w()-]+\.(?:txt|md|markdown|jsonl?|csv|tsv|log|ini|cfg|conf|toml|ya?ml|xml|html?|css|m?js|tsx?|jsx|py|ps1|bat|cmd|sh|srt|vtt|rtf|pdf|docx?|xlsx?|pptx?|odt|epub|sql|java|cpp|png|jpe?g|gif|webp|mp4|mov|mkv|webm|mp3|wav|flac)\b(?!\()/gi;
 const fileNames = (text) => [...new Set((String(text || '').match(FILE_NAME) || []).map((n) => n.toLowerCase()))];
 function meansFiles(text, given) {

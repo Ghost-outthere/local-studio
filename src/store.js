@@ -19,6 +19,7 @@ const DEFAULTS = {
   trayMode: true,
   launchAtLogin: false,
   diskMinGb: 5, summaryHour: 8, summaryLast: '', updateAlerted: '', pauseUntil: 0, quietHours: { on: false, from: '23:00', to: '07:00', urgent: true, through: [] }, watchRules: [], toolResultCap: 12000, gpuGuard: { on: false, maxTemp: 85, resumeTemp: 75, apps: [], maxPauseMin: 120 }, backupWarned: '', backupAuto: true, backupDir: '', backupLast: 0, backupError: '',
+  goalOffer: true, goalLineHeld: false,
   queuePaused: false, tasksPaused: false, // held by hand: nothing is removed, it just does not run
   recentModels: [],
   embedModel: '', ragTopK: 5,
@@ -36,6 +37,7 @@ const DEFAULTS = {
   builtin: {
     time: { enabled: true, approval: 'smart' },
     web: { enabled: true, approval: 'smart' },
+    browse: { enabled: false, approval: 'smart' },
     files: { enabled: false, approval: 'smart', roots: [] },
     shell: { enabled: false, approval: 'ask' },
     image: { enabled: false, approval: 'smart' },
@@ -101,7 +103,7 @@ function meta(c) {
   const last = [...(c.messages || [])].reverse().find((m) => m.role === 'assistant' && m.content);
   return {
     id: c.id, title: c.title, model: c.model, ...(c.auto ? { auto: true } : {}), updated: c.updated, created: c.created,
-    pinned: !!c.pinned, scheduleId: c.scheduleId || null, ...(c.branchOf ? { branch: true } : {}), ...(c.goal ? { goal: require('./goals').brief(c.goal) } : {}),
+    pinned: !!c.pinned, scheduleId: c.scheduleId || null, ...(c.branchOf ? { branch: true } : {}), ...(c.project ? { place: c.project } : {}), ...(c.goal ? { goal: require('./goals').brief(c.goal), aim: { ...require('./goals').sum(c.goal), folder: c.project ? path.basename(c.project) : '' } } : {}),
     preview: last ? oneLine(last.content) : '',
     count: (c.messages || []).length,
   };

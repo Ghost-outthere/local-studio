@@ -58,6 +58,8 @@ const brief = (args) => { const v = Object.entries(args || {}).filter(([k]) => !
 async function ask({ helper, task }, { chat, signal, turn, notice, status, seat, approve, permit, without }) {
   const r = find(helper); if (!r) throw new Error(`There is no helper called “${helper}”. There are: ${list().map((x) => x.name).join(', ')}.`);
   const text = String(task || '').trim(); if (text.length < 8) throw new Error('Write the whole task: the helper knows nothing about this chat.');
+  // gemma4 had a website open and sent the coder to read it, who has no way to open one
+  const open = require('./browse').site(chat.id); if (open && !r.tools.some((t) => /^(web|browse)$/.test(t)) && text.toLowerCase().includes(open)) throw new Error(`${r.name} cannot open websites, so ${open} is out of reach there. The page is open here: read it yourself with read_page, and do the rest yourself or put what stands on the page into the task.`);
   const ollama = require('./ollama'), backends = require('./backends'), agent = require('./agent'), goal = chat.goal;
   const model = r.model || chat.model, info = await ollama.modelInfo(model).catch(() => null);
   if (r.model && !info) throw new Error(`The model of ${r.name}, ${r.model}, is not there. The user can choose another one under Helpers. Do this part yourself.`);
