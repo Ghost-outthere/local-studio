@@ -8,6 +8,7 @@ const crypto = require('crypto');
 const { spawn } = require('child_process');
 const store = require('./store');
 const ollama = require('./ollama');
+const own = require('./ownvoice'); // the user's own narrator
 
 const MAX_TEXT = 5000, KEEP = 7 * 86400000;
 const dir = () => store.p('narration');
@@ -49,7 +50,8 @@ let windows = null; // asked once: the list does not change while the app is ope
 const speaker = async () => { const able = (await ollama.listModels().catch(() => [])).filter((m) => (m.caps || []).includes('speech') && /^lfm3/i.test(m.name)); return (able.find((m) => /audio/i.test(m.name)) || able[0])?.name || ''; };
 async function voices() {
   const [model, win] = await Promise.all([speaker(), windows || powershell(LIST).then((l) => (windows = [].concat(l))).catch(() => [])]);
-  return [...(model ? NATURAL.map(([id, name]) => ({ id: 'n:' + id, name })) : []),
+  const mine = own.list(), can = mine.length && (await own.engine().catch(() => ({}))).ok;
+  return [...(can ? mine.map((v) => ({ id: 'q:' + v.id, name: `${v.name} (your voice)` })) : []), ...(model ? NATURAL.map(([id, name]) => ({ id: 'n:' + id, name })) : []),
     ...win.map((v) => ({ id: 'w:' + v.name, name: `${v.name.replace(/^Microsoft /, '')} (Windows${/^en/i.test(v.lang) ? '' : ', ' + v.lang})` }))];
 }
 
@@ -125,13 +127,23 @@ async function natural(list, voice, rate, step, signal) {
   const model = await speaker(); if (!model) throw new Error('The natural voice needs the model lfm3-audio in Ollama. Choose a Windows voice, or download that model on the Models screen.');
   const out = [];
   for (const [i, s] of list.entries()) { step(i / list.length); out.push({ ...readWav(await ollama.speak({ model, input: s, voice }, signal)) }); }
+  return faster(out, rate, signal);
+}
+async function faster(out, rate, signal) { // or slower, at the same pitch
   if (Math.abs(rate - 1) < 0.02) return out;
-  const { tool } = require('./clips'), tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ls-voice-')); // faster or slower at the same pitch
+  const { tool } = require('./clips'), tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ls-voice-'));
   try {
     for (const p of out) { const f = path.join(tmp, 'a.wav'); fs.writeFileSync(f, require('./clips').wav(p.pcm, p.rate)); const b = await tool('ffmpeg', ['-v', 'error', '-i', f, '-af', `atempo=${rate}`, '-f', 's16le', 'pipe:1'], { binary: true, signal }); p.pcm = new Int16Array(b.buffer.slice(b.byteOffset, b.byteOffset + (b.length & ~1))); }
   } finally { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
   return out;
 }
+// the user's own voice. loaded: it is open already, for all scenes of a video
+async function cloned(list, id, rate, step, signal, loaded) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ls-voice-')), items = list.map((text, i) => ({ text, file: path.join(tmp, i + '.wav') }));
+  try { const go = (s) => s.say(items, step); await (loaded?.id === id ? go(loaded) : own.during(id, { signal }, go)); return await faster(items.map((it) => readWav(fs.readFileSync(it.file))), rate, signal); } finally { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
+}
+// several texts in a row with one voice. The user's own is loaded once for all of them; the others need nothing
+const during = (voice, o, fn) => (String(voice).startsWith('q:') ? own.during(String(voice).slice(2), o, fn) : fn(null));
 async function builtin(list, voice, rate, step, signal) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ls-voice-'));
   try {
@@ -142,13 +154,13 @@ async function builtin(list, voice, rate, step, signal) {
   } finally { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
 }
 // text -> a sound file with the time of every word. The answer names it by a number, never by a path.
-async function speak({ text, voice, rate }, { signal, step = () => {} } = {}) {
+async function speak({ text, voice, rate }, { signal, step = () => {}, loaded } = {}) {
   text = clean(text).slice(0, MAX_TEXT); const list = sentences(text);
   if (!list.length) throw new Error('Write what the narrator should say first.');
   rate = Math.max(0.7, Math.min(1.5, Number(rate) || 1));
   const all = await voices(), v = all.find((x) => x.id === voice) || (voice ? null : all[0]); if (!all.length) throw new Error('No voice was found on this PC.');
-  if (!v) throw new Error(String(voice).startsWith('n:') ? 'The natural voice is not available right now, because Ollama does not answer or its voice model was removed. Try again, or choose a Windows voice.' : 'The voice you chose is no longer on this PC. Choose another one.'); // never another voice without saying so
-  const parts = await (v.id.startsWith('n:') ? natural : builtin)(list, v.id.slice(2), rate, step, signal), sr = parts[0].rate, gap = 0.22 / Math.sqrt(rate);
+  if (!v) throw new Error(String(voice).startsWith('n:') ? 'The natural voice is not available right now, because Ollama does not answer or its voice model was removed. Try again, or choose a Windows voice.' : String(voice).startsWith('q:') ? 'Your own voice is not available right now: it was deleted, or its program (Qwen3-TTS) was not found. Look under “Your voices”, or choose another one.' : 'The voice you chose is no longer on this PC. Choose another one.'); // never another voice without saying so
+  const parts = await (v.id.startsWith('n:') ? natural : v.id.startsWith('q:') ? cloned : builtin)(list, v.id.slice(2), rate, step, signal, loaded), sr = parts[0].rate, gap = 0.22 / Math.sqrt(rate);
   const words = [], sound = []; let at = 0;
   parts.forEach((p, i) => {
     const t = timeWords(list[i], p.pcm, sr, p.marks), a = Math.max(0, Math.round((t.words[0].at - 0.05) * sr)), b = Math.min(p.pcm.length, Math.round((t.last + 0.08) * sr)); // without the silence a voice puts around a sentence
@@ -178,4 +190,4 @@ function tidy(used = []) {
   let names = []; try { names = fs.readdirSync(dir()); } catch {}
   for (const n of names) { const f = path.join(dir(), n); try { if (!used.includes(n.slice(0, 36)) && Date.now() - fs.statSync(f).mtimeMs > KEEP) fs.unlinkSync(f); } catch {} }
 }
-module.exports = { voices, speak, get, tidy, lines, sentences, clean, timeWords, readWav };
+module.exports = { during, voices, speak, get, tidy, lines, sentences, clean, timeWords, readWav };

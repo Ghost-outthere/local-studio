@@ -119,6 +119,9 @@ function onEvent(e) {
   else if (e.type === 'clip') { clipLive?.(e); if (!e.busy && e.kind === 'make' && e.result) { if (P.tab === 'gallery') P.galFresh?.(); if (P.tab !== 'clips' && e.result.ok) toast('Your clip is ready. It is in the Gallery.'); } else if (!e.busy && e.kind === 'batch') { if (P.tab === 'gallery') P.galFresh?.(); if (P.tab !== 'clips' && e.result?.ok) toast(`${e.result.made.length} clip${e.result.made.length === 1 ? ' is' : 's are'} ready. They wait in the Post queue.`); } else if (!e.busy && e.kind === 'moments' && P.tab !== 'clips' && e.result?.ok) toast('The best moments are ready in the Clip editor.'); }
   else if (e.type === 'short') { shortLive?.(e); if (!e.busy && e.kind !== 'speak' && e.result && !e.result.stopped) { if (P.tab === 'gallery') P.galFresh?.(); if (P.tab !== 'shorts') toast(e.result.ok ? { write: 'The script of your short is ready.', draw: 'The pictures of your short are ready.', make: 'Your short is ready. It is in the Gallery.' }[e.kind] : e.result.error, e.result.ok ? '' : 'err'); } }
   else if (e.type === 'cast') castChanged(e.list);
+  else if (e.type === 'videos') boardLive?.();
+  else if (e.type === 'jots') jotsLive?.();
+  else if (e.type === 'fact') { factLive?.(e); if (e.done && !e.done.stopped && !$('[data-fact-check]')) toast(e.done.ok ? `The fact check of “${e.done.name}” is done.` : e.done.error, e.done.ok ? '' : 'err'); }
   else if (e.type === 'music') { songLive?.(e); if (e.done && !e.done.stopped && !$('[data-song-maker]')) toast(e.done.ok ? 'Your music is ready.' : e.done.error, e.done.ok ? '' : 'err'); }
   else if (e.type === 'approvals') refresh();
   else if (e.type === 'chats' && e.deleted && e.deleted === P.chatId && P.deleting !== e.deleted) { P.chatId = null; P.chat = null; toast('This chat was deleted on the PC. It is in Recently deleted, below your chats.'); if (P.tab === 'chats') go('chats'); }
@@ -130,9 +133,9 @@ function onEvent(e) {
 async function refresh() {
   try { await askState(15000); } catch { return; }
   checkEdition(); drawTabs(); Talk.approvals(); if (P.shareWaits) { P.shareWaits = false; attempt(() => openShared()); }
-  await flush().catch(() => {});
+  await flush().catch(() => {}); flushJots().catch(() => {});
   if (P.chatId) await openChat(P.chatId, true);
-  else if (P.tab === 'chats') await freshList();
+  else if (P.tab === 'chats') await freshList(); else if (P.tab === 'jots') jotSoon();
   else if (P.needsPc) go(P.tab);
 }
 
@@ -144,12 +147,13 @@ function frame(title, { back, action } = {}) {
   const page = h('div'); clear($('#main')).append(page); return page; // one of its own each time: what an older page still gets from the PC ends up in one that nobody sees, not under the new one
 }
 // four tabs; a tab with more than one screen shows them as a row under the title
-const TABS = [['chats', 'Chats', 'chat', [['chats', 'Chats']]], ['create', 'Create', 'image', [['gallery', 'Gallery'], ['shorts', 'Shorts'], ['music', 'Music'], ['clips', 'Clips'], ['queue', 'Posts']]], ['auto', 'Automate', 'bolt', [['goals', 'Goals'], ['tasks', 'Tasks'], ['tools', 'Tools']]], ['more', 'More', 'dots', [['models', 'Models'], ['phone', 'This phone']]]];
+const TABS = [['chats', 'Chats', 'chat', [['chats', 'Chats'], ['jots', 'Voice notes']]], ['create', 'Create', 'image', [['gallery', 'Gallery'], ['videos', 'Videos'], ['shorts', 'Shorts'], ['facts', 'Facts'], ['music', 'Music'], ['clips', 'Clips'], ['queue', 'Posts']]], ['auto', 'Automate', 'bolt', [['goals', 'Goals'], ['tasks', 'Tasks'], ['tools', 'Tools']]], ['more', 'More', 'dots', [['models', 'Models'], ['phone', 'This phone']]]];
 const groupOf = (tab) => TABS.find((t) => t[3].some(([id]) => id === tab)) || TABS[0];
 function drawSub(hide) {
   const subs = groupOf(P.tab)[3], el = clear($('#sub'));
   if (hide || !P.token || subs.length < 2) return;
   el.append(...subs.map(([id, label]) => h('button', { class: P.tab === id ? 'on' : '', 'aria-current': P.tab === id ? 'page' : null, onclick: () => go(id) }, label)));
+  const on = $('.on', el); if (on && el.scrollWidth > el.clientWidth) el.scrollLeft = on.offsetLeft - (el.clientWidth - on.offsetWidth) / 2; // the page that is open stands in view
 }
 function drawTabs() {
   const n = P.state.approvals.length;
@@ -158,9 +162,9 @@ function drawTabs() {
     h('span', { class: 'tabico' }, icon(ic, 22), id === 'chats' && n ? h('i', { class: 'dot', dataset: { asks: String(n) } }, String(n)) : null), h('span', { class: 'tablabel' }, label))));
 }
 function go(tab) {
-  P.moves++; endEar(); P.tab = tab; (P.last ||= {})[groupOf(tab)[0]] = tab; P.chatId = null; P.chat = null; P.editing = false; P.needsPc = false; drawTabs();
-  if (P.away && !['chats', 'phone'].includes(tab)) return needsPc(groupOf(tab)[3].find(([id]) => id === tab)[1]);
-  return ({ phone: viewPhone, chats: viewChats, gallery: viewGallery, clips: viewClips, shorts: viewShorts, music: viewMusic, queue: viewQueue, goals: viewGoals, tasks: viewTasks, tools: viewTools, models: viewModels })[tab]();
+  P.moves++; endEar(); if (Jot.on) jotStop(); P.tab = tab; (P.last ||= {})[groupOf(tab)[0]] = tab === 'jots' ? 'chats' : tab; P.chatId = null; P.chat = null; P.editing = false; P.needsPc = false; drawTabs();
+  if (P.away && !['chats', 'phone', 'jots'].includes(tab)) return needsPc(groupOf(tab)[3].find(([id]) => id === tab)[1]);
+  return ({ phone: viewPhone, chats: viewChats, jots: viewJots, gallery: viewGallery, clips: viewClips, shorts: viewShorts, videos: viewVideos, facts: viewFacts, music: viewMusic, queue: viewQueue, goals: viewGoals, tasks: viewTasks, tools: viewTools, models: viewModels })[tab]();
 }
 
 // ---------------- pairing ----------------
@@ -186,7 +190,7 @@ function showPair() {
 const canPush = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => {});
-  navigator.serviceWorker.addEventListener('message', (e) => { if (e.data?.go) goTo(e.data.go); if (e.data?.sent && P.token) loadOut().then(refresh); }); // sent: the worker has sent what was waiting
+  navigator.serviceWorker.addEventListener('message', (e) => { if (e.data?.go) goTo(e.data.go); if (e.data?.sent && P.token) { loadOut().then(refresh); jotSoon(); } }); // sent: the worker has sent what was waiting
 }
 let installEvent = null;
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvent = e; });
@@ -358,7 +362,7 @@ function goTo(g) {
   else if (g.kind === 'posts') { P.focusPost = g.postId || ''; go('queue'); }
   else if (g.kind === 'drafts') go('queue');
   else if (g.kind === 'tasks' && g.chatId) openChat(g.chatId);
-  else go({ approvals: 'chats', tasks: 'tasks', clips: 'clips', shorts: 'shorts', music: 'music' }[g.kind] || 'chats');
+  else go({ approvals: 'chats', tasks: 'tasks', clips: 'clips', shorts: 'shorts', music: 'music', facts: 'facts', videos: 'videos', jots: 'jots' }[g.kind] || 'chats');
 }
 
 // ---------------- approvals ----------------
@@ -670,6 +674,23 @@ const castIO = {
   own: async () => { const [f] = await phoneFiles('image/*', false); if (!f) return ''; toast('Sending the photo to your PC…'); return (await call('photoAdd', { image: (await smaller(f, 2048)).split(',')[1] })).file; },
   picture: (name) => phoneCreate('', name + ' '), short: (c) => castShort(c, shortIO, () => go('shorts')),
 };
+// ---------------- the fact check and the board of your videos ----------------
+const copyText = async (t) => { try { await navigator.clipboard.writeText(t); } catch { const ta = h('textarea', { value: t, style: { position: 'fixed', opacity: 0 } }); document.body.append(ta); ta.select(); const ok = document.execCommand('copy'); ta.remove(); if (!ok) throw new Error('This browser would not copy.'); } };
+const factIO = {
+  state: () => call('facts'), get: (id) => call('factGet', { id }), check: (ask) => call('factCheck', ask), go: (id) => call('factGo', { id }), again: (id, claim) => call('factAgain', { id, claim }), stop: () => call('factStop'), mark: (id, claim, mine) => call('factMark', { id, claim, mine }), drop: (id) => call('factDrop', { id }),
+  text: async (id) => (await call('factText', { id })).text, save: (id) => call('factSave', { id }), undo: (id) => call('factUndo', { id }), models: () => P.models, videos: () => call('videoList'), script: (id) => call('videoScript', { id }), short: () => call('factShort'), copy: copyText,
+};
+let factFrom = null;
+async function viewFacts() {
+  const box = h('div'), from = factFrom; factFrom = null; frame('Fact check').append(h('div', { class: 'muted', style: { marginBottom: '10px' } }, 'Paste a script. Every name, date and number in it is looked up on the web, and you see what the pages say.'), box);
+  if (!P.models.length) await loadModels(); if (P.tab === 'facts' && box.isConnected) factChecker(box, factIO, from);
+}
+const videoIO = {
+  board: (fresh) => call('videos', { fresh }), thumb: async (id) => (await call('videoThumb', { id })).data, run: (id, stage) => call('videoRun', { id, stage }), rest: (id) => call('videoRest', { id }), stop: (id) => call('videoStop', { id }), mark: (id, on) => call('videoMark', { id, on }), queue: (id) => call('videoQueue', { id }), posts: () => go('queue'),
+  facts: async (v) => { factFrom = await call('videoScript', { id: v.id }); go('facts'); },
+  watch: async (id) => { toast('Fetching the video from your PC…'); const r = await fetch('/api/media', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + P.token }, body: JSON.stringify({ video: id }) }); if (!r.ok) throw new Error((await r.json().catch(() => null))?.error || 'Could not load it.'); return URL.createObjectURL(await r.blob()); },
+};
+function viewVideos() { const box = h('div'); frame('My videos').append(box); videoBoard(box, videoIO); }
 function viewMusic() { const box = h('div'); frame('Music').append(h('div', { class: 'muted', style: { marginBottom: '10px' } }, 'Say what it should be like, and a model on your PC plays it. Use it in your shorts and clips, or save it.'), box); songMaker(box, songIO); }
 const shortIO = {
   state: () => call('shortState'), save: (patch) => call('shortSave', { patch: patch.music ? { ...patch, music: patch.music.song ? { song: patch.music.song } : { upload: patch.music.upload, name: patch.music.name } } : patch }), fresh: () => call('shortNew'), write: () => call('shortWrite'), draw: (id) => call('shortDraw', { id }), listen: (id) => call('shortListen', { id }), make: () => call('shortMake'), stop: () => call('shortStop'),
@@ -1353,7 +1374,7 @@ function viewPhone() {
   main.append(textSizeCard(), voiceCard(), alerts, awayCard(), shareCard(), install);
   drawAlerts(alerts); drawInstall(install);
   main.append(
-    h('button', { class: 'btn danger', style: { marginTop: '16px' }, onclick: async () => { if (await confirmBox('Unpair this phone?', 'You will need a new code from the PC to use it again.', 'Unpair', true)) forget(); } }, 'Unpair this phone'));
+    h('button', { class: 'btn danger', style: { marginTop: '16px' }, onclick: async () => { const n = (await Kept.jots().catch(() => [])).length; if (await confirmBox('Unpair this phone?', `You will need a new code from the PC to use it again.${n ? ` ${n === 1 ? 'A voice note that your PC does not have yet is' : `${n} voice notes that your PC does not have yet are`} deleted too.` : ''}`, 'Unpair', true)) forget(); } }, 'Unpair this phone'));
 }
 
 // how much of the screen the box and the tabs take at the bottom: short messages show above them
@@ -1361,7 +1382,7 @@ function viewPhone() {
 document.addEventListener('click', (e) => { const a = e.target.closest('a[data-ext]'); if (a) { e.preventDefault(); window.open(a.href, '_blank', 'noopener'); } });
 
 if (P.token) (async () => {
-  await loadOut(); go('chats'); listen(); if (P.away) drawAway();
+  await loadOut(); jotRescue().catch(() => {}).then(jotSoon); go('chats'); listen(); if (P.away) drawAway();
   const q = new URLSearchParams(location.hash.slice(1));
   if (q.get('kind')) { goTo({ kind: q.get('kind'), chatId: q.get('chat'), postId: q.get('post'), lost: q.get('lost') }); history.replaceState(null, '', location.pathname); }
   else if (Kept.can && (await caches.has('shared'))) attempt(() => openShared()); // it came while the PC was away

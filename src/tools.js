@@ -220,6 +220,26 @@ async function webRequest(url, opts = {}) {
     throw e;
   }
 }
+async function searchWeb(query, { signal } = {}) {
+  const r = await webRequest('https://html.duckduckgo.com/html/', {
+    method: 'POST', signal: AbortSignal.any([signal, AbortSignal.timeout(torOn() ? 60000 : 20000)].filter(Boolean)),
+    headers: { 'content-type': 'application/x-www-form-urlencoded', 'user-agent': 'Mozilla/5.0 LocalStudio' },
+    body: 'q=' + encodeURIComponent(query),
+  });
+  const html = await r.text(), out = [], re = /<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?(?:class="result__snippet"[^>]*>([\s\S]*?)<\/a>)?/g; let m;
+  while ((m = re.exec(html)) && out.length < 8) {
+    let href = m[1].replace(/&amp;/g, '&'); const u = href.match(/uddg=([^&]+)/); if (u) href = decodeURIComponent(u[1]);
+    out.push({ title: stripHtml(m[2]), url: href, snippet: m[3] ? stripHtml(m[3]) : '' });
+  }
+  return out;
+}
+// the words of a page, for the app itself (the fact check). Only pages of the internet
+async function readPage(url, { signal, most = 300000 } = {}) {
+  const fine = (u) => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) && !require('./browse').isPrivate(x.hostname); } catch { return false; } }; if (!fine(url)) return null;
+  const r = await webRequest(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(torOn() ? 60000 : 15000)].filter(Boolean)), headers: { 'user-agent': 'Mozilla/5.0 LocalStudio' } }), type = r.headers.get('content-type') || '';
+  if (!r.ok || !fine(r.url || url) || !/html|text\/plain|json/i.test(type)) return null; const raw = (await r.text()).slice(0, 3_000_000);
+  return { url: r.url || url, title: stripHtml(/<title[^>]*>([\s\S]*?)<\/title>/i.exec(raw)?.[1] || '').slice(0, 160), text: (/html/i.test(type) ? stripHtml(raw) : raw).slice(0, most) };
+}
 async function testTor() {
   try {
     const r = await webRequest('https://check.torproject.org/api/ip', { signal: AbortSignal.timeout(30000) });
@@ -280,21 +300,7 @@ const BUILTIN = {
         name: 'web_search', risk: 'act', description: 'Search the web and return the top results (title, url, snippet).',
         parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
         run: async ({ query }, { signal }) => {
-          const r = await webRequest('https://html.duckduckgo.com/html/', {
-            method: 'POST', signal: AbortSignal.any([signal, AbortSignal.timeout(torOn() ? 60000 : 20000)].filter(Boolean)),
-            headers: { 'content-type': 'application/x-www-form-urlencoded', 'user-agent': 'Mozilla/5.0 LocalStudio' },
-            body: 'q=' + encodeURIComponent(query),
-          });
-          const html = await r.text();
-          const out = [];
-          const re = /<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?(?:class="result__snippet"[^>]*>([\s\S]*?)<\/a>)?/g;
-          let m;
-          while ((m = re.exec(html)) && out.length < 8) {
-            let href = m[1].replace(/&amp;/g, '&');
-            const u = href.match(/uddg=([^&]+)/);
-            if (u) href = decodeURIComponent(u[1]);
-            out.push(`${out.length + 1}. ${stripHtml(m[2])}\n   ${href}\n   ${m[3] ? stripHtml(m[3]) : ''}`);
-          }
+          const out = (await searchWeb(query, { signal })).map((x, i) => `${i + 1}. ${x.title}\n   ${x.url}\n   ${x.snippet}`);
           return out.length ? out.join('\n') : 'No results (the search provider may have blocked the request).';
         },
       },
@@ -698,4 +704,4 @@ async function build({ chat, warn = () => {}, only, without = [] }) {
 // the names of a connector's tools, as far as they are known without starting it
 const toolNames = (c) => (c.kind === 'builtin' ? BUILTIN[c.id]?.tools || [] : mcp.known(c.id)).map((t) => String(t.name));
 
-module.exports = { torRule: torRuleOf, KEPT, realCurl, safePath, testTor, projectContext, build, toolNames, allConnectors, BUILTIN, clip, capResult };
+module.exports = { searchWeb, readPage, webRequest, torRule: torRuleOf, KEPT, realCurl, safePath, testTor, projectContext, build, toolNames, allConnectors, BUILTIN, clip, capResult };

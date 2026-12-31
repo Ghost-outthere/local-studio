@@ -233,4 +233,4 @@ async function forget() { for (const v of [...views.values()]) shut(v); const s 
 async function signedIn() { const s = await session(); return [...new Set((await s.cookies.get({})).map((c) => c.domain.replace(/^\./, '').split('.').slice(-2).join('.')))].sort(); } // sites that have left something here
 const site = (chatId) => { const v = views.get(chatId); return v && !v.dead && !v.w.isDestroyed() ? hostOf(v.w.webContents.getURL()) : ''; }; // what is open in this chat
 const quit = () => { quitting = true; for (const v of [...views.values()]) shut(v); };
-module.exports = { init, secret, site, standing, TOOLS, list, openFor, showFor, close, forget, signedIn, quit, tidy, why, judge, wrong, address, doing, digits, passes, views, _outline: outline };
+module.exports = { isPrivate: (host) => PRIVATE.test(String(host || '')), init, secret, site, standing, TOOLS, list, openFor, showFor, close, forget, signedIn, quit, tidy, why, judge, wrong, address, doing, digits, passes, views, _outline: outline };

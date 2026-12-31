@@ -38,6 +38,7 @@ async function refreshQueueCount() {
   renderNav();
 }
 async function refreshScheduleCount() {
+  jotCount().catch(() => {});
   try { S.activeSchedules = (await api('schedules:list')).filter((s) => s.enabled).length; } catch { S.activeSchedules = 0; }
   renderNav();
 }
@@ -122,11 +123,14 @@ const goalsNeed = () => S.chats.filter((c) => c.aim && (c.aim.state === 'waiting
 const NAV = [
   ['home', 'home', 'Home', () => S.approvals.length || '', ''],
   ['search', 'search', 'Search all', () => '', 'chat'],
+  ['jots', 'mic', 'Voice notes', () => S.jots || '', 'chat'],
   ['notes', 'bulb', 'Memory', () => '', 'chat'],
   ['library', 'book', 'Library', () => S.library.length || '', 'chat'],
   ['compare', 'branch', 'Compare', () => '', 'chat'],
   ['gallery', 'image', 'Gallery', () => '', 'create'],
+  ['videos', 'film', 'My videos', () => '', 'create'],
   ['shorts', 'sparkles', 'Make a short', () => '', 'create'],
+  ['facts', 'check', 'Fact check', () => '', 'create'],
   ['music', 'music', 'Music', () => '', 'create'],
   ['clips', 'film', 'Clip editor', () => '', 'create'],
   ['queue', 'send', 'Post queue', () => S.queued || '', 'create'],
@@ -195,7 +199,7 @@ function renderNav() {
   put(item(all.at(-1)));
 }
 
-const VIEWS = { home: () => viewHome(), gallery: () => viewGallery(), clips: () => viewClips(), shorts: () => viewShorts(), music: () => viewMusic(), search: () => viewSearch(), audit: () => viewAudit(), queue: () => viewQueue(), usage: () => viewUsage(), compare: () => viewCompare(), notes: () => viewNotes(), goals: () => viewGoals(), schedules: () => viewSchedules(), library: () => viewLibrary(), connectors: () => viewConnectors(), skills: () => viewSkills(), plugins: () => viewPlugins(), models: () => viewModels(), settings: () => viewSettings() };
+const VIEWS = { home: () => viewHome(), gallery: () => viewGallery(), clips: () => viewClips(), shorts: () => viewShorts(), videos: () => viewVideos(), jots: () => viewJots(), facts: () => viewFacts(), music: () => viewMusic(), search: () => viewSearch(), audit: () => viewAudit(), queue: () => viewQueue(), usage: () => viewUsage(), compare: () => viewCompare(), notes: () => viewNotes(), goals: () => viewGoals(), schedules: () => viewSchedules(), library: () => viewLibrary(), connectors: () => viewConnectors(), skills: () => viewSkills(), plugins: () => viewPlugins(), models: () => viewModels(), settings: () => viewSettings() };
 async function openFromSearch(id, q) {
   if (!(await openChat(id))) return;
   setTimeout(() => { if (C.of === id) try { window.getSelection().removeAllRanges(); window.find(q, false, false, true); } catch {} }, 250);
@@ -237,6 +241,9 @@ async function go(view) {
   window.ls.on('clips:event', onClipEvent);
   window.ls.on('shorts:event', onShortEvent);
   window.ls.on('music:event', onMusicEvent);
+  window.ls.on('facts:event', onFactEvent);
+  window.ls.on('videos:changed', () => boardLive?.());
+  window.ls.on('jots:changed', () => { jotsLive?.(); jotCount(); });
   window.ls.on('cast:event', (e) => castChanged(e.list));
   window.ls.on('tool:request', onToolRequest);
   window.ls.on('models:pull', onPullEvent);
@@ -254,7 +261,7 @@ async function go(view) {
   window.ls.on('schedules:changed', () => { refreshScheduleCount(); if (S.view === 'schedules') viewSchedules(); });
   window.ls.on('navigate', (n) => { if (n.view) go(n.view); else if (n.chat) { openChat(n.chat); refreshChats(); } });
   window.ls.on('queue:changed', () => { refreshQueueCount(); if (S.view === 'queue') viewQueue(true); });
-  startGpuChip(); startSafeChip();
+  startGpuChip(); startSafeChip(); Dock.start();
   refreshAuditCount(); setInterval(refreshAuditCount, 60000);
   refreshQueueCount();
 
@@ -300,7 +307,7 @@ document.addEventListener('click', (e) => {
     return;
   }
   const a = e.target.closest('a[data-ext]');
-  if (a) { e.preventDefault(); api('app:openExternal', { url: a.getAttribute('href') }); }
+  if (a) { e.preventDefault(); const url = a.getAttribute('href'), here = !!S.settings.linksInPanel !== (e.ctrlKey || e.metaKey); if (here && /^https?:/i.test(url)) Dock.visit(url, true); else api('app:openExternal', { url }); }
 });
 
 // the chat list: drag its edge to resize (remembered), hide it with the button or Ctrl+B
@@ -405,6 +412,8 @@ async function openPalette() {
   add('Action', 'New chat', 'Start a fresh conversation', () => newChat());
   add('Action', 'Search inside chats', 'Focus the sidebar search box', () => $('#chatSearch').focus());
   add('Action', 'Find in this chat', 'Ctrl+F', () => { if (S.view !== 'chat') return toast('Open a chat first.'); openFind(); });
+  add('Action', 'In the background', 'Ctrl+Shift+B: what is at work right now, beside the chat', () => Dock.show('bg'));
+  add('Action', 'Browser beside the chat', 'Open a website in the side panel', () => Dock.show('web'));
   add('Action', 'Customize the menu', 'Choose which side menu items show, and their order', () => customizeNav());
   add('Action', 'Toggle light / dark theme', '', async () => { S.settings = await api('settings:set', { patch: { theme: S.settings.theme === 'dark' ? 'light' : 'dark' } }); applyTheme(); });
   for (const [id, , label] of NAV) add('Go to', label, '', () => go(id));

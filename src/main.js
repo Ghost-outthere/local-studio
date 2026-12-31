@@ -53,7 +53,7 @@ let win = null, tray = null, quitting = false;
 const runs = new Map(); // chatId -> { ac }
 const pending = new Map(); // approval id -> { resolve, chatId, key }
 const allowed = new Map(); // chatId -> Set(key) approved "for this chat"
-const pulls = new Map(); // model -> AbortController
+const pulls = new Map(), pullAt = new Map(); // model -> AbortController, and how far it is
 
 // ---- log: errors and notable events, kept in a small file so problems can be looked at later ----
 let logFile = '';
@@ -109,6 +109,7 @@ function createWindow() {
   win.once('ready-to-show', () => win.show());
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/i.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:')) { e.preventDefault(); if (/^https?:/i.test(url)) shell.openExternal(url); } });
+  win.on('hide', () => dock.hush('hidden', true)); win.on('show', () => dock.hush('hidden', false)); win.on('closed', () => dock.quit());
   win.on('close', (e) => {
     if (!quitting && store.getSettings().trayMode && (scheduler.activeCount() > 0 || postqueue.pending() > 0 || remote.on() || goalrun.atWork().length || programs.running().length || goalsAsked() || autogoals.waiting().length)) { e.preventDefault(); win.hide(); }
   });
@@ -394,7 +395,7 @@ function buildBackup(keys) {
   const connectors = store.connectors().map((c) => keys ? c : { ...c, env: blank(c.env), headers: blank(c.headers) });
   const settings = { ...store.getSettings() };
   if (!keys) settings.colibriKey = '';
-  return { app: 'local-studio', version: 1, created: new Date().toISOString(), keysIncluded: !!keys, settings, chats, connectors, schedules: store.schedules(), memory: notes.memory.list(), prompts: notes.prompts.list(), helpers: helpers.list(), recipes: recipes.list(), routines: require('./routines').pack(), skills: skillDirs, characters: characters.pack() };
+  return { app: 'local-studio', version: 1, created: new Date().toISOString(), keysIncluded: !!keys, settings, chats, connectors, schedules: store.schedules(), memory: notes.memory.list(), jots: jots.pack(), prompts: notes.prompts.list(), helpers: helpers.list(), recipes: recipes.list(), routines: require('./routines').pack(), skills: skillDirs, characters: characters.pack() };
 }
 handle('backup:export', async () => {
   const r = await dialog.showSaveDialog(win, { defaultPath: `local-studio-backup-${new Date().toISOString().slice(0, 10)}.json`, filters: [{ name: 'A. I. Studio backup', extensions: ['json'] }] });
@@ -579,7 +580,7 @@ handle('backup:import', async ({ withSettings }) => {
   for (const p of (b.prompts || []).slice().reverse()) if (p && p.title && p.text && !pt.has(p.title + '\n' + p.text)) { notes.prompts.save({ title: p.title, text: p.text }); out.prompts++; }
   { const names = new Set(helpers.list().map((x) => x.name.toLowerCase())); for (const x of Array.isArray(b.helpers) ? b.helpers : []) if (x?.name && !names.has(String(x.name).toLowerCase())) try { helpers.save({ ...x, id: undefined }); } catch {} }
   { const names = new Set(recipes.list().map((x) => x.name.toLowerCase())); for (const x of Array.isArray(b.recipes) ? b.recipes : []) if (x?.name && !names.has(String(x.name).toLowerCase())) try { recipes.save({ ...x, id: undefined }); } catch {} }
-  require('./routines').unpack(b.routines);
+  require('./routines').unpack(b.routines); jots.unpack(b.jots);
   for (const sk of b.skills || []) {
     const name = path.basename(String(sk.dir || ''));
     if (!name || name.startsWith('.')) continue;
@@ -886,11 +887,11 @@ handle('models:pull', async ({ name }) => {
   const ac = new AbortController();
   pulls.set(name, ac);
   try {
-    for await (const p of ollama.pull(name, ac.signal)) send('models:pull', { name, status: p.status, completed: p.completed, total: p.total });
+    for await (const p of ollama.pull(name, ac.signal)) { pullAt.set(name, { completed: p.completed || 0, total: p.total || 0 }); send('models:pull', { name, status: p.status, completed: p.completed, total: p.total }); }
     send('models:pull', { name, done: true });
   } catch (e) {
     send('models:pull', { name, error: ac.signal.aborted ? 'Cancelled' : String(e.message || e) });
-  } finally { pulls.delete(name); }
+  } finally { pulls.delete(name); pullAt.delete(name); }
 });
 handle('models:pullCancel', ({ name }) => pulls.get(name)?.abort());
 
@@ -1185,6 +1186,18 @@ for (const [name, fn] of Object.entries(goalrun.calls)) handle(name, fn);
 // websites in a window of the app, see browse.js
 const browse = require('./browse');
 browse.init({ log, changed: (chatId) => send('browse:changed', { chatId }), icon: () => appIcon(), tor: async () => (store.getSettings().torEnabled ? tools.torRule() : '') });
+// ---- the panel at the side: what goes on in the background (doing.js) and the user's own browser (dock.js) ----
+const dock = require('./dock');
+dock.init({ win: () => win, send, log, tor: async () => (store.getSettings().torEnabled ? tools.torRule() : ''), external: (u) => { if (/^(https?|mailto):/i.test(u) && !process.env.LS_TEST) shell.openExternal(u); } });
+for (const [k, f] of Object.entries({ state: () => dock.state(), open: ({ url, behind }) => dock.open(String(url || ''), { behind: !!behind }), visit: ({ text, id }) => dock.visit(text, id), go: ({ id, what }) => dock.go(id, what), pick: ({ id }) => dock.pick(id), close: ({ id }) => dock.close(id), put: (o) => dock.put(o), cover: () => dock.cover(), words: ({ id } = {}) => dock.words(id), forget: () => dock.forget(), kept: () => dock.kept() })) handle('dock:' + k, f);
+const doing = require('./doing')({
+  chats: () => store.listChats(), running: () => [...runs.keys()], lists: () => require('./goallist').list(), clips: () => clips.state(), shorts: () => shorts.state().job, music: () => music.state().job,
+  jobs: () => jobs.list(), programs: () => programs.running(), sites: () => browse.list(), libraries: () => rag.working(), pulls: () => [...pullAt].map(([name, p]) => ({ name, ...p })), update: () => updater.getState(),
+  posts: () => postqueue.list(), tasks: () => scheduler.list(), more: () => { const j = facts.state().job, n = jots.state(); return [...(j ? [{ kind: 'facts', id: j.id, title: 'Fact check: ' + j.name, sub: j.stage, more: { pct: j.pct, eta: j.eta, go: { view: 'facts' } } }] : []), ...(n ? [{ kind: 'jots', id: n.id, title: 'Writing out a voice note', sub: n.left ? `${n.left} more wait` : '', more: { pct: n.pct, go: { view: 'jots' } } }] : [])]; },
+  held: () => ({ posts: !!store.getSettings().queuePaused, tasks: !!store.getSettings().tasksPaused }), lately: (n) => activity.list(n), card: () => gpu.status(),
+});
+handle('doing:state', () => doing.state());
+handle('doing:count', () => doing.count(comfy.current(), comfy.waiting()));
 handle('browse:list', () => browse.list());
 handle('browse:open', ({ url }) => browse.openFor(String(url || '')));
 handle('browse:show', ({ chatId, on }) => browse.showFor(String(chatId), on !== false));
@@ -1445,6 +1458,15 @@ handle('library:pick', async ({ id, kind }) => {
 handle('library:addPaths', ({ id, paths }) => rag.addSources(id, paths));
 handle('library:removeSource', ({ id, p }) => rag.removeSource(id, p));
 handle('library:reindex', ({ id, full }) => rag.reindex(id, { full }));
+handle('library:stop', ({ id }) => rag.stop(String(id)));
+// new and changed files are read while nobody is at the PC (libwatch.js)
+const libwatch = require('./libwatch')({
+  settings: () => store.getSettings(), list: () => rag.list(), update: (id, o) => rag.update(id, o), log: (t) => log('WARN', t), free: () => require('os').freemem(),
+  idle: () => { try { return require('electron').powerMonitor.getSystemIdleTime(); } catch { return 0; } }, battery: () => { try { return require('electron').powerMonitor.isOnBatteryPower(); } catch { return false; } },
+  busy: () => runs.size > 0 || doing.now({ making: comfy.current(), waiting: comfy.waiting() }).some((x) => !['site', 'program', 'library', 'update'].includes(x.kind)),
+  loaded: async () => ((await ollama.ps()).models || []).map((m) => m.name),
+  said: (lib, r) => activity.add('task', `Library “${lib.name}”: ${[r.read ? `${r.read} new or changed file${r.read === 1 ? '' : 's'} read` : '', r.gone ? `${r.gone} removed that no longer exist${r.gone === 1 ? 's' : ''}` : ''].filter(Boolean).join(', ')}`),
+});
 handle('library:search', ({ ids, query }) => rag.search(ids, query));
 handle('library:embedModels', async () => { try { return { models: (await ollama.listModels()).filter((m) => m.embedding).map((m) => m.name), picked: await rag.pickEmbedModel().catch(() => '') }; } catch { return { models: [], picked: '' }; } });
 
@@ -1675,6 +1697,18 @@ handle('clips:hear', async ({ part }) => {
 });
 // ---- the narrator ----
 const say = require('./say');
+const ownvoice = require('./ownvoice'), voicePicks = new Map(); // the user's own narrator. What was picked in the file window goes by a number
+handle('voices:list', () => ownvoice.list());
+handle('voices:engine', ({ again } = {}) => ownvoice.engine({ again: !!again }));
+handle('voices:choose', async () => { const r = await dialog.showOpenDialog(win, { title: 'The folder of the voice program, or of its model', properties: ['openDirectory'] }); return r.canceled ? null : ownvoice.choose(r.filePaths[0]); });
+handle('voices:pick', async () => {
+  const r = await dialog.showOpenDialog(win, { title: 'A recording of the voice', properties: ['openFile'], filters: [{ name: 'Sound or video', extensions: ['wav', 'mp3', 'm4a', 'flac', 'ogg', 'opus', 'aac', 'mp4', 'mov', 'mkv', 'webm'] }] }); if (r.canceled) return null;
+  const l = await ownvoice.look(r.filePaths[0]), pick = require('crypto').randomUUID(); voicePicks.set(pick, r.filePaths[0]); return { ...l, pick, langs: ownvoice.LANGS };
+});
+const voicePick = (id) => { const f = voicePicks.get(String(id)); if (!f) throw new Error('Choose the recording again.'); return f; };
+handle('voices:hear', async ({ pick }) => { const model = await require('./video').audioModel(); return ownvoice.hear(voicePick(pick), (wav) => require('./voice').transcribe({ wav, engine: model || 'windows', ctx: 8192 })); });
+handle('voices:add', async ({ pick, name, text, language, mine }) => { const v = await ownvoice.add({ file: voicePick(pick), name, text, language, mine: mine === true }); voicePicks.delete(pick); activity.add('task', `Your voice “${v.name}” was added`); return v; });
+handle('voices:delete', ({ id }) => ownvoice.drop(id));
 handle('say:voices', () => say.voices());
 handle('say:speak', async ({ text, voice, rate }) => { const { words, ...r } = await clips.work('speak', 'The narrator is speaking', (step, signal) => say.speak({ text, voice, rate }, { signal, step: (p) => step(p * 100) })); return { ...r, lines: say.lines(words, r.secs) }; });
 handle('say:sound', ({ id }) => 'data:audio/wav;base64,' + fs.readFileSync(say.get(id).file).toString('base64'));
@@ -1791,6 +1825,76 @@ handle('music:sound', ({ id }) => showAs(music.get(id).file));
 handle('music:save', async ({ id }) => {
   const m = music.get(id), r = await dialog.showSaveDialog(win, { defaultPath: `${m.name.replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'music'}.m4a`, filters: [{ name: 'Sound', extensions: ['m4a'] }] });
   if (r.canceled || !r.filePath) return null; fs.copyFileSync(m.file, r.filePath); return r.filePath;
+});
+// ---- the fact check: what a script says is looked up on the web, see facts.js ----
+const facts = require('./facts')({
+  tell: (s, r) => {
+    send('facts:event', r ? { ...s, done: r } : s); if (!r || r.stopped) return;
+    if (r.ok) { const c = r.counts; activity.add('task', `Fact check: “${String(r.name).slice(0, 60)}”: ${c.ok} confirmed, ${c.wrong} contradicted, ${c.unknown} not found`); tellPc('The fact check is done', c.wrong ? `${c.wrong} contradicted, ${c.unknown} not found.` : `${c.ok} confirmed, ${c.unknown} not found.`, 'facts'); } else { log('ERROR', 'fact check: ' + r.error); tellPc('The fact check did not finish', r.error, 'facts'); }
+  },
+  ask: (q, o) => askModel(q, o), pick: async () => automodel.choose({ messages: [{ role: 'user', content: 'Compare this statement with these passages' }] }, await autoFacts()).name,
+  search: (q, o) => tools.searchWeb(q, o), read: (u, o) => tools.readPage(u, o),
+  wiki: async (q, lang, { signal } = {}) => {
+    const host = /^[a-z]{2}$/.test(lang) ? lang : 'en', r = await tools.webRequest(`https://${host}.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=3&srsearch=${encodeURIComponent(q)}`, { signal: AbortSignal.any([signal, AbortSignal.timeout(20000)].filter(Boolean)), headers: { 'user-agent': 'Mozilla/5.0 LocalStudio' } }); if (!r.ok) return [];
+    return ((await r.json()).query?.search || []).map((x) => ({ title: x.title, url: `https://${host}.wikipedia.org/wiki/${encodeURIComponent(x.title.replace(/ /g, '_'))}`, snippet: '' }));
+  },
+});
+const started = async ({ done, ...r }) => r;
+handle('facts:state', () => facts.state());
+handle('facts:get', ({ id }) => facts.get(id));
+handle('facts:check', (a) => started(facts.check(a || {})));
+handle('facts:go', ({ id }) => started(facts.go(id)));
+handle('facts:again', ({ id, claim }) => started(facts.again(id, claim)));
+handle('facts:stop', () => facts.stop());
+handle('facts:mark', ({ id, claim, mine }) => facts.mark(id, claim, mine));
+handle('facts:delete', ({ id }) => { facts.drop(id); return facts.state(); });
+handle('facts:text', ({ id }) => facts.written(id));
+handle('facts:short', () => { const s = shorts.state(), text = (s.scenes || []).map((x) => x.say || '').filter(Boolean).join('\n'); return { text, name: s.title || 'My short', video: '' }; });
+handle('facts:file', async () => { const r = await dialog.showOpenDialog(win, { title: 'The script to check', properties: ['openFile'], filters: [{ name: 'Text', extensions: ['md', 'txt', 'srt', 'docx', 'pdf'] }] }); if (r.canceled) return null; const f = r.filePaths[0]; return { text: String(await rag.extract(f)).replace(/^\d+\s*$|^[\d:,. ]+-->.*$/gm, '').slice(0, 40000), name: path.basename(f).replace(/\.\w+$/, ''), video: '' }; });
+handle('facts:saveAs', async ({ id }) => { const x = facts.get(id), r = await dialog.showSaveDialog(win, { defaultPath: `${x.name.replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'script'} - fact check.md`, filters: [{ name: 'Text', extensions: ['md', 'txt'] }] }); if (r.canceled || !r.filePath) return null; fs.writeFileSync(r.filePath, facts.written(id)); return r.filePath; });
+const factUndo = new Set(); // only what a fact check added can be taken back this way
+handle('facts:save', async ({ id }) => { const x = facts.get(id); if (!x.video) throw new Error('This check does not belong to a video on your board.'); const text = facts.written(id), r = await videos.source(x.video, text, x.block || ''); facts.saved(id, text); factUndo.add(r.undo); return r; });
+handle('facts:undo', ({ id }) => { if (!factUndo.has(id)) throw new Error('That is no longer on record.'); const r = undo.restore(id, {}); if (r.ok) factUndo.delete(id); return r; });
+// ---- voice notes from the phone, written out here, see jots.js ----
+const jots = require('./jots')({
+  get dir() { return store.dataDir(); }, tell: () => { send('jots:changed', {}); }, log: (t) => { log('INFO', 'voice notes: ' + t); },
+  write: async (f, { signal, step }) => { const model = await require('./video').audioModel(), voice = require('./voice'); return clips.words(f, (wav, s) => voice.transcribe({ wav, engine: model || 'windows', signal: s, ctx: 8192 }), { signal, step }); },
+  post: (m) => remote.say(m), chat: (id) => store.listChats().find((c) => c.id === id)?.title || '',
+});
+handle('jots:list', () => jots.list());
+handle('jots:take', (n) => jots.take(n || {}));
+handle('jots:add', (n) => jots.add(n || {}));
+handle('jots:edit', ({ id, text, kind, done }) => jots.edit(id, { text, kind, done }));
+handle('jots:again', ({ id, anew }) => (anew ? jots.anew(id) : jots.again(id)));
+handle('jots:delete', ({ id }) => { jots.drop(id); return true; });
+handle('jots:clear', () => jots.clearDone());
+handle('jots:sound', ({ id }) => { const f = jots.sound(id); return `data:audio/${{ '.m4a': 'mp4' }[path.extname(f)] || path.extname(f).slice(1)};base64,` + fs.readFileSync(f).toString('base64'); });
+// ---- the board of your videos, see videos.js. Folders and commands are only set on this PC ----
+const videos = require('./videos')({
+  get file() { return store.p('videos.json'); }, tell: () => send('videos:changed', {}), log: (t) => activity.add('task', t), snap: (f) => undo.snap(f, {}), snapped: (id, f) => undo.done(id, f),
+  start: (o) => jobs.start(o), stop: (id) => jobs.stop(id), job: (id) => jobs.list().find((j) => j.id === id) || null, posts: () => postqueue.list(), drafts: () => postqueue.drafts(),
+  draft: async ({ file, name, about }) => {
+    const ext = path.extname(file).toLowerCase(); if (!['.mp4', '.webm'].includes(ext)) throw new Error('Only .mp4 and .webm videos can wait in the Post queue.'); const to = `video-${crypto.randomUUID()}${ext}`, abs = path.join(galleryMod.dir(), to);
+    fs.mkdirSync(galleryMod.dir(), { recursive: true }); await fs.promises.copyFile(file, abs); const p = await clips.probe(abs).catch(() => ({})); galleryMod.note(to, { prompt: name, label: 'My videos', secs: p.secs }); postqueue.addDraft({ file: to, name, about, secs: p.secs, w: p.w, h: p.h, from: 'My videos' }); return to;
+  },
+});
+const smallOf = new Map(); // folder pictures are large; a small copy is made once
+handle('videos:board', ({ fresh } = {}) => videos.board(!!fresh));
+handle('videos:addFolder', async ({ dir } = {}) => { const f = dir || (await dialog.showOpenDialog(win, { title: 'Choose the folder with your videos', properties: ['openDirectory'] })).filePaths?.[0]; return f ? videos.add(f) : null; });
+handle('videos:dropFolder', ({ dir }) => videos.drop(dir));
+handle('videos:steps', ({ group }) => videos.steps(group));
+handle('videos:setSteps', ({ group, steps }) => videos.setSteps(group, steps));
+handle('videos:run', ({ id, stage }) => videos.run(id, stage));
+handle('videos:rest', ({ id }) => videos.rest(id));
+handle('videos:stop', ({ id }) => videos.stop(id));
+handle('videos:mark', ({ id, on }) => videos.mark(id, !!on));
+handle('videos:queue', ({ id }) => videos.toQueue(id));
+handle('videos:script', ({ id }) => videos.script(id));
+handle('videos:list', () => videos.list());
+handle('videos:folder', async ({ id }) => { const v = await videos.one(id); if (!process.env.LS_TEST) await shell.openPath(v.dir); return true; });
+handle('videos:watch', async ({ id }) => showAs(await videos.film(id)));
+handle('videos:thumb', async ({ id }) => {
+  const f = await videos.thumb(id); if (!f) return ''; const st = fs.statSync(f), k = f + st.mtimeMs; if (!smallOf.has(k)) { const im = await nativeImage.createThumbnailFromPath(f, { width: 480, height: 480 }).catch(() => nativeImage.createFromPath(f)); if (im.isEmpty()) return ''; if (smallOf.size > 200) smallOf.delete(smallOf.keys().next().value); smallOf.set(k, 'data:image/jpeg;base64,' + im.resize({ width: Math.min(360, im.getSize().width) }).toJPEG(80).toString('base64')); } return smallOf.get(k);
 });
 handle('clips:state', () => clips.state());
 handle('clips:last', async ({ file }) => { const b = await clips.ending(galleryMod.plain(file)); return b ? 'data:image/jpeg;base64,' + b.toString('base64') : ''; });
@@ -1977,7 +2081,6 @@ function safeTick(force) {
   if (force || now !== lastSafe) send('safe:changed');
   lastSafe = now;
 }
-safeTick(false);
 if (!process.env.LS_TEST) setInterval(() => safeTick(false), 30000);
 handle('safe:set', ({ on }) => { store.setSettings({ safeMode: !!on }); safeTick(true); activity.add('task', on ? 'Safe mode turned on: every action asks first' : 'Safe mode turned off'); send('safe:changed'); send('goals:changed'); if (!on) autogoals.next().catch(() => {}); return !!on; });
 // ---- search everything: messages, tool results, the audit log and GPU jobs ----
@@ -2064,6 +2167,7 @@ function jobStalled(j) {
   if (Notification.isSupported() && !process.env.LS_TEST) { try { const n = new Notification({ title: 'GPU job may be stuck', body: text, icon: appIcon() }); n.on('click', showWin); n.show(); } catch {} }
 }
 function jobFinished(j, did) {
+  try { videos.over(j); } catch (e) { log('ERROR', 'videos: ' + e.message); }
   try { require('./jobhistory').record(j); } catch {}
   const word = { done: 'finished', failed: 'failed', stopped: 'was stopped', interrupted: 'was interrupted' }[j.status] || j.status;
   log(j.status === 'failed' ? 'ERROR' : 'INFO', `gpu job "${j.title}" ${word}`);
@@ -2160,7 +2264,7 @@ function startPhoneAccess() {
     runningIds: () => [...runs.keys()], approvals: () => [...pending.values()].map((p) => p.req),
     changed: () => send('remote:changed'),
     fetch: (u, o) => net.fetch(u, o), // not the plain one: antivirus that inspects HTTPS breaks that one
-    mediaPath: (f) => comfy.filePath(f), song: (id) => music.get(id).file, thumb: (f, w) => smallPic(f, w),
+    mediaPath: (f) => comfy.filePath(f), song: (id) => music.get(id).file, film: (id) => videos.film(id), jot: (id) => jots.sound(id), thumb: (f, w) => smallPic(f, w),
     external: (chatId) => send('chat:external', { chatId }), // the window reloads a chat the phone wrote in
   });
   if (store.getSettings().remoteEnabled) phoneSwitch(true).catch((e) => log('ERROR', 'phone access: ' + e.message));
@@ -2169,7 +2273,7 @@ function startPhoneAccess() {
 // ---------- lifecycle ----------
 app.on('second-instance', showWin);
 app.whenReady().then(() => {
-  store.init(app.getPath('userData'));
+  store.init(app.getPath('userData')); safeTick(false);
   activity.init(app.getPath('userData'));
   backends.setOnState(() => send('models:changed'));
   backends.setOnLoad((id, err, secs) => {
@@ -2192,7 +2296,7 @@ app.whenReady().then(() => {
   if (process.argv.includes('--hidden')) win.once('ready-to-show', () => win.hide());
   gpu.onChange(() => send('gpu:changed'));
   jobs.init({ chatRunning: (id) => runs.has(id), onChange: () => send('gpu:changed'), onFinish: jobFinished, onStall: jobStalled });
-  if (!process.env.LS_TEST) { setInterval(idleCheck, 30000); setInterval(() => jobs.tick(), 30000); setInterval(() => guardCheck().catch(() => {}), 15000); setInterval(() => { try { watchTick(); } catch (e) { log('WARN', 'watch: ' + (e.message || e)); } if (goalsUp) autogoals.next().catch(() => {}); }, 30000); setInterval(() => { if (goalsUp) mailTick().catch((e) => log('WARN', 'mail: ' + (e.message || e))); }, 120000); }
+  if (!process.env.LS_TEST) { setInterval(() => libwatch.tick().catch(() => {}), 60000); setInterval(idleCheck, 30000); setInterval(() => jobs.tick(), 30000); setInterval(() => guardCheck().catch(() => {}), 15000); setInterval(() => { try { watchTick(); } catch (e) { log('WARN', 'watch: ' + (e.message || e)); } if (goalsUp) autogoals.next().catch(() => {}); }, 30000); setInterval(() => { if (goalsUp) mailTick().catch((e) => log('WARN', 'mail: ' + (e.message || e))); }, 120000); }
   try { jobs.tick(); jobs.resumeInterrupted(); } catch (e) { log('WARN', 'jobs: ' + (e.message || e)); }
   programs.leftovers().then((n) => { if (n) log('WARN', `${n} program(s) from before a crash closed`); }).catch(() => {});
   if (!process.env.LS_TEST) setTimeout(() => { try { goalrun.wake(); goallist.wake(); } catch (e) { log('WARN', 'goals: ' + (e.message || e)); } goalsUp = true; }, 15000); // those that were at work go on before a new one starts
@@ -2204,6 +2308,7 @@ app.whenReady().then(() => {
     } catch (e) { log('WARN', 'boot check: ' + (e.message || e)); }
   }
   updater.init((ch, s) => { send(ch, s); if (ch === 'update:state' && s && s.status === 'ready') { try { updateReady(s); } catch {} } });
+  setTimeout(() => { try { jots.start(); } catch (e) { log('ERROR', 'voice notes: ' + e.message); } }, process.env.LS_TEST ? 500 : 15000).unref?.();
   scheduler.start({ runJob: runScheduled, onChange: () => send('schedules:changed'), paused: () => !!store.getSettings().tasksPaused });
   postqueue.start(app.getPath('userData'), {
     onChange: () => send('queue:changed'),
@@ -2212,7 +2317,7 @@ app.whenReady().then(() => {
   });
   startPhoneAccess();
   if (!process.env.LS_TEST) { setTimeout(backupCheck, 60000); setInterval(backupCheck, 3600000); setTimeout(backupWatch, 120000); setInterval(backupWatch, 3600000); setInterval(summaryCheck, 60000); setInterval(morningCheck, 60000); setTimeout(diskCheck, 30000); setInterval(diskCheck, 10 * 60000); setTimeout(tsCheck, 45000); setInterval(tsCheck, 30 * 60000); setTimeout(pauseCheck, 5000); setInterval(pauseCheck, 30000); }
-  if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs, allowed, backupNow, backupCheck, summaryCheck, morningCheck, diskCheck, diskState, tsCheck, pauseCheck, backupWatch, backupHealth, watchTick, guardCheck, setGuardControl: (f) => { guardControl = f; }, setTakeKey: (f) => { takeKey = f; }, askScreen, trayMenu, goalrun, safety, safetyTest: T_SAFE, offerRollback, diagBuild });
+  if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ libwatch, app, win, store, send, runs, allowed, backupNow, backupCheck, summaryCheck, morningCheck, diskCheck, diskState, tsCheck, pauseCheck, backupWatch, backupHealth, watchTick, guardCheck, setGuardControl: (f) => { guardControl = f; }, setTakeKey: (f) => { takeKey = f; }, askScreen, trayMenu, goalrun, safety, safetyTest: T_SAFE, offerRollback, diagBuild });
 });
-app.on('before-quit', () => { quitting = true; goaltest.stop(); mail.closeAll(); browse.quit(); programs.quit(); try { for (const p of jobs.pausedList()) if (p.pid) guardMod.controlSync('resume', p.pid); } catch {} try { safety.bootHealthy(); } catch {} activity.flush(); scheduler.stop(); postqueue.stop(); mcp.closeAll(); for (const r of runs.values()) r.ac.abort('quit'); gpu.quit(); });
+app.on('before-quit', () => { quitting = true; goaltest.stop(); jots.end(); libwatch.quit(); ownvoice.quit(); mail.closeAll(); browse.quit(); dock.quit(); programs.quit(); try { for (const p of jobs.pausedList()) if (p.pid) guardMod.controlSync('resume', p.pid); } catch {} try { safety.bootHealthy(); } catch {} activity.flush(); scheduler.stop(); postqueue.stop(); mcp.closeAll(); for (const r of runs.values()) r.ac.abort('quit'); gpu.quit(); });
 app.on('window-all-closed', () => { if (quitting || (scheduler.activeCount() === 0 && postqueue.pending() === 0 && !remote.on() && !goalrun.atWork().length && !programs.running().length && !goalsAsked() && !autogoals.waiting().length) || !store.getSettings().trayMode) app.quit(); });

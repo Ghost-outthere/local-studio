@@ -82,8 +82,8 @@ button.listening { background: #7a2b2b; border-color: #c0504d; }
 #tabs button { display: grid; justify-items: center; align-content: center; gap: 1px; min-height: 58px; font-size: 0.75rem; }
 .tabico { position: relative; display: inline-flex; padding: 2px 16px; border-radius: 16px; } #tabs button.on .tabico { background: color-mix(in srgb, var(--accent) 20%, transparent); }
 .dot { position: absolute; top: -4px; right: 4px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px; background: var(--danger); color: #fff; font: 600 11px/17px system-ui; text-align: center; }
-#sub { display: flex; gap: 8px; padding: 8px 12px 0; } #sub:empty { display: none; }
-#sub button { flex: 1; min-height: 40px; border: 0; border-bottom: 2px solid var(--border); background: none; color: var(--muted); } #sub button.on { color: var(--text); border-color: var(--accent); font-weight: 600; }
+#sub { display: flex; gap: 4px; padding: 8px 12px 0; overflow-x: auto; scrollbar-width: none; } #sub::-webkit-scrollbar { display: none; } #sub:empty { display: none; }
+#sub button { flex: 1 0 auto; padding: 0 11px; min-height: 40px; border: 0; border-bottom: 2px solid var(--border); background: none; color: var(--muted); } #sub button.on { color: var(--text); border-color: var(--accent); font-weight: 600; }
 /* pull to refresh */
 #pull { height: 0; overflow: hidden; text-align: center; color: var(--muted); font-size: 0.8125rem; line-height: 44px; }
 /* swipe a chat */
@@ -105,3 +105,7 @@ button.listening { background: #7a2b2b; border-color: #c0504d; }
 @keyframes breathe { 50% { transform: scale(1.06); } } @media (prefers-reduced-motion: reduce) { .talk .orb { animation: none !important; } }
 .talk .said { max-height: 30dvh; overflow: auto; text-align: center; font-size: 1.125rem; } .talk .state { text-align: center; font-weight: 600; }
 .say { color: var(--muted); min-height: 36px; margin: -4px 0 0 -12px; }
+/* recording a voice note */
+.jotrec { align-items: center; padding: 18px 14px; } .jotrec select { width: 100%; } .jotrec .orb { --lv: 0; width: 132px; height: 132px; border-radius: 50%; border: 0; margin: 6px auto; display: grid; place-items: center; color: #fff; background: var(--accent); }
+.jotrec .orb.on { background: #b4483a; box-shadow: 0 0 0 calc(4px + var(--lv) * 26px) color-mix(in srgb, #b4483a 32%, transparent); transition: box-shadow .12s linear; } .jottime { text-align: center; font-size: 1.25rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.jotadd input { flex-basis: 100%; } .jotadd .btn { flex: 1; }

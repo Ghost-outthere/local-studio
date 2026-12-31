@@ -35,7 +35,7 @@ const clipIO = {
   ready: () => api('clips:ready'), info: (p) => api('clips:info', { part: clipPartOf(p) }), strip: (p) => api('clips:strip', { part: clipPartOf(p) }), src: async (p) => p.url,
   hear: (p) => api('clips:hear', { part: { ...clipPartOf(p), from: p.from, to: p.to } }), make: (spec) => api('clips:make', { spec }), stop: () => api('clips:stop'),
   own: () => api('clips:pick'), music: (use) => songChoice(songIO, use), list: (offset) => api('gallery:list', { kind: 'video', offset, limit: 40 }), thumb: (file) => api('gallery:thumb', { file }),
-  voices: () => api('say:voices'), speak: (ask) => api('say:speak', ask), sound: (id) => api('say:sound', { id }), write: (ask) => api('say:write', ask),
+  ownVoices, voices: () => api('say:voices'), speak: (ask) => api('say:speak', ask), sound: (id) => api('say:sound', { id }), write: (ask) => api('say:write', ask),
   follow: (p, shape) => api('clips:follow', { part: { ...clipPartOf(p), from: p.from, to: p.to, pos: p.pos }, shape }), batch: (ask) => api('clips:batch', ask), drafts: () => go('queue'),
   known: (p) => api('moments:known', { part: clipPartOf(p) }), moments: (p) => api('moments:find', { part: clipPartOf(p) }),
   queue: (r) => { Object.assign(QForm, { open: true, path: `${S.dataDir}\\images\\${r.file}`, about: QForm.about || r.name, title: '', from: '' }); go('queue'); },
@@ -59,10 +59,32 @@ const castIO = {
 };
 function viewMusic() { const box = h('div'); page('Music', 'Say what it should be like, and a model on this PC plays it. Use it in your shorts and clips, or save it.', null, box); songMaker(box, songIO); }
 function onMusicEvent(s) { songLive?.(s); if (s.done && !s.done.stopped && !$('[data-song-maker]')) toast(s.done.ok ? 'Your music is ready.' : s.done.error, s.done.ok ? '' : 'err'); }
+// ---- what a script says, looked up on the web ----
+const factIO = {
+  state: () => api('facts:state'), get: (id) => api('facts:get', { id }), check: (ask) => api('facts:check', ask), go: (id) => api('facts:go', { id }), again: (id, claim) => api('facts:again', { id, claim }), stop: () => api('facts:stop'), mark: (id, claim, mine) => api('facts:mark', { id, claim, mine }), drop: (id) => api('facts:delete', { id }),
+  text: (id) => api('facts:text', { id }), save: (id) => api('facts:save', { id }), undo: (id) => api('facts:undo', { id }), models: () => chatModels(), videos: () => api('videos:list'), script: (id) => api('videos:script', { id }), short: () => api('facts:short'), file: () => api('facts:file'), saveAs: (id) => api('facts:saveAs', { id }), copy: (t) => navigator.clipboard.writeText(t),
+};
+let factFrom = null;
+function viewFacts() { const box = h('div'), from = factFrom; factFrom = null; page('Fact check', 'Paste a script. Every name, date and number in it is looked up on the web, and you see what the pages say.', null, box); factChecker(box, factIO, from); }
+function onFactEvent(s) { factLive?.(s); if (s.done && !s.done.stopped && !$('[data-fact-check]')) toast(s.done.ok ? `The fact check of “${s.done.name}” is done.` : s.done.error, s.done.ok ? '' : 'err'); }
+// ---- what you said into the phone ----
+const jotIO = {
+  list: () => api('jots:list'), add: (n) => api('jots:add', n), edit: (id, p) => api('jots:edit', { id, ...p }), again: (id, anew) => api('jots:again', { id, anew }), drop: (id) => api('jots:delete', { id }), clear: () => api('jots:clear'), sound: (id) => api('jots:sound', { id }), copy: (t) => navigator.clipboard.writeText(t),
+  short: (t) => ideaToShort(t, shortIO, () => go('shorts')), open: (id) => openChat(id), chat: async (t) => { await newChat(); if (!C.ta) return; C.ta.value = [C.ta.value.trim(), t].filter(Boolean).join('\n\n'); autosize(); C.ta.focus(); },
+  empty: 'On your phone, open Chats, then Voice notes, and tap the microphone. It works while this PC is off too: the note comes over later and is written out here.',
+};
+function viewJots() { const box = h('div'); page('Voice notes', 'What you said into your phone, written out by a model on this PC: ideas for videos, to-dos, and messages to a chat.', null, box); jotList(box, jotIO); }
+async function jotCount() { const n = (await api('jots:list')).filter((x) => x.kind === 'todo' && x.text && !x.done).length; if (n !== S.jots) { S.jots = n; renderNav(); } } // the to-dos that are open
+// ---- the board of your videos ----
+const videoIO = {
+  board: (fresh) => api('videos:board', { fresh }), thumb: (id) => api('videos:thumb', { id }), run: (id, stage) => api('videos:run', { id, stage }), rest: (id) => api('videos:rest', { id }), stop: (id) => api('videos:stop', { id }), mark: (id, on) => api('videos:mark', { id, on }), queue: (id) => api('videos:queue', { id }), posts: () => go('queue'),
+  facts: async (v) => { factFrom = await api('videos:script', { id: v.id }); go('facts'); }, watch: (id) => api('videos:watch', { id }), addFolder: () => api('videos:addFolder', {}), dropFolder: (dir) => api('videos:dropFolder', { dir }), steps: (group) => api('videos:steps', { group }), setSteps: (group, steps) => api('videos:setSteps', { group, steps }), folder: (id) => api('videos:folder', { id }),
+};
+function viewVideos() { const box = h('div'); page('My videos', 'One card per video: how far it is, what is missing, and a button for its next step.', null, box); videoBoard(box, videoIO); }
 // ---- a topic becomes a short ----
 const shortIO = {
   state: () => api('shorts:state'), save: (patch) => api('shorts:save', { patch }), fresh: () => api('shorts:new'), write: () => api('shorts:write', {}), draw: (id) => api('shorts:draw', { id }), listen: (id) => api('shorts:listen', { id }), make: () => api('shorts:make', {}), stop: () => api('shorts:stop'),
-  voices: () => api('say:voices'), sound: (id) => api('say:sound', { id }), thumb: (file) => api('gallery:thumb', { file }), models: () => chatModels(), music: (use) => songChoice(songIO, use), cast: castIO,
+  ownVoices, voices: () => api('say:voices'), sound: (id) => api('say:sound', { id }), thumb: (file) => api('gallery:thumb', { file }), models: () => chatModels(), music: (use) => songChoice(songIO, use), cast: castIO,
   ownPic: () => pickPhoto(true), setPic: (id, file) => api('shorts:pic', { id, file }), pic: (file) => galleryViewer({ file, kind: 'image', prompt: '', when: Date.now() }),
   view: clipIO.gallery, queue: clipIO.queue, edit: (r) => openInClips({ file: r.file, prompt: r.name }),
 };

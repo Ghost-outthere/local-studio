@@ -352,4 +352,24 @@ async function written(file, i, from, to, listen, step, signal) {
   return out;
 }
 
-module.exports = { skip, placed, aim, follow, written, captions, loudness, apart, work, background, tool, wav, render, MOVES, VIDEO, SOUND, SHAPES, ready, probe, plan, check, source, make, hear, spans, spoken, strip, poster, lastFrame, canGoOn, goOn, ending, still, state, stop, init, ass };
+// A recording without a picture, written down as one text. A model understands half a minute at a time best, so the pieces between
+// the pauses are put together until they are about that long; long silences are left out
+const APART = 6400; // samples of quiet between two pieces: 0.4 s
+function bundles(pcm, most = 26, rate = 16000) {
+  const out = []; let now = [], secs = 0; const close = () => { if (now.length) out.push(now); now = []; secs = 0; };
+  for (const s of spans(pcm, rate, most - 4, most)) { const l = s.to - s.from; if (now.length && secs + l + APART / rate > most) close(); now.push(s); secs += l + APART / rate; }
+  close(); return out;
+}
+async function words(file, listen, { signal, step = () => {} } = {}) {
+  let raw; try { raw = await tool('ffmpeg', ['-v', 'error', '-i', file, '-map', '0:a:0', '-ac', '1', '-ar', '16000', '-f', 's16le', 'pipe:1'], { binary: true, signal }); } catch (e) { throw signal?.aborted || !/needs ffmpeg/.test(e.message) ? e : new Error(e.message.replace('The clip editor needs', 'Writing out a voice note needs')); }
+  const pcm = new Int16Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + (raw.length & ~1))), out = []; let peak = 0; for (const v of pcm) { const a = v < 0 ? -v : v; if (a > peak) peak = a; }
+  let list = bundles(pcm); if (!list.length && peak > 600) for (let t = 0; t < pcm.length / 16000; t += 26) list.push([{ from: t, to: Math.min(pcm.length / 16000, t + 26) }]); // a noisy place without any pause
+  for (const [k, l] of list.entries()) {
+    if (signal?.aborted) throw Object.assign(new Error('Stopped'), { name: 'AbortError' }); step((k / list.length) * 100);
+    const cuts = l.map((s) => pcm.subarray(Math.round(s.from * 16000), Math.round(s.to * 16000))), room = new Int16Array(cuts.reduce((n, c) => n + c.length + APART, 9600)); let at = 4800; for (const c of cuts) { room.set(c, at); at += c.length + APART; }
+    const t = spoken(await listen(wav(room).toString('base64'), signal)); if (t) out.push(t);
+  }
+  return out.join(' ');
+}
+
+module.exports = { words, bundles, skip, placed, aim, follow, written, captions, loudness, apart, work, background, tool, wav, render, MOVES, VIDEO, SOUND, SHAPES, ready, probe, plan, check, source, make, hear, spans, spoken, strip, poster, lastFrame, canGoOn, goOn, ending, still, state, stop, init, ass };

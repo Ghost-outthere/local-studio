@@ -19,10 +19,11 @@ const DEFAULTS = {
   trayMode: true,
   launchAtLogin: false,
   diskMinGb: 5, summaryHour: 8, summaryLast: '', updateAlerted: '', pauseUntil: 0, quietHours: { on: false, from: '23:00', to: '07:00', urgent: true, through: [] }, watchRules: [], mailRules: [], toolResultCap: 12000, gpuGuard: { on: false, maxTemp: 85, resumeTemp: 75, apps: [], maxPauseMin: 120 }, backupWarned: '', backupAuto: true, backupDir: '', backupLast: 0, backupError: '',
+  linksInPanel: false, // links in chats open in the browser at the side of the window
   goalOffer: true, goalLineHeld: false, goalAhead: true, goalCheck: true,
   queuePaused: false, tasksPaused: false, // held by hand: nothing is removed, it just does not run
   recentModels: [],
-  embedModel: '', ragTopK: 5,
+  embedModel: '', ragTopK: 5, ownVoice: null, libraryAuto: true, // new and changed files are read while nobody is at the PC
   voiceEngine: 'windows', micDevice: '', ttsVoice: '', ttsRate: 1, autoRead: false, autoSend: false,
   updateUrl: '', autoUpdate: true,
   colibriEnabled: true, colibriUrl: 'http://127.0.0.1:8000', colibriKey: '', colibriLast: [], colibriModel: '', colibriBest: {},
@@ -68,8 +69,8 @@ function init(dir) {
   trashed = new Set(fs.readdirSync(path.join(root, 'deleted')).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)).filter((id) => !chatIndex.has(id)));
   sweepDeleted();
 }
-const p = (...a) => path.join(root, ...a);
-const dataDir = () => root;
+const p = (...a) => { if (!root && process.env.LS_TEST) throw new Error('The data folder is not known yet.'); return path.join(root, ...a); }; // asked too early it is the folder the app was started in: a test has to notice
+const dataDir = () => root || p('.');
 
 function readJSON(file, def) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return def; }

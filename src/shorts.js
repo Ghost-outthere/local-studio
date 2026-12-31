@@ -327,12 +327,12 @@ function draw(id) {
 
 // ---- the narrator and the finished video ----
 async function speak(list, step, signal, from, to) {
-  const s = load();
-  for (const [i, x] of list.entries()) {
+  const s = load(); if (!list.length) return;
+  await say.during(s.voice, { signal, notice: (t) => step(from, t) }, async (loaded) => { for (const [i, x] of list.entries()) {
     step(from + (i / list.length) * (to - from), `Narrator, scene ${i + 1} of ${list.length}`, x.id);
-    const key = saidFor(x), v = await say.speak({ text: x.say, voice: s.voice, rate: s.rate }, { signal });
+    const key = saidFor(x), v = await say.speak({ text: x.say, voice: s.voice, rate: s.rate }, { signal, loaded });
     x.voice = { id: v.id, secs: v.secs, for: key }; put();
-  }
+  } });
 }
 function listen(id) {
   const x = load().scenes.find((q) => q.id === id); if (!x || !x.say) throw new Error('Write what the narrator says first.');

@@ -15,9 +15,11 @@ const dir = (id) => store.p('library', id);
 const metaFile = (id) => path.join(dir(id), 'meta.json');
 const chunkFile = (id) => path.join(dir(id), 'chunks.json');
 const cache = new Map(); // id -> { chunks:[{f,n,t,vec}] }
-const busy = new Set();
+const busy = new Set(), at = new Map(); // at: how far it is, for whoever asks in between
 let notify = () => {};
-const setNotifier = (fn) => { notify = fn; };
+const halt = new Set(), soft = new Map(); // halt: somebody pressed Stop; soft: what reads by itself, with its end to wait for
+const setNotifier = (fn) => { notify = (e) => { if (['done', 'error'].includes(e.phase)) at.delete(e.id); else at.set(e.id, e); fn(e); }; };
+const working = () => [...busy].map((id) => ({ id, name: get(id)?.name || 'Library', done: at.get(id)?.done || 0, total: at.get(id)?.total || 0 }));
 
 function ensureRoot() { fs.mkdirSync(store.p('library'), { recursive: true }); }
 function list() {
@@ -52,6 +54,7 @@ function create(name) {
   return meta;
 }
 function remove(id) {
+  halt.add(id); if (!busy.has(id)) halt.delete(id);
   cache.delete(id);
   const d = dir(id);
   if (path.dirname(d) === store.p('library') && fs.existsSync(d)) fs.rmSync(d, { recursive: true, force: true });
@@ -100,11 +103,11 @@ function normalize(v) { let n = 0; for (const x of v) n += x * x; n = Math.sqrt(
 const enc = (f) => Buffer.from(f.buffer, f.byteOffset, f.byteLength).toString('base64');
 const dec = (s) => { const b = Buffer.from(s, 'base64'); return new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)); };
 
-async function embedAll(model, texts, onBatch) {
+async function embedAll(model, texts, onBatch, extra) {
   const out = [];
   for (let i = 0; i < texts.length; i += 12) {
     const batch = texts.slice(i, i + 12).map((t) => prefixDoc(model) + t);
-    const r = await ollama.embed(model, batch);
+    const r = await ollama.embed(model, batch, extra);
     for (const e of r) out.push(normalize(e));
     onBatch && onBatch(Math.min(i + 12, texts.length), texts.length);
   }
@@ -136,9 +139,13 @@ function addSources(id, paths) {
   return reindex(id);
 }
 
+const HALT = Object.assign(new Error('Stopped.'), { halt: true });
+function stop(id) { if (!busy.has(id)) return false; halt.add(id); return true; }
+
 async function reindex(id, { full = false } = {}) {
+  if (soft.has(id)) { halt.add(id); await soft.get(id); } // the user comes before what the app does by itself
   if (busy.has(id)) return false;
-  busy.add(id);
+  busy.add(id); halt.delete(id);
   notify({ id, phase: 'start' });
   (async () => {
     try {
@@ -159,32 +166,83 @@ async function reindex(id, { full = false } = {}) {
       let chunks = full ? [] : keep;
       let done = 0;
       for (const f of todo) {
+        if (halt.has(id)) break;
         notify({ id, phase: 'embedding', file: path.basename(f), done, total: todo.length });
         try {
           const text = await extract(f);
           const parts = chunkText(text);
           if (!parts.length) throw new Error('no readable text');
-          const vecs = await embedAll(model, parts);
+          const vecs = await embedAll(model, parts, () => { if (halt.has(id)) throw HALT; });
           parts.forEach((t, n) => chunks.push({ f, n, t, v: enc(vecs[n]) }));
           newFiles[f] = { mtime: fs.statSync(f).mtimeMs, size: fs.statSync(f).size, chunks: parts.length };
         } catch (e) {
-          newFiles[f] = { mtime: 0, size: 0, chunks: 0, error: String(e.message || e).slice(0, 160) };
+          if (e === HALT) break;
+          newFiles[f] = { mtime: 0, size: 0, chunks: 0, error: String(e.message || e).slice(0, 160), seen: stamp(f) };
         }
         done++;
         if (done % 10 === 0) { store.writeJSON(chunkFile(id), chunks); }
       }
+      const stopped = halt.has(id);
+      if (stopped && !full) for (const f of todo.slice(done)) if (m.files[f] && !m.files[f].error) { newFiles[f] = m.files[f]; chunks.push(...old.filter((c) => c.f === f)); } // what it knew of those before stays until they are read again
       chunks = chunks.filter((c) => newFiles[c.f] && !newFiles[c.f].error);
+      const fresh = get(id); if (!fresh) return; // deleted in the meantime
       store.writeJSON(chunkFile(id), chunks);
-      const fresh = get(id);
       Object.assign(fresh, { files: newFiles, embedModel: model, chunkCount: chunks.length, updated: Date.now() });
       store.writeJSON(metaFile(id), fresh);
       cache.delete(id);
-      notify({ id, phase: 'done', total: todo.length, chunks: chunks.length });
+      notify({ id, phase: 'done', total: todo.length, chunks: chunks.length, stopped });
     } catch (e) {
       notify({ id, phase: 'error', error: String(e.message || e) });
-    } finally { busy.delete(id); }
+    } finally { busy.delete(id); halt.delete(id); }
   })();
   return true;
+}
+
+// ---------- by itself, while nobody is at the PC (libwatch.js says when) ----------
+const stamp = (f) => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } };
+const there = (p) => fs.promises.access(p).then(() => true, () => false);
+async function walkSoft(root, out, go) { // the same files as walk, without holding the window up
+  let ents; try { ents = await fs.promises.readdir(root, { withFileTypes: true }); } catch { return; }
+  for (const e of ents) {
+    if (out.length >= MAX_FILES || !go()) return; const p = path.join(root, e.name), x = path.extname(e.name).toLowerCase();
+    if (e.isDirectory()) { if (!SKIP_DIRS.test(e.name)) await walkSoft(p, out, go); } else if (TEXT_EXT.has(x) || RICH_EXT.has(x)) out.push(p);
+  }
+}
+// What is new, changed or gone since the last time. A folder that cannot be reached (an unplugged drive) is not an empty one: what is known of it stays
+async function changed(id, go = () => true) {
+  const m = get(id), now = Date.now(), todo = [], seen = new Set(), away = []; if (!m) return null;
+  for (const s of m.sources) {
+    if (!(await there(s.path))) { if (s.kind === 'folder' || !(await there(path.dirname(s.path)))) away.push(s.path); continue; }
+    const files = []; if (s.kind === 'folder') await walkSoft(s.path, files, go); else files.push(s.path);
+    for (const f of files) {
+      if (!go()) return null; if (seen.has(f)) continue; seen.add(f); const old = m.files[f], st = await fs.promises.stat(f).catch(() => null);
+      if (!st || old && (old.error ? old.seen === st.mtimeMs : old.mtime === st.mtimeMs) || Math.abs(now - st.mtimeMs) < 60000) continue; // just being written: next time
+      todo.push(f);
+    }
+  }
+  const gone = []; for (const f of Object.keys(m.files)) if (!seen.has(f) && !away.some((a) => f === a || f.startsWith(a + path.sep)) && !(await there(f))) gone.push(f);
+  return { todo: todo.slice(0, Math.max(0, MAX_FILES - Object.keys(m.files).length + gone.length + todo.filter((f) => m.files[f]).length)), gone };
+}
+// go: whether it may go on. It stops between two pieces and keeps what it has; the rest waits for the next time
+async function update(id, { go = () => true, extra } = {}) {
+  if (busy.has(id)) return null; busy.add(id); halt.delete(id); let end; soft.set(id, new Promise((r) => { end = r; })); const on = () => go() && !halt.has(id), out = { read: 0, bad: 0, gone: 0, left: 0 };
+  try {
+    const m = get(id), what = m && m.embedModel ? await changed(id, on) : null; if (!what) return out; if (!what.todo.length && !what.gone.length) return out;
+    if (what.todo.length && !(await ollama.listModels()).some((x) => x.name === m.embedModel)) return out; // a library is read with one model from beginning to end
+    let chunks = store.readJSON(chunkFile(id), []); const files = { ...m.files }, drop = new Set(what.gone); for (const f of what.gone) delete files[f]; out.gone = what.gone.length; out.left = what.todo.length;
+    const save = () => { const fresh = get(id); if (!fresh) return; chunks = chunks.filter((c) => !drop.has(c.f)); drop.clear(); store.writeJSON(chunkFile(id), chunks); Object.assign(fresh, { files, chunkCount: chunks.length, updated: Date.now() }); store.writeJSON(metaFile(id), fresh); cache.delete(id); };
+    for (const f of what.todo) {
+      if (!on()) break; notify({ id, phase: 'embedding', file: path.basename(f), done: out.read + out.bad, total: what.todo.length, auto: true });
+      const at0 = stamp(f); let mine = [], parts = null, bad = '';
+      try { parts = chunkText(await extract(f)); if (!parts.length) bad = 'no readable text'; } catch (e) { bad = String(e.message || e); }
+      if (!bad) try { const vecs = await embedAll(m.embedModel, parts, () => { if (!on()) throw HALT; }, extra); mine = parts.map((t, n) => ({ f, n, t, v: enc(vecs[n]) })); } catch (e) {
+        if (e === HALT) break; bad = String(e.message || e); const well = await ollama.embed(m.embedModel, ['one'], extra).then(() => true, () => false); if (!well) { out.error = bad; break; } // Ollama is away: this says nothing about the file
+      }
+      files[f] = bad ? { mtime: 0, size: 0, chunks: 0, error: bad.slice(0, 160), seen: at0 } : { mtime: at0, size: fs.statSync(f).size, chunks: parts.length }; out[bad ? 'bad' : 'read']++;
+      chunks = chunks.filter((c) => c.f !== f); chunks.push(...mine); out.left--; if ((out.read + out.bad) % 25 === 0) save();
+    }
+    if (out.read || out.bad || out.gone) save(); return out;
+  } finally { busy.delete(id); halt.delete(id); soft.delete(id); at.delete(id); if (get(id)) notify({ id, phase: 'done', auto: true, ...out }); end(); }
 }
 
 function removeSource(id, p) {
@@ -228,4 +286,4 @@ async function search(ids, query, k) {
   return hits.filter((h) => h.score >= 0.35 && h.score >= top * 0.6).slice(0, k);
 }
 
-module.exports = { list, get, create, remove, rename, addSources, removeSource, reindex, search, setNotifier, pickEmbedModel, chunkText, TEXT_EXT, extract, RICH_EXT };
+module.exports = { stop, changed, update, working, list, get, create, remove, rename, addSources, removeSource, reindex, search, setNotifier, pickEmbedModel, chunkText, TEXT_EXT, extract, RICH_EXT };

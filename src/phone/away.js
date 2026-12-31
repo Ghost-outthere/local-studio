@@ -19,13 +19,13 @@ function lost(why) {
 function found() { P.away = ''; clearTimeout(awayT); drawAway(); }
 async function showAway() {
   drawAway(); drawTabs(); if (Talk.on?.phase === 'wait') Talk.on.state.textContent = 'Your PC can’t be reached. Waiting for it…';
-  if (P.chatId) await openChat(P.chatId, true); else if (P.tab === 'chats') await freshList(); else if (P.tab === 'phone') viewPhone();
+  if (P.chatId) await openChat(P.chatId, true); else if (P.tab === 'chats') await freshList(); else if (P.tab === 'phone') viewPhone(); else if (P.tab === 'jots') jotSoon();
 }
 function drawAway() {
   const box = clear($('#away')); box.hidden = !P.token || !(P.away || P.newer); if (box.hidden) return;
   const act = (label, fn) => h('button', { class: 'btn sm', dataset: { awayAct: '1' }, onclick: (e) => { const b = e.currentTarget; b.disabled = true; fn(b); } }, label);
   if (!P.away) return put(box, h('div', { class: 'grow' }, 'A. I. Studio was updated on your PC.'), act('Reload', () => location.reload()));
-  put(box, h('div', { class: 'grow' }, h('b', {}, AWAY[P.away]), Kept.can ? ' What you write is sent later.' : ''),
+  put(box, h('div', { class: 'grow' }, h('b', {}, AWAY[P.away]), Kept.can ? ' What you write or say is sent later.' : ''),
     act('Try again', async (b) => { b.textContent = 'Trying…'; if (await tryNow()) return; b.disabled = false; b.textContent = 'Try again'; }));
 }
 async function tryNow() { // one attempt now instead of at the next turn; at most as long as listen() waits for an answer
@@ -76,7 +76,7 @@ async function keepChats(list) {
     }
   } finally { P.keepingNow = false; }
 }
-async function dropCopies() { P.marks = null; await Kept.drop('chats', 'models', 'marks', ...(await Kept.names('chat/')), ...(await Kept.names('pic/'))); }
+async function dropCopies() { P.marks = null; await Kept.drop('chats', 'models', 'marks', 'jots', ...(await Kept.names('chat/')), ...(await Kept.names('pic/'))); }
 const keepSoon = (list) => { clearTimeout(P.keepT); P.keepT = setTimeout(() => keepChats(list).catch(() => {}), 1200); };
 
 // the chats on the PC, or while it is away those on this phone, with the ones begun here on top
@@ -152,12 +152,12 @@ function waitRow(m, alone) {
 function awayCard() {
   const box = h('div', { class: 'card stack', dataset: { awayCard: '1' } });
   const draw = async () => {
-    const n = (await Kept.names('chat/').catch(() => [])).length, mb = (await Kept.size().catch(() => 0)) / 1048576, at = (await Kept.get('chats'))?.at, wait = (await loadOut()).length;
+    const n = (await Kept.names('chat/').catch(() => [])).length, mb = (await Kept.size().catch(() => 0)) / 1048576, at = (await Kept.get('chats'))?.at, wait = (await loadOut()).length, says = (await Kept.jots().catch(() => [])).length;
     clear(box); put(box, h('b', {}, 'Without your PC'));
     if (!Kept.can) return put(box, h('div', { class: 'muted' }, 'Open this page from its https address (on the PC: Settings, Phone access). Then it also opens while the PC is off, with your chats to read.'));
     put(box, h('label', { class: 'row' }, h('span', { class: 'grow' }, 'Keep my chats on this phone'), h('input', { type: 'checkbox', checked: keeping(), dataset: { keep: '1' }, onchange: (e) => { const on = e.currentTarget.checked; attempt(async () => { localStorage.setItem('ls-keep', on ? '1' : '0'); if (on) { if (!P.away) { const l = await call('chats'); toast('Fetching your newest chats…'); await keepChats(l); } } else await dropCopies(); await draw(); }); } })),
       h('div', { class: 'muted', dataset: { keepNote: '1' } }, keeping() ? `So you can read them while the PC is off or out of reach: the ${NEWEST} newest, and those you open here. ${n ? `Here now: ${n} chat${n === 1 ? '' : 's'}, ${mb < 0.95 ? 'less than 1' : Math.round(mb)} MB${at ? ', as of ' + ago(at) : ''}. ` : ''}Whoever can unlock this phone can read them too. Unpairing removes them.` : 'Off: no chats stay on this phone. This page still opens without the PC, and what you write then waits here until it is back.'),
-      wait ? h('div', { dataset: { waitCount: String(wait) } }, `${wait} message${wait === 1 ? ' waits' : 's wait'} to be sent.`) : null,
+      wait ? h('div', { dataset: { waitCount: String(wait) } }, `${wait} message${wait === 1 ? ' waits' : 's wait'} to be sent.`) : null, says ? h('div', { dataset: { jotCount: String(says) } }, `${says} voice note${says === 1 ? ' waits' : 's wait'} for your PC.`) : null,
       /iphone|ipad/i.test(navigator.userAgent) && !standalone() ? h('div', { class: 'muted' }, 'On an iPhone, add this page to the Home Screen. Otherwise Safari may empty its storage after a week without a visit.') : null);
   };
   draw(); return box;

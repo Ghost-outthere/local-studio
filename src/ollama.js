@@ -74,7 +74,8 @@ async function spoken(body, signal) {
   return Buffer.from(await r.arrayBuffer());
 }
 const pull = (name, signal) => ndjson('/api/pull', { model: name, stream: true }, signal);
-const embed = async (model, input) => (await post('/api/embed', { model, input, truncate: true })).embeddings;
+// extra: how to load it, for work that nobody waits for (see rag.update)
+const embed = async (model, input, extra) => (await post('/api/embed', { model, input, truncate: true, ...extra })).embeddings;
 const ps = () => j('/api/ps');
 const version = () => j('/api/version');
 const remove = (name) => j('/api/delete', { method: 'DELETE', body: JSON.stringify({ model: name }) }).catch((e) => {

@@ -51,10 +51,11 @@ async function post(name, body, ms = 25000) {
 }
 const windows = () => self.clients.matchAll({ type: 'window', includeUncontrolled: true });
 async function sendWaiting() {
-  if (!(await Kept.waiting()).some((m) => !m.problem)) return;
-  const r = await Kept.sendAll(post, (await post('state')).running);
-  if (r.sent.length || r.bad.length) for (const w of await windows()) w.postMessage({ sent: true });
-  if (r.away) throw new Error('away');
+  const say = (await Kept.jots()).some((n) => !n.problem), out = (await Kept.waiting()).some((m) => !m.problem); if (!say && !out) return;
+  const none = { sent: [], bad: [] }, v = say ? await Kept.sendJots((name, body) => post(name, body, 25000 + (body.sound || '').length / 50)) : none;
+  const r = out && !v.away ? await Kept.sendAll(post, (await post('state')).running) : none;
+  if ([v, r].some((x) => x.sent.length || x.bad.length)) for (const w of await windows()) w.postMessage({ sent: true });
+  if (r.away || v.away) throw new Error('away');
 }
 self.addEventListener('sync', (e) => { if (e.tag === 'out') e.waitUntil(sendWaiting()); }); // the phone is online again; if this fails the browser tries a few more times
 

@@ -5,6 +5,16 @@ function wholeRows(grid) {
   const cols = getComputedStyle(grid).gridTemplateColumns.split(' ').length, n = grid.children.length, show = n <= cols ? n : Math.min(2, Math.floor(n / cols)) * cols;
   [...grid.children].forEach((b, i) => { b.style.display = i < show ? '' : 'none'; });
 }
+// what waits for the user: on this page and in the panel at the side. line makes one row of it
+const chatTitle = (id) => S.chats.find((c) => c.id === id)?.title || 'A chat';
+function needsYou(line, { queue, drafts }) {
+  const failed = queue.filter((q) => q.targets.some((t) => ['failed', 'missed', 'unknown'].includes(t.status))).length;
+  return [...S.approvals.map((a) => line(Asking.question(a), chatTitle(a.chatId).slice(0, 28), () => openChat(a.chatId), 'approval')),
+    failed ? line(`${failed} post${failed === 1 ? '' : 's'} did not go out`, 'Post queue', () => go('queue'), 'failed') : null,
+    drafts.length ? line(`${drafts.length} clip${drafts.length === 1 ? ' waits' : 's wait'} for your OK`, 'Post queue', () => go('queue'), 'drafts') : null,
+    S.auditFlagged ? line(`${S.auditFlagged} action${S.auditFlagged === 1 ? '' : 's'} worth a look`, 'Audit', () => go('audit'), 'audit') : null,
+    S.update?.status === 'ready' ? line(`Update ${S.update.version} is ready`, 'Settings', () => go('settings'), 'update') : null].filter(Boolean);
+}
 async function viewHome() {
   const hour = new Date().getHours();
   const live = h('div', { class: 'homegrid' }), recent = h('div'), setup = h('div');
@@ -24,16 +34,10 @@ async function viewHome() {
     const quiet = (p, d) => p.catch(() => d);
     const [gpu, queue, sched, gal, digest, drafts] = await Promise.all([quiet(api('gpu:status'), null), quiet(api('queue:list'), []), quiet(api('schedules:list'), []), quiet(api('gallery:list', { limit: 24 }), { items: [] }), quiet(api('digest:list'), []), quiet(api('queue:drafts'), [])]);
     if (!el.isConnected) return;
-    const title = (id) => S.chats.find((c) => c.id === id)?.title || 'A chat';
+    const title = chatTitle;
     const line = (text, sub, run, key) => h('button', { class: 'homeline', dataset: { homeLine: key || '' }, onclick: run }, h('span', { class: 'grow' }, text), sub ? h('span', { class: 'faint' }, sub) : null, icon('right', 13));
     const card = (name, key, rows, none) => h('div', { class: 'card homecard', dataset: { home: key } }, h('h3', {}, name), rows.length ? rows : h('div', { class: 'faint' }, none));
-    // needs you
-    const failed = queue.filter((q) => q.targets.some((t) => ['failed', 'missed', 'unknown'].includes(t.status))).length;
-    const needs = [...S.approvals.map((a) => line(Asking.question(a), title(a.chatId).slice(0, 28), () => openChat(a.chatId), 'approval')),
-      failed ? line(`${failed} post${failed === 1 ? '' : 's'} did not go out`, 'Post queue', () => go('queue'), 'failed') : null,
-      drafts.length ? line(`${drafts.length} clip${drafts.length === 1 ? ' waits' : 's wait'} for your OK`, 'Post queue', () => go('queue'), 'drafts') : null,
-      S.auditFlagged ? line(`${S.auditFlagged} action${S.auditFlagged === 1 ? '' : 's'} worth a look`, 'Audit', () => go('audit'), 'audit') : null,
-      S.update?.status === 'ready' ? line(`Update ${S.update.version} is ready`, 'Settings', () => go('settings'), 'update') : null].filter(Boolean);
+    const needs = needsYou(line, { queue, drafts });
     // running now
     const making = gpu?.making, waits = gpu?.waiting || [], jobs = (gpu?.jobs || []).filter((j) => ['waiting', 'queued', 'running'].includes(j.status));
     const now = [making ? h('button', { class: 'homeline', style: { display: 'block' }, dataset: { homeLine: 'making' }, onclick: () => (making.chatId === 'short' ? go('shorts') : making.chatId === 'music' ? go('music') : making.chatId && openChat(making.chatId)) }, h('div', { class: 'one' }, making.about), progressEl(making)) : null,

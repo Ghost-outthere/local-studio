@@ -380,7 +380,8 @@ async function viewLibrary() {
       : h('div', {},
         h('div', { class: 'notice' }, 'No embedding model is installed. Download one such as nomic-embed-text, then come back to index your documents.'),
         h('div', { style: { marginTop: '10px' } }, h('button', { class: 'btn primary', onclick: () => go('models') }, icon('download', 14), 'Go to Models'))),
-    setRow('Passages per question', 'How many excerpts are given to the model (1–12).', topK)));
+    setRow('Passages per question', 'How many excerpts are given to the model (1–12).', topK),
+    setRow('Keep libraries up to date', 'New and changed files are read by themselves when nobody has used the PC for 5 minutes and nothing else is at work. It stops as soon as you are back.', toggle(s.libraryAuto !== false, async (v) => { S.settings = await api('settings:set', { patch: { libraryAuto: v } }); }))));
 
   if (!S.library.length) { box.append(emptyState('No libraries yet', 'Create a library, add some files or a folder, and any chat can answer from them.', h('button', { class: 'btn primary', onclick: () => add.click() }, 'Create your first library'))); return; }
 
@@ -450,7 +451,7 @@ async function onLibraryProgress(e) {
   }
   try { S.library = await api('library:list'); } catch {}
   if (e.phase === 'error') toast('Indexing failed: ' + (e.error || 'unknown error'), 'err');
-  if (e.phase === 'done') toast(`Indexed ${e.chunks ?? 0} passages`);
+  if (e.phase === 'done' && !e.auto) toast(e.stopped ? 'Stopped. “Re-scan” reads the rest.' : `Indexed ${e.chunks ?? 0} passages`); // what it reads by itself stays quiet
   if (S.view === 'library') viewLibrary();
   if (S.view === 'chat' && typeof C !== 'undefined' && C.docsBtn && typeof syncControls === 'function') syncControls();
 }
