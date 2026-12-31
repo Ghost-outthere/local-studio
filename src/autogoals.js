@@ -82,10 +82,9 @@ function over(chat) {
 }
 const rest = () => { if (load().some((j) => j.from === 'line')) hold(true); }; // the user paused a goal
 // ---- the user's own line ----
-const title = (text) => { const t = String(text).replace(/\s+/g, ' ').trim(); return t.length > 60 ? t.slice(0, 59).trimEnd() + '…' : t; };
 async function lineUp({ text, folder, minutes, allow, model, recipes, without }) {
   const want = String(text || '').trim().slice(0, 20000); if (want.length < 3) throw new Error('Say what is to be reached.'); if (!model) throw new Error('Pick a model first.');
-  const r = await add({ from: 'line', of: 'line', name: title(want), text: want, model, ...settle({ folder, minutes, allow }), ...(Array.isArray(recipes) ? { recipes: recipes.slice(0, 4).map(String) } : {}), ...(without?.length ? { without } : {}) });
+  const r = await add({ from: 'line', of: 'line', name: goals.title(want), text: want, model, ...settle({ folder, minutes, allow }), ...(Array.isArray(recipes) ? { recipes: recipes.slice(0, 4).map(String) } : {}), ...(without?.length ? { without } : {}) });
   if (r.error) throw new Error(r.error); return r;
 }
 const inLine = (id) => { const j = load().find((x) => x.id === id && x.from === 'line'); if (!j) throw new Error('That goal is not in the line any more.'); if (starting?.id === id) throw new Error('It is just starting.'); return j; };

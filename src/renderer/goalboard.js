@@ -21,9 +21,9 @@ const Goalboard = (() => {
         g.state === 'paused' ? btn('Stop for good', 'stop', () => io.act('stop', g.id)) : null, g.changed && io.changes ? btn('What it changed', 'changes', () => io.changes(g)) : null)));
   }
   function waiting(j, i, own, io) {
-    const mine = j.from === 'line', at = own.indexOf(j);
+    const mine = j.from === 'line', at = own.indexOf(j), cut = j.name.endsWith('…'), head = cut ? j.name.slice(0, -1) : j.name, rest = j.text?.startsWith(head) ? j.text.slice(head.length).trim() && (cut ? '… ' : '') + j.text.slice(head.length).trim() : j.text; // its name is the beginning of its words: that is not said twice
     return h('div', { class: 'card boardgoal', dataset: { lineGoal: j.id, problem: j.problem ? '1' : '' } }, h('div', { class: 'boardtop' }, h('span', { class: 'goalmark' }, String(i + 1)), h('b', { class: 'boardname' }, j.name), j.starting ? h('span', { class: 'pill acc' }, 'starting') : j.problem ? h('span', { class: 'pill warn' }, 'could not start') : null),
-      j.text && j.text !== j.name ? h('div', { class: 'boardline' }, j.text) : null, j.file ? h('div', { class: 'boardline' }, `With ${j.file}`) : null, j.problem ? h('div', { class: 'boardwhy' }, j.problem) : j.paused ? h('div', { class: 'boardwhy' }, 'It waits until you resume tasks.') : null,
+      rest ? h('div', { class: 'boardline' }, rest) : null, j.file ? h('div', { class: 'boardline' }, `With ${j.file}`) : null, j.problem ? h('div', { class: 'boardwhy' }, j.problem) : j.paused ? h('div', { class: 'boardwhy' }, 'It waits until you resume tasks.') : null,
       h('div', { class: 'boardfoot' }, h('span', {}, [j.folder, io.model(j.model), FROM[j.from], `up to ${Goals.span(j.minutes)}`].filter(Boolean).join(' · ')), h('span', { class: 'boardacts' }, btn(j.problem ? 'Try again' : 'Start now', 'now', () => io.line('now', j.id), j.problem ? 'primary' : ''),
         mine && own.length > 1 ? [h('button', { class: 'btn sm', disabled: !at, title: 'Earlier', 'aria-label': 'Earlier', dataset: { boardDo: 'up' }, onclick: act(() => io.line('move', j.id, { by: -1 })) }, '↑'), h('button', { class: 'btn sm', disabled: at === own.length - 1, title: 'Later', 'aria-label': 'Later', dataset: { boardDo: 'down' }, onclick: act(() => io.line('move', j.id, { by: 1 })) }, '↓')] : null, mine ? btn('Remove', 'remove', () => io.line('remove', j.id)) : null)));
   }
@@ -32,7 +32,7 @@ const Goalboard = (() => {
     const el = h('div', { class: 'board' }), own = d.line.filter((j) => j.from === 'line');
     for (const [key, name] of HEADS) {
       const list = d[key]; if (!list.length) continue;
-      const hint = key !== 'line' ? '' : d.held && own.length ? 'The line is on hold, because you paused a goal or stopped everything. Nothing in it begins by itself.' : own.length && !d.free ? 'The line waits: safe mode is on or a goal test is running.' : own.length ? (d.working ? 'The first one begins when no goal is at work any more.' : 'The first one begins in a moment.') : '';
+      const hint = key !== 'line' ? '' : d.held && own.length ? 'The line is on hold: you held it, paused a goal or stopped everything. Nothing in it begins by itself until you press “Go on with the line”.' : own.length && !d.free ? 'The line waits: safe mode is on or a goal test is running.' : own.length ? (d.working ? 'The first one begins when no goal is at work any more.' : 'The first one begins in a moment.') : '';
       el.append(h('section', { dataset: { board: key } }, h('div', { class: 'boardhead' }, h('h3', {}, name, ' ', h('span', { class: 'faint' }, String(list.length))), key === 'line' && own.length ? btn(d.held ? 'Go on with the line' : 'Hold the line', 'hold', () => io.hold(!d.held), d.held ? 'primary' : '') : null), hint ? h('div', { class: 'boardhint', dataset: { lineHint: d.held ? 'held' : '1' } }, hint) : null, key === 'line' ? list.map((j, i) => waiting(j, i, own, io)) : list.map((g) => goal(g, io))));
     }
     return el;

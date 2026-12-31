@@ -13,7 +13,7 @@ const automodel = require('./automodel');
 const { namesConnector, wantsConnector, asksPlace } = require('./named');
 const { claims: toolClaims } = require('./claims');
 const album = require('./album');
-const goals = require('./goals'), helpers = require('./helpers'), recipes = require('./recipes');
+const goals = require('./goals'), changes = require('./changes'), helpers = require('./helpers'), recipes = require('./recipes');
 
 // How many times a model may use tools in one reply. A task that runs by itself gets fewer, as nobody watches it. A reply that only
 // repeats itself, or that a background GPU job waits for, also ends after the first few. Each time the chat says why (see pausedText in util.js).
@@ -183,7 +183,7 @@ function toWire(chat, canSee = true, blind = false, made = null, tools = false, 
     if (m.role === 'user') {
       const hid = blind ? null : away?.get(m.id), all = hid ? [] : away ? album.shownBy(chat, m) : m.images || [], images = blind ? [] : all.filter(readable);
       const many = images.length > 1, it = many ? 'them' : 'it', look = tools && canSee && images.length ? `\n\n(Note from A. I. Studio: you can see the ${many ? 'pictures that are' : 'picture that is'} attached here. No tool is needed to look at ${it} or to describe ${it}.)` : ''; // measured with gemma4: no needless tool call in 96 questions, 44 without these notes
-      const content = userText(m, tools) + (m.at > (chat.clock || 0) ? `\n\n(Time of this message: ${hour(m.at)})` : '') + (hid ? album.notes.away(hid) : away && m.look ? album.notes.back(chat, m) : '') + look + (m.away && away ? album.notes.remind(m.away) : '') + (blind && all.length ? '\n\n(Note from A. I. Studio: a picture was attached here, but this model cannot see pictures.)' : images.length < all.length ? '\n\n(Note from A. I. Studio: a picture attached here was in a format that cannot be read. To use it, attach it again.)' : '') + (amiss && '\n\n' + amiss); amiss = '';
+      const content = userText(m, tools) + (m.at > (chat.clock || 0) ? `\n\n(Time of this message: ${hour(m.at)})` : '') + (hid ? album.notes.away(hid) : away && m.look ? album.notes.back(chat, m) : '') + look + (m.away && away ? album.notes.remind(m.away) : '') + (blind && all.length ? '\n\n(Note from A. I. Studio: a picture was attached here, but this model cannot see pictures.)' : images.length < all.length ? '\n\n(Note from A. I. Studio: a picture attached here was in a format that cannot be read. To use it, attach it again.)' : '') + (m.undid ? '\n\n' + changes.undidNote(m.undid) : '') + (amiss && '\n\n' + amiss); amiss = '';
       const prev = out[out.length - 1];
       if (prev?.role === 'user' && prev.appNote) {
         prev.content += '\n\n' + content;
@@ -354,6 +354,8 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
   const hands = chat.goal || helper ? await ollama.takesThoughts(chat.model) : true;
   const goal = !unattended && !helper ? goals.active(chat) : null; if (goal) goal.turns = [...goal.turns, turn].slice(-200);
   if (!started) emit({ type: 'start', model: chat.model });
+  // what the user took back stays with their message, so that the beginning of the chat does not change with it. Without a new message it is said beside
+  const undid = helper || unattended ? [] : changes.undid(chat), asks = chat.messages.at(-1), taken = undid.length && asks?.role !== 'user' ? changes.undidNote(undid) : ''; if (undid.length && !taken) asks.undid = undid;
 
   // Colibri reads every tool description before its first word, 15 seconds for a full set of connectors, so its chats
   // only get the ones the user needs (see named.js). Looking at every message keeps them for the follow-ups.
@@ -403,6 +405,10 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
     const told = () => { store.saveChat(chat); emit({ type: 'goal', goal: chat.goal }); };
     // May this call run? The user is asked where they have to be. One place for it, so that a check of a goal cannot do what a call may not
     const noes = new Map(); let judged = 0, insists = 0; // what the user said no to, and when. gemma4 pressed “Buy now” five times in a row although the answer was no each time. insists: how often it tried again all the same
+    // It also comes back with the same wish in other words: six commands in a row after the first no. After three the tool is not asked for any more until the user writes again
+    const nays = new Map(), MOST_NAYS = 3;
+    // a script that was to fetch the website that is open here: there is another way, and it needs no command
+    const instead = (t, args) => { const at = t.connectorId === 'shell' && reg.byName.browse__read_page && require('./browse').site(chat.id); return at && (JSON.stringify(args || {}).includes(at) || /https?:|\brequests\b|\bcurl\b|\bwget\b|Invoke-WebRequest|\biwr\b|\b(?:python3?|py|node)\b/i.test(JSON.stringify(args || {}))) ? ` But ${at} is open here, and no command is needed to read it: do that with browse__read_page (pages: several pages in one go).` : ''; };
     const decide = async (t, name, args, callId) => {
       judged++;
       let decision = 'allow', note = '', needsOk = t.approval === 'ask' || (t.approval === 'smart' && t.risk !== 'read');
@@ -421,12 +427,13 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
       if (needsOk && !no) {
         if (unattended) { decision = allowActions && !safe && !w?.must ? 'allow' : 'deny'; if (w?.must) return { decision, args, shown: w.shown, status: 'denied', result: `Denied: ${w.must} The user has to say yes to that each time, and nobody is there. Leave it, and say what is still to be done.` }; }
         else {
-          const same = `${name} ${JSON.stringify(w?.shown || args || {})}`; if (judged - (noes.get(same) ?? -99) < 12) { noes.set(same, judged); insists++; return { decision: 'deny', args, shown: w?.shown, status: 'denied', result: 'The user has already said no to exactly this, so it was not asked again and nothing was done. It is not a fault, and no other way will do. Make no more calls for it: tell the user what is done, that this was left out because they said no, and ask what they want instead.' }; }
+          const same = `${name} ${JSON.stringify(w?.shown || args || {})}`; if (judged - (noes.get(same) ?? -99) < 12) { noes.set(same, judged); insists++; return { decision: 'deny', args, shown: w?.shown, status: 'denied', result: 'NOT CARRIED OUT. The user has already pressed “Deny” for exactly this, so it was not shown to them again. Nothing ran and nothing has changed. It is not a fault, and no other way will do. Make no more calls for it: tell the user what is done, that this was left out because they said no, and ask what they want instead.' }; }
+          if ((nays.get(name) || 0) >= MOST_NAYS) { insists++; return { decision: 'deny', args, shown: w?.shown, status: 'denied', result: `NOT CARRIED OUT. The user has said no to ${MOST_NAYS} calls of this tool in a row, so this one was not shown to them. Nothing ran and nothing has changed. Take it as switched off until their next message.${instead(t, args) || ' Go on with your other tools, or tell the user what is done and what is left out, and ask what they want instead.'}` }; }
           insists = 0;
-          let picture; try { picture = t.shows?.(args || {}, chat) || undefined; } catch {} decision = await ask({ callId, name, connector: t.connectorName, tool: t.tool, args: w?.shown || args, risk: t.risk, key: t.key || `${t.connectorId}:${t.tool}`, ...(w?.must ? { each: true } : {}), why: safe && t.risk !== 'read' ? 'Safe mode is on, so every action asks first.' : w?.must || job?.why || pol.reason || '', goal: !!job?.why || !!w?.must, safe: safe && t.risk !== 'read', picture: w?.picture || picture }); if (decision === 'deny') noes.set(same, judged);
+          let picture; try { picture = t.shows?.(args || {}, chat) || undefined; } catch {} decision = await ask({ callId, name, connector: t.connectorName, tool: t.tool, args: w?.shown || args, risk: t.risk, key: t.key || `${t.connectorId}:${t.tool}`, ...(w?.must ? { each: true } : {}), why: safe && t.risk !== 'read' ? 'Safe mode is on, so every action asks first.' : w?.must || job?.why || pol.reason || '', goal: !!job?.why || !!w?.must, safe: safe && t.risk !== 'read', picture: w?.picture || picture }); if (decision === 'deny') { noes.set(same, judged); nays.set(name, (nays.get(name) || 0) + 1); } else nays.delete(name);
         }
       }
-      if (decision === 'deny') return { decision, args, shown: w?.shown, status: 'denied', result: note ? 'Denied by this chat\'s shell limits: ' + note : unattended ? (safe ? 'Denied: safe mode is on, so scheduled runs cannot take actions.' : 'Denied: this scheduled run is not allowed to take actions.') : 'The user was asked and said no, so nothing was done. This is what they decided, not a fault of the tool or of a website. Do not try the same thing again, and not in another way either: go on without it, or tell them what is done and what was left out, and ask what they want instead.' };
+      if (decision === 'deny') return { decision, args, shown: w?.shown, status: 'denied', result: note ? 'Denied by this chat\'s shell limits: ' + note : unattended ? (safe ? 'Denied: safe mode is on, so scheduled runs cannot take actions.' : 'Denied: this scheduled run is not allowed to take actions.') : 'NOT CARRIED OUT. The app shows such a call to the user first, and this time they pressed “Deny”: they said no. So nothing ran and nothing has changed, and there is no output. This is their decision, not a fault of the tool or of a website. Do not try the same thing again, and not in another way either: go on without it, or tell them what is done and what was left out, and ask what they want instead.' + instead(t, args) };
       return no ? { decision, args, status: 'error', result: 'Error: ' + no } : { decision, args, shown: w?.shown, asked: !!w?.must };
     };
     const context = (callId, asked = false) => ({ callId, asked, alone: !!unattended, signal, chat, turn, cap: toolCap(), look: true, sees: !!info?.vision, web: Object.values(reg.byName).some((t) => t.connectorId === 'web'), numCtx: context.room, seat, without, permit, approve: ask, notice: (text) => emit({ type: 'notice', text }), status: (text) => emit({ type: 'status', text }), progress: (p) => emit({ type: 'progress', ...p }), shell: (command) => testRun(command, callId) });
@@ -447,7 +454,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
       if (step > 0 && backends.owns(chat.model)) await ready();
       shelve();
       let sys = systemPrompt(chat, settings, reg, canTools, sources, proj);
-      const make = () => { const w = toWire(chat, info ? !!info.vision : false, !!info && !info.vision, made, canTools && reg.defs.length > 0, canTools ? away : null, canTools && reg.defs.some((d) => /generate_image$/.test(d.function?.name)), about, hands); const add = [remind, nudge, aside].filter(Boolean).join('\n'), end = w.at(-1); if (add && (goal || helper) && end.role === 'tool') end.content += '\n\n' + add; else if (add) w.push({ role: 'user', content: add }); return w; }; if (goal) remind ||= goals.note(chat);
+      const make = () => { const w = toWire(chat, info ? !!info.vision : false, !!info && !info.vision, made, canTools && reg.defs.length > 0, canTools ? away : null, canTools && reg.defs.some((d) => /generate_image$/.test(d.function?.name)), about, hands); const add = [remind, nudge, taken, aside].filter(Boolean).join('\n'), end = w.at(-1); if (add && (goal || helper) && end.role === 'tool') end.content += '\n\n' + add; else if (add) w.push({ role: 'user', content: add }); return w; }; if (goal) remind ||= goals.note(chat);
       let numCtx = backends.owns(chat.model) ? (info?.ctx || 8192) : Math.min(chat.numCtx || settings.numCtx || 8192, info?.ctx || 1e9);
       // video frames take room: give the model a bigger window rather than dropping the question that asked for them
       if (!backends.owns(chat.model) && chat.messages.some((m) => m.role === 'tool' && m.images?.length)) numCtx = Math.max(numCtx, Math.min(16384, info?.ctx || 16384));
@@ -574,6 +581,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
       if (untold.length && !asst.tool_calls && step < most - 1) { held = asst; heldFor = 'tools'; partial = null; emit({ type: 'delta', fresh: true }); remind = about.again(untold); continue; }
       if (asst.tool_calls && (goal || heldFor === 'tools')) { held = null; heldFor = ''; }
       const lost = asst.tool_calls ? [] : about.wrong(asst.content, used).filter((t) => t.exact).map((t) => `“${t.own}”`);
+      if (round && !asst.tool_calls) asst.content = goals.unring(asst.content);
       if (!asst.tool_calls) asst.warning = (round && 'The model wrote the same again and again without coming to an end, so its answer was ended here.') || (lost.length && `${lost.slice(0, 4).join(', ')} ${lost.length > 1 ? 'are' : 'is'} there: the model took ${lost.length > 1 ? 'them' : 'it'} for missing. Ask again, and name the tool.`) || (claims && `“${kept.name}” is as it was, nothing was saved in it: its text would have been lost. Say whether to add to it or to replace all of it.`) || fakeAction(asst.content) || (canTools && unopened(chat, reg, asst.content)) || (f.done_reason === 'length' ? 'This answer is cut off: the model reached its length limit. Write “go on” to get the rest.' : undefined);
       chat.messages.push(asst);
       store.saveChat(chat);
@@ -587,6 +595,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
         let result, status = 'done', gen, undo, ugroup, ucount; let frames, look, picFrames = false, shot = false;
         let decision = 'allow', helped, says, shown;
         if (!t) { result = `Error: no tool named "${tc.name}" is available.`; status = 'error'; }
+        else if (/<tool_call\|>[^]*<\|tool_call>/.test(JSON.stringify(tc.args || {}))) { result = 'Error: this call arrived broken: a part of another call stands inside it. Nothing was done. Make the calls again one after the other, with short values.'; status = 'error'; } // gemma4 through Ollama, with many quotation marks: “step 2” had become “step 3”
         else {
           const d = await decide(t, tc.name, tc.args, tc.id); decision = d.decision; tc.args = d.args; shown = d.shown;
           if (d.result) { result = d.result; status = d.status; }

@@ -681,7 +681,7 @@ const stopChat = () => api('chat:stop', { chatId: S.chat.id });
 
 // ---------- a goal ----------
 const goalOpen = {}; // chatId -> whether its plan is unfolded
-const goalTools = async () => (await api('connectors:list').catch(() => [])).filter((c) => c.enabled && !['files', 'shell', 'social'].includes(c.id)).map((c) => ({ id: c.id, name: c.name }));
+const goalTools = async () => (await api('connectors:list').catch(() => [])).filter((c) => c.enabled && !['files', 'shell', 'social'].includes(c.id)).map((c) => ({ id: c.id, name: c.name, free: c.approval === 'auto' })); // free: it never asks
 // for the goal window: switches the connector for websites on, null when it is on
 const sitesOff = async () => { const c = (await api('connectors:list').catch(() => [])).find((x) => x.id === 'browse'); return c && !c.enabled ? async () => { await api('connectors:save', { connector: { ...c, enabled: true } }); S.connectors = await api('connectors:list'); return { id: c.id, name: c.name }; } : null; };
 const progs = {}, progOpen = {}; // chatId -> its programs that keep running, and whether their list is unfolded
@@ -698,7 +698,7 @@ function renderGoal() {
   if (!progs[id]) loadPrograms(id); else if (progs[id].length) C.goal.append(Goals.programs(progs[id], { open: progOpen[id] ?? false, onOpen: (v) => { progOpen[id] = v; renderGoal(); }, visit: (url) => api('app:openExternal', { url }), stop: (p) => api('program:stop', { id: p.id }), again: (p) => api('program:again', { id: p.id }), clear: () => api('program:clear', { chatId: id }), output: async (p) => Goals.printed(await api('program:output', { id: p.id })) }));
   if (sites[id]?.site) C.goal.append(siteCard(sites[id]));
   if (!g) return;
-  const names = g.allow.tools.map((t) => (goalOpen.names || []).find((c) => c.id === t)?.name || t);
+  const names = g.allow.tools.map((t) => [...(goalOpen.names || []), ...(S.connectors || [])].find((c) => c.id === t)?.name || t); // the second list knows one that was switched on just now
   if (g.allow.tools.length && !goalOpen.names) goalTools().then((l) => { goalOpen.names = l; if (C.of === id) renderGoal(); });
   const old = $('.goalsteps', C.goal)?.scrollTop;
   C.goal.prepend(Goals.plan(g, { open: goalOpen[id] ?? true, onOpen: (v) => { goalOpen[id] = v; renderGoal(); }, folder: chat.project ? chat.project.split(/[\\/]/).pop() : '', names, act: (name) => (name === 'stop' ? stopGoal(id) : api('goal:' + name, { chatId: id })), change: () => changeGoal(chat), changed: g.turns.length > 0 && !g.undone, undo: () => undoGoal(chat), changes: () => changesOf(chat.id), edits: true, learn: (name, l) => (name === 'edit' ? recipeEditor(l, (change) => api('recipe:keep', { chatId: id, change })) : api('recipe:' + name, { chatId: id })) }));

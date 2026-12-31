@@ -40,6 +40,13 @@ function pictureFor(abs) {
 }
 
 // ---------- built-in connectors ----------
+// The address of the page after this one, when it is a list on several pages. A helper guessed the addresses, stopped after seven of ten and did not say so
+function nextPage(html, base) {
+  const to = (tag) => { const h = /\bhref\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i.exec(tag); try { const u = new URL((h[1] || h[2] || h[3]).replace(/&amp;/g, '&'), base), b = new URL(base); u.hash = b.hash = ''; return /^https?:$/.test(u.protocol) && u.host === b.host && u.href !== b.href ? u.href : ''; } catch { return ''; } };
+  for (const m of html.matchAll(/<(?:a|link)\b[^<>]{0,1500}>/gi)) { const u = /\srel\s*=\s*["']?(?:[\w-]+ )*next\b/i.test(m[0]) && to(m[0]); if (u) return u; }
+  for (const m of html.matchAll(/(<a\b[^<>]{0,1500}>)([^]{1,300}?)<\/a>/gi)) { const u = /^\W*(?:next(?: page)?|older(?: posts| entries)?|weiter|n(?:ä|ae)chste(?: seite)?|siguiente|(?:page )?suivante?)\W*$/i.test(m[2].replace(/<[^<>]*>|&#?\w+;/g, ' ').trim()) && to(m[1]); if (u) return u; }
+  return '';
+}
 function stripHtml(html) {
   return html
     .replace(/<(script|style|noscript|svg)[\s\S]*?<\/\1>/gi, ' ')
@@ -266,7 +273,7 @@ const BUILTIN = {
           const ct = r.headers.get('content-type') || '';
           const raw = (await r.text()).slice(0, 2_000_000);
           const text = /html/i.test(ct) || /^\s*<(!doctype|html)/i.test(raw) ? stripHtml(raw) : raw;
-          return `HTTP ${r.status} ${ct}\n\n` + clip(text, 14000);
+          const next = text === raw ? '' : nextPage(raw, r.url || url); return `HTTP ${r.status} ${ct}\n\n` + clip(text, 14000) + (next ? `\n\n(This list goes on. The next page: ${next})` : '');
         },
       },
       {

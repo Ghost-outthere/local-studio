@@ -137,7 +137,7 @@ function restoreOne(rows, r, force) {
   const later = rows.find((x) => x.file === r.file && x.t > r.t && !x.undone && x.id !== r.id);
   if (later) return { ok: false, blocked: true, error: 'A later change to this file has to be undone first.' };
   const now = fs.existsSync(r.file) ? hashOf(r.file) : '';
-  if (!r.existed && !now) { r.undone = true; return { ok: true, file: r.file, removed: true }; } // it was made and is gone again already
+  if (!r.existed && !now) { r.undone = true; r.back = Date.now(); return { ok: true, file: r.file, removed: true }; } // it was made and is gone again already
   if (r.after && now !== r.after && !force) return { ok: false, changed: true, error: 'The file was changed after the model wrote it (by you or another program). Undoing would overwrite that.' };
   try {
     if (r.existed) {
@@ -146,7 +146,7 @@ function restoreOne(rows, r, force) {
       fs.copyFileSync(r.backup, r.file);
     } else if (fs.existsSync(r.file)) fs.unlinkSync(r.file);
   } catch (e) { return { ok: false, error: 'Could not restore: ' + (e.message || e) }; }
-  r.undone = true;
+  r.undone = true; r.back = Date.now();
   return { ok: true, file: r.file, removed: !r.existed };
 }
 function restore(id, { force = false } = {}) {

@@ -85,4 +85,15 @@ const keep = (turns, id, on, root) => { undo.mark(one(turns, id, root).rows.map(
 // back to how it was, whatever of these changes came after. force: also when somebody changed it since
 const back = (turns, id, force, root) => undo.restoreRows(one(turns, id, root).rows.map((r) => r.id), { force: !!force });
 
-module.exports = { list, show, keep, back, _diff: diff, _count: count, _rows: rows };
+// What the user took back since the model last answered in this chat. Without a word about it the model finds the file as it was, takes its
+// own work for failed and does it all again, or talks in circles about it. Returns [{ name, gone }]
+function undid(chat) {
+  const turns = [...new Set([...chat.messages.map((m) => m.turn), ...(chat.goal?.turns || [])].filter(Boolean))], since = Math.max(0, ...chat.messages.filter((m) => m.role === 'assistant' || m.undid).map((m) => m.ts || 0)), by = new Map();
+  for (const r of undo.forTurns(turns).filter((x) => x.undone && x.back > since).sort((a, b) => a.t - b.t)) if (!by.has(low(r.file))) by.set(low(r.file), { name: chat.project && !path.relative(chat.project, r.file).startsWith('..') ? path.relative(chat.project, r.file).replace(/\\/g, '/') : r.file, gone: !r.existed });
+  return [...by.values()].slice(0, 40);
+}
+const undidNote = (list) => {
+  if (!list?.length) return ''; const names = (l) => l.slice(0, 12).map((x) => x.name).join(', ') + (l.length > 12 ? ` and ${l.length - 12} more` : ''), back = list.filter((x) => !x.gone), gone = list.filter((x) => x.gone);
+  return `(Note from A. I. Studio: since your last answer the user took back changes you had made.${back.length ? ` As before your change again: ${names(back)}.` : ''}${gone.length ? ` Not there any more, as you had made ${gone.length > 1 ? 'them' : 'it'}: ${names(gone)}.` : ''} That was their choice, your tools worked. Do not make these changes again unless they ask for it.)`;
+};
+module.exports = { undid, undidNote, list, show, keep, back, _diff: diff, _count: count, _rows: rows };

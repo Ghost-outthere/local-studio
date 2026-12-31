@@ -245,7 +245,7 @@ const routes = {
   // ---- goals. The phone names no folder: a goal works in the one its chat has. Commands stay off unless this PC allows them from the phone ----
   goalOptions: async ({ id }) => {
     const c = chatOf(id), list = await deps.call('connectors:list');
-    return { busy: (await deps.call('goals:all')).working, folder: c.project ? path.basename(c.project) : '', noShell: shellBlocked() ? 'Commands can only be allowed on your PC.' : '', sitesOff: !deps.settings().builtin?.browse?.enabled, tools: list.filter((x) => x.enabled && !['files', 'shell', 'social'].includes(x.id)).slice(0, 60).map((x) => ({ id: x.id, name: clip(x.name, 60) })) };
+    return { busy: (await deps.call('goals:all')).working, folder: c.project ? path.basename(c.project) : '', noShell: shellBlocked() ? 'Commands can only be allowed on your PC.' : '', sitesOff: !deps.settings().builtin?.browse?.enabled, tools: list.filter((x) => x.enabled && !['files', 'shell', 'social'].includes(x.id)).slice(0, 60).map((x) => ({ id: x.id, name: clip(x.name, 60), free: x.approval === 'auto' })) };
   },
   goalStart: async ({ chatId, text, minutes, allow, msgId, recipes }) => {
     chatOf(chatId); if (deps.runningIds().includes(chatId)) throw new Refused(409, 'Wait for the reply to finish, or press Stop first.');
@@ -264,7 +264,7 @@ const routes = {
   goalPlaces: async () => {
     const list = [], had = new Set(); for (const c of await deps.call('chats:list')) { const f = c.place; if (!f || had.has(f.toLowerCase())) continue; // newest first
       had.add(f.toLowerCase()); list.push({ id: c.id, name: path.basename(f) }); if (list.length >= 30) break; }
-    const o = (await deps.call('connectors:list')).filter((x) => x.enabled && !['files', 'shell', 'social'].includes(x.id)).slice(0, 60).map((x) => ({ id: x.id, name: clip(x.name, 60) }));
+    const o = (await deps.call('connectors:list')).filter((x) => x.enabled && !['files', 'shell', 'social'].includes(x.id)).slice(0, 60).map((x) => ({ id: x.id, name: clip(x.name, 60), free: x.approval === 'auto' }));
     return { folders: list, tools: o, noShell: shellBlocked() ? 'Commands can only be allowed on your PC.' : '', sitesOff: !deps.settings().builtin?.browse?.enabled, model: deps.settings().defaultModel || '' };
   },
   goalNew: async ({ text, minutes, allow, place, model, recipes, line }) => {

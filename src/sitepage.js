@@ -86,7 +86,14 @@ const LIB = function () {
   const size = () => (document.body ? document.body.getElementsByTagName('*').length + ':' + document.body.innerText.length : '0') + ':' + location.href;
   const bare = () => ({ url: location.href, title: one(document.title, 160), robot: !!document.querySelector('iframe[src*=recaptcha],iframe[src*=hcaptcha],iframe[src*="challenges.cloudflare"],#challenge-form,.g-recaptcha,.h-captcha,.cf-turnstile') && !!Array.from(document.querySelectorAll('iframe[src*=recaptcha],iframe[src*=hcaptcha],iframe[src*="challenges.cloudflare"],#challenge-form,.g-recaptcha,.h-captcha,.cf-turnstile')).filter((e) => { const r = e.getBoundingClientRect(); return seen(e) && r.width > 120 && r.height > 40; }).length, password: Array.from(document.querySelectorAll('input[type=password]')).some(seen) });
   const down = () => { const h = document.documentElement.scrollHeight; window.scrollTo(0, h); const box = Array.from(document.querySelectorAll('main,div,section')).find((e) => /(auto|scroll)/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 200 && e.clientHeight > innerHeight / 2); if (box) box.scrollTop = box.scrollHeight; return h; };
-  window.__site = { text, info, press, fill, pick, enter, mark, size, bare, down };
+  // the address of the page after this one, when it is a list on several pages
+  const NEXT = /^\W*(?:(?:go to )?(?:the )?next(?: page)?|older(?: posts| entries)?|(?:zur )?n(?:ä|ae)chsten?(?: seite)?|weiter|siguientes?|p(?:á|a)gina siguiente|(?:page )?suivante?|successiv[ao]|pr(?:ó|o)xim[ao])\W*$/i;
+  const next = () => {
+    const here = location.href.replace(/#.*/, ''), good = (l) => l && /^https?:/.test(l.href) && new URL(l.href).host === location.host && l.href.replace(/#.*/, '') !== here;
+    const rel = Array.from(document.querySelectorAll('a[rel~="next"][href],link[rel~="next"][href]')).find(good); if (rel) return rel.href;
+    const l = Array.from(document.querySelectorAll('a[href]')).filter((a) => { const t = one(attr(a, 'aria-label') || a.textContent || a.title, 40); return (NEXT.test(t) || /^[»›→>]+$/.test(t)) && good(a) && seen(a); }).pop(); return l ? l.href : '';
+  };
+  window.__site = { text, info, press, fill, pick, enter, mark, size, bare, down, next };
 };
 // the text that goes into the page: the library when it is not there yet, then one call of it
 const call = (name, ...args) => `(${LIB.toString()})(); window.__site.${name}(${args.map((a) => JSON.stringify(a)).join(', ')})`;

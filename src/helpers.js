@@ -54,12 +54,26 @@ function trim(reg, r) {
   return { ...reg, defs: reg.defs.filter((d) => keep(d.function.name)), byName: Object.fromEntries(Object.entries(reg.byName).filter(([n]) => keep(n))), left: [] };
 }
 
+const READ = /^(?:web__web_fetch|browse__open_site|files__read_\w+)$/;
 const brief = (args) => { const v = Object.entries(args || {}).filter(([k]) => !/content|text|body/i.test(k)).map(([, x]) => (typeof x === 'string' ? x : '')).find(Boolean); return plain(v, 90); };
-async function ask({ helper, task }, { chat, signal, turn, notice, status, seat, approve, permit, without }) {
+const sent = new Map(); // the user's message -> how often a helper was sent to a website since that it cannot open
+// what the task looks for, in the user's own words: a name in quotation marks, not a file or a column
+const wanted = (text, own) => [...text.matchAll(/["'“”‘’]([^"'“”‘’\n]{3,60})["'“”‘’]/g)].map((m) => m[1].trim()).find((x) => /^\p{Lu}/u.test(x) && !/\.\w{2,5}$/.test(x) && String(own || '').includes(x)) || '';
+// gemma4 sent the coder five times in a row, whatever it was told. So the second time the app reads the open website itself, where the user allowed Websites for the goal: this only reads
+async function readFor(chat, text, name, signal, cap) {
+  const find = wanted(text, chat.goal.text), t = require('./browse').TOOLS.find((x) => x.name === 'read_page'), got = await t.run({ pages: 25, ...(find ? { find } : {}) }, { chat, signal, cap: Math.max(3000, (cap || 12000) - 600) }), said = typeof got === 'string' ? got : got?.text; if (!said) throw new Error('nothing');
+  return `${name} was not asked: it cannot open websites. Instead the app has read the pages of the open website for you, from the one that was open on${find ? `, and here are the lines around “${find}”` : ''}. This is all you need, so no script: now write what the user wants with the tool that writes the file.\n\n${said}`;
+}
+async function ask({ helper, task }, { chat, signal, turn, notice, status, seat, approve, permit, without, cap }) {
   const r = find(helper); if (!r) throw new Error(`There is no helper called “${helper}”. There are: ${list().map((x) => x.name).join(', ')}.`);
   const text = String(task || '').trim(); if (text.length < 8) throw new Error('Write the whole task: the helper knows nothing about this chat.');
-  // gemma4 had a website open and sent the coder to read it, who has no way to open one
-  const open = require('./browse').site(chat.id); if (open && !r.tools.some((t) => /^(web|browse)$/.test(t)) && text.toLowerCase().includes(open)) throw new Error(`${r.name} cannot open websites, so ${open} is out of reach there. The page is open here: read it yourself with read_page, and do the rest yourself or put what stands on the page into the task.`);
+  // gemma4 had a website open and sent the coder to read it, who has no way to open one. A long task has what stands on the page in it already, and where commands were allowed a script may do it
+  // The same when it has not opened the site yet, in a goal where Websites was allowed and commands were not
+  const may = chat.goal?.allow, there = require('./browse').site(chat.id), open = there || (may?.tools?.includes('browse') && !may.shell && /\b(?:scrape|crawl|fetch|go to|visit|open|navigate|pagination|next)\b/i.test(text) && /https?:\/\/(?!localhost|127\.)(?:www\.)?([^\s\/"'`)<>]+)/i.exec(text)?.[1].replace(/[.,;:]+$/, '').toLowerCase()) || ''; if (open && !r.tools.some((t) => /^(web|browse)$/.test(t)) && text.toLowerCase().includes(open) && text.length < 3000 && !(chat.goal?.allow?.shell && /\b(?:script|python|command)\b/i.test(text))) {
+    const key = `${chat.id} ${chat.messages.findLast((m) => m.role === 'user')?.id || ''}`, n = (sent.get(key) || 0) + 1; sent.set(key, n);
+    if (n === 2 && there && may?.tools?.includes('browse')) { const own = await readFor(chat, text, r.name, signal, cap).catch(() => ''); if (own) return own; }
+    if (n > 1) throw new Error(`The same again, for the ${n === 2 ? 'second' : n === 3 ? 'third' : n + 'th'} time: ${r.name} cannot get to ${open}, whatever the task says, and it will not be sent there. Leave the script. Your next call is browse__read_page with “find” and “pages”, or the tool that writes the file, with what you have read already.`);
+    throw new Error(`${r.name} cannot open websites, so ${open} is out of reach there, and a script would be a command that the user has to allow first. ${there ? 'The page is open here: read' : 'Open it here with browse__open_site and read'} it yourself with browse__read_page. With “pages” it reads several pages in one go, with “find” only the lines around a word. Then do the rest yourself, or put what stands there into the task, word for word.`); }
   const ollama = require('./ollama'), backends = require('./backends'), agent = require('./agent'), goal = chat.goal;
   const model = r.model || chat.model, info = await ollama.modelInfo(model).catch(() => null);
   if (r.model && !info) throw new Error(`The model of ${r.name}, ${r.model}, is not there. The user can choose another one under Helpers. Do this part yourself.`);
@@ -86,7 +100,8 @@ async function ask({ helper, task }, { chat, signal, turn, notice, status, seat,
   if (!last && error) throw new Error(`${r.name} could not do it: ${error}`);
   const undo = require('./undo').forChat(own.id).filter((x) => !x.undone), files = [...new Set(undo.map((x) => x.file))].map((f) => (chat.project ? path.relative(chat.project, f).replace(/\\/g, '/') : f));
   const cut = last.length > REPORT ? last.slice(0, REPORT).trimEnd() + '\n…(cut)' : last;
-  return { text: [`Report from ${r.name}, after ${calls.length} step${calls.length === 1 ? '' : 's'}:`, cut || '(no words)', files.length ? `Files changed: ${files.slice(0, 20).join(', ')}${files.length > 20 ? ` and ${files.length - 20} more` : ''}` : '', paused ? 'It had to stop before it was finished, so check what is there.' : '', error ? `It ended with an error: ${error}` : ''].filter(Boolean).join('\n\n'), helper: did, ...(undo.length ? { undoGroup: own.id, undoCount: undo.length } : {}), ...(gen.length ? { gen } : {}) };
+  const seen = [...new Set(calls.filter((c) => c.status === 'done' && READ.test(c.name)).map((c) => c.what.replace(/^https?:\/\/(?:www\.)?/, '').replace(/\/$/, '')).filter(Boolean))]; // what it really looked at: it does not say so itself when it stopped half way
+  return { text: [`Report from ${r.name}, after ${calls.length} step${calls.length === 1 ? '' : 's'}:`, cut || '(no words)', seen.length ? `Pages and files it read: ${seen.slice(0, 20).join(', ')}${seen.length > 20 ? ` and ${seen.length - 20} more` : ''}. Nothing else.` : '', files.length ? `Files changed: ${files.slice(0, 20).join(', ')}${files.length > 20 ? ` and ${files.length - 20} more` : ''}` : '', paused ? 'It had to stop before it was finished, so check what is there.' : '', error ? `It ended with an error: ${error}` : ''].filter(Boolean).join('\n\n'), helper: did, ...(undo.length ? { undoGroup: own.id, undoCount: undo.length } : {}), ...(gen.length ? { gen } : {}) };
 }
 
 module.exports = { list, save, remove, restore, find, named, tool, entry, only, trim, ask, FIRST, STEPS };

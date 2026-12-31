@@ -65,7 +65,7 @@ module.exports = (d) => {
       const use = model || (chat?.auto ? 'auto' : chat?.model) || store.getSettings().defaultModel; if (!use) throw new Error('Pick a model first.');
       await fits(use);
       let dir = ''; if (folder) { dir = path.resolve(String(folder)); let st = null; try { st = fs.statSync(dir); } catch {} if (!st?.isDirectory()) throw new Error('That is not a folder.'); if (path.dirname(dir) === dir) throw new Error('Choose a folder, not a whole drive.'); }
-      if (!chat) chat = store.createChat({ model: use, ...(title ? { title: String(title).slice(0, 160) } : {}), ...(scheduleId ? { scheduleId } : {}) }); else d.useModel(chat, use);
+      if (!chat) chat = store.createChat({ model: use, title: String(title || goals.title(want)).slice(0, 160), ...(scheduleId ? { scheduleId } : {}) }); else { d.useModel(chat, use); if ((!chat.title || chat.title === 'New chat') && !chat.messages.length) chat.title = goals.title(want); } // a goal can work for an hour: until then it was called “New chat” in the list
       if (dir) { chat.project = dir; d.preset(chat); }
       const id = UUID.test(msgId) ? msgId : store.uid(), recipe = recipes.take(want, like);
       chat.messages.push({ id, role: 'user', content: want, goal: true, images: images?.length ? images : undefined, files: files?.length ? files : undefined, ...(recipe ? { recipe } : {}), ts: Date.now() });

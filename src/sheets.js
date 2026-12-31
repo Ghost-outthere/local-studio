@@ -176,9 +176,15 @@ const xmlOf = (p, ref, s, x) => { // one cell
   if (x.v === '' || x.v === undefined) return s ? a + '/>' : ''; if (typeof x.v === 'number') return `${a}><${p}v>${tidy(x.v)}</${p}v></${p}c>`;
   return `${a} t="inlineStr"><${p}is><${p}t xml:space="preserve">${esc(String(x.v).slice(0, 32000))}</${p}t></${p}is></${p}c>`;
 };
+// a sum over a column that holds no numbers, only names or dates: a last row often gets one under every column. day(cell): it is a date
+function hollow(f, map, day) {
+  const m = /^\s*(SUM|AVERAGE)\(\s*\$?([A-Z]{1,3})\$?(\d{1,7})\s*:\s*\$?([A-Z]{1,3})\$?(\d{1,7})\s*\)\s*$/i.exec(f), col = m?.[2].toUpperCase(); if (!m || col !== m[4].toUpperCase() || m[5] - m[3] > 5000) return false;
+  let n = 0; for (let r = Number(m[3]); r <= Number(m[5]); r++) { const x = map.get(col + r); if (!x || (x.f === undefined && (x.v === '' || x.v === undefined))) continue; if (x.f !== undefined || (typeof x.v === 'number' && !(day(x, col + r) && /^s/i.test(m[1])))) return false; n++; }
+  return n > 0;
+}
 const told = (list) => { // what the formulas gave, for the model
-  const ok = list.filter((x) => 'v' in x.got), bad = list.filter((x) => x.got.bad), odd = list.filter((x) => x.got.unknown), name = (x) => (x.sheet ? `${x.sheet}!` : '') + x.ref;
-  return [ok.length ? `The formulas give: ${ok.slice(-40).map((x) => `${name(x)} = ${typeof x.got.v === 'number' ? tidy(x.got.v) : word(x.got.v)}`).join('; ')}${ok.length > 40 ? ` (the last 40 of ${ok.length})` : ''}.` : '', bad.length ? `These give an error, put them right: ${bad.slice(0, 12).map((x) => `${name(x)} =${x.f} gives ${x.got.bad}`).join('; ')}.` : '', odd.length ? `These could not be worked out here, only Excel will: ${odd.slice(0, 12).map((x) => `${name(x)} =${x.f} (${x.got.unknown})`).join('; ')}. Function names have to be the English ones, with commas between the parts.` : ''].filter(Boolean).join('\n');
+  const ok = list.filter((x) => 'v' in x.got), bad = list.filter((x) => x.got.bad), odd = list.filter((x) => x.got.unknown), none = list.filter((x) => x.none), name = (x) => (x.sheet ? `${x.sheet}!` : '') + x.ref;
+  return [ok.length ? `The formulas give: ${ok.slice(-40).map((x) => `${name(x)} = ${typeof x.got.v === 'number' ? tidy(x.got.v) : word(x.got.v)}`).join('; ')}${ok.length > 40 ? ` (the last 40 of ${ok.length})` : ''}.` : '', bad.length ? `These give an error, put them right: ${bad.slice(0, 12).map((x) => `${name(x)} =${x.f} gives ${x.got.bad}`).join('; ')}.` : '', odd.length ? `These could not be worked out here, only Excel will: ${odd.slice(0, 12).map((x) => `${name(x)} =${x.f} (${x.got.unknown})`).join('; ')}. Function names have to be the English ones, with commas between the parts.` : '', none.length ? `These add up names or dates, not numbers: ${none.slice(0, 12).map(name).join(', ')}. Put that right: a word such as “Total” in the first cell of the row, and nothing in the others.` : ''].filter(Boolean).join('\n');
 };
 async function make(content) {
   const list = tables(content); if (!list.some((s) => s.rows.some((r) => r.some(Boolean)))) throw new Error('There is no table in “content”. Write one line for each row, with | between the cells.');
@@ -188,7 +194,7 @@ async function make(content) {
   const sheets = list.map((s) => {
     const first = s.rows[0] || [], head = s.rows.length > 1 && first.length > 1 && first.every((x) => x === '' || meaning(x).f === undefined && typeof meaning(x).v === 'string') && first.some(Boolean), wide = [];
     const rows = s.rows.map((row, r) => { const cs = row.map((_, c) => { const x = s.map.get(at(r, c)); let look = x.s || 0;
-      if (x.f !== undefined) { x.got = solve(s.name, at(r, c)); forms.push({ sheet: list.length > 1 ? s.name : '', ref: at(r, c), f: x.f, got: x.got }); for (let up = r - 1; up >= 0 && !look; up--) { const o = s.map.get(at(up, c)); if (o && typeof o.v === 'number' && o.s) look = o.s; else if (o?.look) look = o.look; else if (o && typeof o.v === 'string' && o.v && up) break; } if (!look && typeof x.got.v === 'number') { look = [...x.f.matchAll(/(?<![\w!$.])\$?([A-Za-z]{1,3})\$?(\d{1,7})(?![\w(])/g)].map((m) => { const o = s.map.get(m[1].toUpperCase() + m[2]); return o?.s || o?.look; }).find((k) => k >= 6 && k <= 8) || (Number.isInteger(x.got.v) ? 0 : 2); } x.look = look; }
+      if (x.f !== undefined) { x.got = solve(s.name, at(r, c)); forms.push({ sheet: list.length > 1 ? s.name : '', ref: at(r, c), f: x.f, got: x.got, none: hollow(x.f, s.map, (o) => o.date) }); for (let up = r - 1; up >= 0 && !look; up--) { const o = s.map.get(at(up, c)); if (o && typeof o.v === 'number' && o.s) look = o.s; else if (o?.look) look = o.look; else if (o && typeof o.v === 'string' && o.v && up) break; } if (!look && typeof x.got.v === 'number') { look = [...x.f.matchAll(/(?<![\w!$.])\$?([A-Za-z]{1,3})\$?(\d{1,7})(?![\w(])/g)].map((m) => { const o = s.map.get(m[1].toUpperCase() + m[2]); return o?.s || o?.look; }).find((k) => k >= 6 && k <= 8) || (Number.isInteger(x.got.v) ? 0 : 2); } x.look = look; }
       if (head && r === 0) look = 1; wide[c] = Math.max(wide[c] || 0, x.f !== undefined ? 11 : String(row[c]).length); return xmlOf('', at(r, c), look, x); }).join(''); return cs ? `<row r="${r + 1}">${cs}</row>` : ''; }).join('');
     const cols = wide.length ? `<cols>${wide.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${Math.min(60, Math.max(9, w + 2.7)).toFixed(1)}" customWidth="1"/>`).join('')}</cols>` : '';
     return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"${s === list[0] ? ' tabSelected="1"' : ''}>${head ? '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>' : ''}</sheetView></sheetViews>${cols}<sheetData>${rows}</sheetData></worksheet>`;
@@ -221,7 +227,7 @@ async function change(buf, set) {
     const cell = (ref, a, body) => { // a: what stood in the tag. Returns the cell as it is now
       const it = mine.get(ref), c = all.get(ref), s0 = attr(a, 's'); if (it) left.delete(ref);
       if (!it && c?.f === undefined) return null; if (!it && /<(?:\w+:)?f\s[^>]*t="(?:array|dataTable)"/.test(body || '')) return null;
-      const got = c.f !== undefined ? solve(s.name, ref) : null; if (it && it.f !== undefined) forms.push({ sheet: b.sheets.length > 1 ? s.name : '', ref, f: it.f, got });
+      const got = c.f !== undefined ? solve(s.name, ref) : null; if (it && it.f !== undefined) forms.push({ sheet: b.sheets.length > 1 ? s.name : '', ref, f: it.f, got, none: hollow(it.f, all, (o, at) => (mine.has(at) ? mine.get(at).date : b.looks[o.s || 0] === 'd')) });
       let look = s0; if (it && look === undefined) { const up = all.get(at(it.r - 1, it.c)); if (up?.s && it.r) look = String(up.s); }
       const v = it?.date && b.looks[Number(look) || 0] !== 'd' ? { v: it.raw } : it && typeof it.v === 'number' && /%$/.test(it.raw) && b.looks[Number(look) || 0] !== '%' ? { v: it.raw } : it || c;
       return xmlOf(p, ref, look, c.f !== undefined ? { f: c.f, got } : v) || `<${p}c r="${ref}"/>`;

@@ -35,6 +35,8 @@ function start(chat, { text, msg, minutes: m, allow }) {
   chat.goal = { id: store.uid(), msg, text: String(text).trim(), state: 'working', why: '', steps: [], allow: allowance(allow), limitMin: minutes(m), perMin: minutes(m), spentMs: 0, started: now, mark: now, calls: 0, quiet: 0, errors: 0, resumes: 0, turns: [] };
   return chat.goal;
 }
+// What a goal is called: its first sentence if that is short enough, otherwise as many whole words as fit
+const title = (text) => { const t = String(text).replace(/\s+/g, ' ').trim(), first = /^.{11,59}?[.!?](?=\s+[A-ZÀ-Þ0-9])/.exec(t)?.[0]; if (t.length <= 60) return t; return first || t.slice(0, 60).replace(/\s+\S*$/, '').replace(/[\s,;:.(–-]+$/, '') + '…'; };
 function halt(chat, state, why, more = {}) { const g = chat.goal; if (!g) return null; Object.assign(g, { state, why, ask: '', retryAt: 0, ended: Date.now() }, more); return g; }
 const pause = (chat, why, more) => halt(chat, 'paused', why, more);
 // by: 'user' (Continue was pressed, or the question was answered) | 'app' (after a restart, an error or a GPU job)
@@ -150,6 +152,11 @@ function tick(chat, ms = 0) {
 const circles = (t, chat) => t.length > LONG[chat ? 2 : 1] || (t.length > LONG[0] && t.slice(-20e3).split(t.slice(-160)).length > 4) || ring(t, 2400, 300); // the last: one short sentence over and over
 // an answer that only says the same again and again: its last 12,000 characters are one piece repeated exactly
 function ring(t, n = 12e3, most = 3000) { if (t.length < n) return false; const end = t.slice(-n), at = end.lastIndexOf(end.slice(-60), end.length - 61), by = end.length - 60 - at; if (at < 0 || by > most) return false; for (let i = by; i < end.length; i++) if (end[i] !== end[i - by]) return false; return true; }
+// the same answer with that piece in it only once
+function unring(t) {
+  const n = 12e3, end = t.slice(-n), at = end.lastIndexOf(end.slice(-60), end.length - 61), by = end.length - 60 - at; if (!ring(t)) return t;
+  let i = t.length - 1; while (i - by >= 0 && t[i] === t[i - by]) i--; return t.slice(0, i + 1).trimEnd() + ' …';
+}
 const act = (thoughts, g) => say(`you have been thinking for a long time without doing anything. Do not think it all through again. Your last thoughts were: “…${String(thoughts || '').slice(-1200).trim()}”. Act on them now: call a tool${g ? '' : ', or answer'}.`);
 // A call that never came to an end. Ollama shows a call only once it is whole, so of this one there is nothing to see
 const shorter = () => say('your last step was so long that it was cut off, and nothing of it was done. Do it again and keep it short. A long file goes in parts: write the first part, then add the next ones.');
@@ -182,7 +189,7 @@ async function checkFile(chat, file, contains) {
 }
 // ctx.web: the Web connector is on in this chat. Without it only pages on this PC are looked at
 async function checkPage(url, contains, { signal, web }) {
-  if (!/^https?:\/\//i.test(url)) return { ok: false, says: 'The address of a page has to start with http:// or https://.' };
+  if (!/^https?:\/\//i.test(url)) return { ok: false, says: 'The address of a page has to start with http:// or https://. For a page in the folder, name its file in “file”.' };
   if (!web && !/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(url)) return { ok: false, says: 'The Web connector is switched off in this chat, so only pages on this PC can be looked at. Name a file or a command.' };
   let r, text = ''; try { r = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(15000)].filter(Boolean)), headers: { 'user-agent': 'Mozilla/5.0 LocalStudio' } }); text = (await r.text()).slice(0, 2e6); } catch (e) { if (signal?.aborted) throw e; return { ok: false, says: `${url} does not answer.` }; }
   if (r.status >= 400) return { ok: false, says: `${url} answers with an error (${r.status}).` };
@@ -190,8 +197,8 @@ async function checkPage(url, contains, { signal, web }) {
   return { ok: true, says: contains ? `${url} shows “${one(contains, 60)}”` : `${url} answers (${r.status})`, html: /html/i.test(r.headers.get('content-type') || '') };
 }
 // files that were written since the last finished step, by the model or a helper, through a tool or a command
-function made(g) {
-  const rows = require('./undo').forTurns(g.turns).filter((r) => r.t >= g.mark && !r.undone);
+function made(g, since = g.mark) {
+  const rows = require('./undo').forTurns(g.turns).filter((r) => r.t >= since && !r.undone);
   return [...new Set(rows.map((r) => r.file))].filter((f) => { try { return fs.statSync(f).size > 0; } catch { return false; } });
 }
 // The program or test it ran last in this step, if that worked and nothing was written afterwards: the app saw that itself, also when the model does not name it
@@ -206,6 +213,31 @@ const named = (g, s) => { const f = CHECKS.test(s.text) ? [] : made(g).map((x) =
 // A program that still runs: that is what a step such as “Start the server” wants, but not “Run the tests”
 const STARTS = /(?<!\bhow to )\b(?:start|run|launch|boot)(?:s|ed|ing)?\b(?:[^.;,]|\.(?=\w)){0,40}\b(?:server|app|application|service|site|website|program|backend|frontend)\b/i;
 const kept = (chat, g, s) => { const r = STARTS.test(s.text) && require('./programs').list(chat.id).findLast((x) => x.state === 'running' && (x.goal || g.id) === g.id); return r ? `program ${r.n} (${r.name}) is running${r.url ? ` at ${r.url}` : ''}` : ''; };
+// What it read in this step, as the app saw it: files and pages. A step that only finds something out has nothing else to show, so then it is
+// not asked for a check first. It still counts as “not checked”, as nobody knows whether what it says about it is right
+const READS = /^\s*(?:first,?\s+|then\s+|next,?\s+)?(?:(?:use|ask|have|let)\s+(?:the\s+|a\s+)?[\w-]+(?:\s+helper)?\s+(?:to\s+)?)?(?:read|open|visit|go (?:to|through)|navigate|browse|explore|look|find|search|locate|extract|gather|collect|crawl|scrape|see|study|review|inspect|analy[sz]e|understand|identify|determine|examine)\b/i;
+const MAKES = /\b(?:write|create|save|make|build|fix|repair|change|edit|update|add|put|store|record|fill|send|submit|buy|order|book|download|convert|rename|move|copy|delete|verify|test)\b/i;
+function found(chat, g, s) {
+  if (!READS.test(s.text) || MAKES.test(s.text)) return ''; const calls = new Map(chat.messages.flatMap((m) => (m.tool_calls || []).map((c) => [c.id, c.args || {}]))), files = [], sites = [];
+  for (const m of chat.messages) if (m.role === 'tool' && m.status === 'done' && m.ts >= g.mark) {
+    const a = calls.get(m.callId) || {}, at = /^browse__/.test(m.name) || m.name === 'ask_helper' && /^.{1,60} was not asked: it cannot open websites/.test(m.content || '') ? /(?:” at |## Page 1: )(https?:\/\/\S+)/.exec(m.content || '')?.[1] : /^web__/.test(m.name) ? a.url : ''; if (/^files__read/.test(m.name)) files.push(path.basename(String(a.path || a.file || '')));
+    if (m.name === 'ask_helper') for (const c of m.helper?.calls || []) if (c.status === 'done') { if (/^files__read/.test(c.name)) files.push(path.basename(c.what)); else if (/^(?:web__web_fetch|browse__open_site)$/.test(c.name)) try { sites.push(new URL(c.what).host.replace(/^www\./, '')); } catch {} }
+    if (at) try { sites.push(new URL(at).host.replace(/^www\./, '')); } catch {}
+  }
+  const said = s.text.match(/[\w-]+\.(?:pdf|docx?|xlsx?|pptx?|csv|txt|md|json|html?|js|py|css)\b/gi) || []; if (said.some((f) => !files.some((x) => x.toLowerCase() === f.toLowerCase()))) return ''; // it names a file that was not read
+  return [...new Set([...files.filter(Boolean), ...sites])].slice(0, 6).join(', ');
+}
+// The page it opened last in this step to see whether it works, if nothing was written since: for a step that only checks, that is the check. It is opened once more
+function viewed(chat, g, s) {
+  if (!CHECKS.test(s.text)) return ''; const m = chat.messages.findLast((x) => x.role === 'tool' && x.name === 'files__look_at_page' && x.ts >= g.mark); if (!m || m.status !== 'done' || require('./undo').forTurns(g.turns).some((r) => r.t > m.ts && !r.undone)) return '';
+  return String(chat.messages.findLast((x) => x.tool_calls?.some((c) => c.id === m.callId))?.tool_calls.find((c) => c.id === m.callId).args?.page || '').trim();
+}
+// “page” is an address, but a page in the folder is often named there too, by its file: index.html
+function address(given) {
+  const p = String(given.page || '').trim(); if (!p || /^https?:\/\//i.test(p)) return given; if (/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:[/?#]|$)/i.test(p)) return { ...given, page: 'http://' + p };
+  let f = p; if (/^file:/i.test(p)) try { f = require('url').fileURLToPath(p.replace(/[?#].*$/, '')); } catch { return given; } else f = p.replace(/(\.x?html?)[?#].*$/i, '$1');
+  if (!require('./pages').isPage(f)) return given; const files = [].concat(given.file || []); return { ...given, page: undefined, file: !files.length ? f : files.includes(f) || given.contains ? given.file : [...files, f] };
+}
 // A page that comes from a program this chat keeps running, such as a small web server: its address, when a page answers there
 async function served(chat, signal) {
   for (const p of require('./programs').list(chat.id).filter((x) => x.state === 'running' && x.url).reverse()) try { const r = await fetch(p.url, { signal: AbortSignal.any([signal, AbortSignal.timeout(5000)].filter(Boolean)) }); await r.body?.cancel(); if (r.ok && /html/i.test(r.headers.get('content-type') || '')) return p.url; } catch { if (signal?.aborted) throw new Error('Stopped.'); }
@@ -251,7 +283,15 @@ async function check(chat, { file, contains, command, page }, ctx) {
     if (!file && !page) return { ok: true, says: `\`${one(command, 80)}\` ran without an error` };
   }
   if (file) { const all = Array.isArray(file) ? file : [file], got = await Promise.all(all.map((f) => checkFile(chat, f, contains))), bad = got.find((r) => !r.ok); return bad || { ok: true, says: got.map((r) => r.says).join(', ') }; }
-  return checkPage(String(page), contains, ctx);
+  return await inWindow(chat, String(page), contains, ctx?.steps) || checkPage(String(page), contains, ctx);
+}
+// A form that was filled in is only filled in inside the window: fetched anew the page is empty. Not for a step that sends something, nor after the user said no: what stands in the form does not show that it was sent
+const SENDS = /(?:^\W*(?:then,? |finally,? )?|\b(?:and|then) )(?:send|submit|order|buy|pay|book|check ?out|post|publish|place|confirm)\b/i;
+const pressed = (chat, g) => { const l = chat.messages.filter((m) => m.role === 'tool' && m.ts >= g.mark && /^browse__(?:fill_in|click|choose)$/.test(m.name)); return l.length && !l.some((m) => m.status === 'denied') ? l.filter((m) => m.status === 'done') : []; };
+const spot = (u) => { try { const x = new URL(u); return x.host.replace(/^www\./, '') + x.pathname.replace(/\/$/, ''); } catch { return ''; } };
+async function inWindow(chat, page, contains, steps) {
+  const g = chat.goal; if (!contains || !steps?.length || steps.some((s) => SENDS.test(s.text)) || !pressed(chat, g).length) return null;
+  const at = await require('./browse').standing(chat.id); return at && spot(at.url) === spot(page) && flat(at.text).includes(flat(contains)) ? { ok: true, says: `“${one(contains, 80)}” stands on ${spot(page)}, as it is open now` } : null;
 }
 
 // ---------- the tools ----------
@@ -259,6 +299,8 @@ const list = (v) => { if (typeof v === 'string') { try { const j = JSON.parse(v)
 const stepText = (s) => one((typeof s === 'string' ? s : s?.step ?? s?.text ?? s?.title ?? s?.description ?? '').toString().replace(/^\s*(?:step\s*)?\d+\s*[.):-]\s*|^\s*[-*•]\s+|^\s*\[[ x]\]\s*/i, ''), 300);
 const OVER = 'This goal is over. Just answer the user.';
 
+// gemma4 was to collect something from a website, planned a Python script for it although only Websites was allowed, and spent the whole time on commands that the user had refused
+const SCRIPT = /\b(?:scripts?|python|scraper|crawler|code|coder|program)\b/i, ON_SITE = /https?:\/\/(?!localhost|127\.)\S|\bweb ?sites?\b/i;
 function setPlan(chat, args) {
   const g = active(chat); if (!g) return OVER;
   const done = g.steps.filter((s) => s.state === 'done'), was = new Set(done.map((s) => flat(s.text)));
@@ -266,6 +308,8 @@ function setPlan(chat, args) {
   if (!fresh.length && left(g).length && (given.length || !Object.values(args || {}).flat().length)) return `The plan stays as it is.\n\n${planText(g)}\n\nGo on with step ${next(g) + 1}: “${one(g.steps[next(g)].text)}”. If it is finished already, call goal__step_done for it.`;
   if (!fresh.length) throw new Error(done.length && !left(g).length ? 'All steps are done already. Write the report.' : 'Give the steps in “steps”, as a list of short sentences.');
   if (done.length + fresh.length > MAX_PLAN) throw new Error(`That is too many steps: a plan can have ${MAX_PLAN}. Put some of them together.`);
+  if (!g.sited && g.allow?.tools?.includes('browse') && !g.allow.shell && ON_SITE.test(g.text) && !SCRIPT.test(g.text) && fresh.some((t) => SCRIPT.test(t))) { g.sited = true;
+    throw new Error('This plan was not taken. For this goal the user allowed Websites, but no commands, so a script could not run. Use the website yourself: browse__open_site opens it, browse__read_page reads it, with “pages” several pages in one go. Then write what you found into the file with the files tools. Give the steps that way.'); }
   const old = new Map(g.steps.map((s) => [flat(s.text), s]));
   g.steps = [...done, ...fresh.map((text) => old.get(flat(text)) || { text, state: 'open' })];
   return `${planText(g)}\n\nBegin with step ${next(g) + 1} now.`;
@@ -276,6 +320,19 @@ const LOOKS = /\b(see|find|look|read|identify|understand|reproduce|inspect|analy
 const CHECKS = /^\s*(?:finally,?\s+|then\s+)?(?:double-?\s?check|re-?check|check|verify|validate|confirm|compare|proofread|make sure|ensure|test)\b/i;
 // what it started is closed with the goal, so the report must not say that it still runs
 const shut = (chat, g) => { const l = require('./programs').list(chat.id).filter((r) => r.state === 'running' && (r.goal || g.id) === g.id).map((r) => r.name); return l.length ? ` ${l.join(', ')} ${l.length > 1 ? 'are' : 'is'} closed as soon as this goal is over: do not write that ${l.length > 1 ? 'they are' : 'it is'} still running, but how the user can start ${l.length > 1 ? 'them' : 'it'}.` : ''; };
+// A list that was collected from a website and written into a file: is something missing? gemma4 had all ten lines in front of it and wrote nine.
+// Said once, and only when most of it is there, so that it really is this list. What is looked for stands around the line with the name, so one of these lines has to be in the file
+const COUNTED = /“([^”\n]{2,80})” stands in (\d+) lines, on /, plain = (t) => flat(String(t).replace(/[’‘]/g, "'").replace(/["“”„«»*_`|#]/g, ' '));
+async function dropped(chat, g) {
+  if (g.lacked) return ''; const read = chat.messages.findLast((m) => m.role === 'tool' && m.status === 'done' && m.ts >= g.started && /^(?:browse__read_page|ask_helper)$/.test(m.name) && COUNTED.test(m.content || '') && /That was the last page\./.test(m.content)); if (!read) return '';
+  const find = COUNTED.exec(read.content)[1], parts = find.toLowerCase().split(/\s+/), lines = read.content.slice(read.content.search(COUNTED)).split('\n').slice(1);
+  const files = made(g, read.ts).filter((f) => /\.(?:xlsx|csv|tsv|docx|md|txt|html?|json)$/i.test(f)); let text = '', name = '';
+  for (const f of files.reverse()) try { text = plain(require('./docs').kind(f) ? (await require('./docs').read(f)).text : require('./textfile').decode(fs.readFileSync(f))?.text || ''); name = path.basename(f); break; } catch {}
+  if (!text) return ''; const hits = lines.map((l, i) => [l, i]).filter(([l]) => parts.every((x) => l.toLowerCase().includes(x)));
+  const near = (i) => [i - 1, i, i + 1].map((k) => lines[k]).filter((l) => l && !/^## Page \d|^\(/.test(l)).map(plain).filter((l) => l.length > 11), away = hits.filter(([, i]) => near(i).length && !near(i).some((l) => text.includes(l.slice(0, 60))));
+  if (!away.length || hits.length < 3 || away.length > hits.length / 2) return ''; g.lacked = true;
+  return `On the website the app counted ${hits.length} lines with “${find}”, but ${away.length === 1 ? 'one of them is' : away.length + ' of them are'} not in ${name}:\n${away.slice(0, 8).map(([, i]) => { let k = i; while (k >= 0 && !/^## Page \d/.test(lines[k])) k--; return `- ${near(i).map((l) => one(l, 160)).join(' / ')}${k >= 0 ? ` (page ${/\d+/.exec(lines[k])[0]})` : ''}`; }).join('\n')}\nWrite ${name} again with everything in it. If it is meant to be like this, just call goal__step_done again.`;
+}
 async function stepDone(chat, args, ctx) {
   const g = active(chat); if (!g) return OVER;
   if (!g.steps.length) throw new Error('There is no plan yet. Call goal__set_plan first.');
@@ -284,9 +341,9 @@ async function stepDone(chat, args, ctx) {
   if (s.state === 'done') return `Step ${n} was done already.\n\n${planText(g)}`;
   const to = Math.min(g.steps.length, Math.max(n, Math.round(Number(args.to)) || n)), all = g.steps.slice(n - 1, to).filter((x) => x.state !== 'done'); // one check for several in a row
   const said = one(args.result, 400), given = { file: args.file || undefined, contains: args.contains || undefined, command: args.command || undefined, page: args.page || args.url || undefined };
-  if (typeof given.file === 'string' && /^\s*\[/.test(given.file)) given.file = list(given.file);
+  if (typeof given.file === 'string' && /^\s*\[/.test(given.file)) given.file = list(given.file); if (!given.file && !given.command && !given.page && all.length === 1 && !s.broke) given.page = viewed(chat, g, s) || undefined; Object.assign(given, address(given));
   let got, own = '';
-  if (given.file || given.command || given.page) got = await check(chat, given, ctx);
+  if (given.file || given.command || given.page) got = await check(chat, given, { ...ctx, steps: all });
   else if (all.length === 1 && (own = ran(chat, g)) && (!s.broke || s.broke === one(own, 80))) got = { ok: true, says: `\`${one(own, 80)}\` ran without an error` };
   else if (s.broke) { // a command or a page said no before. That something was written since, or the model's word, does not undo it
     const last = left(g).every((x) => all.includes(x));
@@ -300,10 +357,13 @@ async function stepDone(chat, args, ctx) {
   else {
     const files = CHECKS.test(s.text) ? [] : made(g); // named nothing, but something was written: that can be looked at all the same
     if (files.length) { const names = files.slice(0, 3).map((f) => path.basename(f)).join(', '); got = { ok: true, says: `${names}${files.length > 3 ? ` and ${files.length - 3} more` : ''} ${files.length > 1 ? 'were' : 'was'} written` }; }
+    else if (all.length === 1 && said.length > 9 && (own = found(chat, g, s))) got = { ok: true, says: `${said} (read: ${own})`, own: true };
+    else if (all.length === 1 && said.length > 9 && !SENDS.test(s.text) && (own = pressed(chat, g).length && require('./browse').site(chat.id))) got = { ok: true, says: `${said} (on ${own})`, own: true };
     else if (!s.asked) { s.asked = true; throw new Error('Name what shows that this step is done: “file” (one you made), “command” (one that only works if the step worked) or “page”. Only if there is really nothing to look at, such as when you found something out, call it again with what you found in “result”.'); }
     else if (!said) throw new Error('Say in “result” what came of this step.');
     else got = { ok: true, says: said, own: true }; // nobody but the model says so, and the user is shown that
   }
+  if (got.ok) { const lack = await dropped(chat, g); if (lack) { s.proof = ''; throw new Error(`Step ${n} is still open. ${lack}`); } }
   let images; if (got.ok) {
     const saw = await look(chat, s, all, given, got, ctx); if (saw?.wait) { s.proof = ''; return { text: `Step ${n} is still open. ${saw.text}`, images: saw.images, shot: true }; }
     if (saw?.ok) got = { ...got, own: got.own && saw.bad, says: `${got.says.replace(/\.$/, '')}, ${got.says.includes(saw.name) ? '' : saw.name + ': '}${saw.says}` }; else if (saw) { got = saw; images = saw.images; }
@@ -328,7 +388,7 @@ const TOOLS = [
   { name: 'set_plan', run: (a, { chat }) => setPlan(chat, a), description: 'Write the plan for the goal: the steps in order. Call it once before you begin, and again only if the plan has to change. Steps that are done stay in it, so then give only the ones that are left.',
     parameters: { type: 'object', properties: { steps: { type: 'array', items: { type: 'string' }, description: 'The steps in order, each one short sentence that says what will be there when it is finished' } }, required: ['steps'] } },
   { name: 'step_done', run: (a, ctx) => stepDone(ctx.chat, a, ctx), description: 'Say that a step of the plan is finished, and name what shows it. The app checks it and answers whether the step counts as done.',
-    parameters: { type: 'object', properties: { step: { type: 'integer', description: 'Its number in the plan' }, to: { type: 'integer', description: 'Only if the same check shows several steps in a row: the number of the last one' }, result: { type: 'string', description: 'What came of it, in one sentence' }, file: { type: 'string', description: 'A file or folder that has to be there now' }, contains: { type: 'string', description: 'A few words that have to be in that file, on that page or in what the command prints' }, command: { type: 'string', description: 'A command that ends without an error only if the step worked, such as a test' }, page: { type: 'string', description: 'An address that has to answer' } }, required: ['step', 'result'] } },
+    parameters: { type: 'object', properties: { step: { type: 'integer', description: 'Its number in the plan' }, to: { type: 'integer', description: 'Only if the same check shows several steps in a row: the number of the last one' }, result: { type: 'string', description: 'What came of it, in one sentence' }, file: { type: 'string', description: 'A file or folder that has to be there now' }, contains: { type: 'string', description: 'A few words that have to be in that file, on that page or in what the command prints' }, command: { type: 'string', description: 'A command that ends without an error only if the step worked, such as a test' }, page: { type: 'string', description: 'A page that has to open: its address, or its file in the folder' } }, required: ['step', 'result'] } },
   { name: 'ask_user', run: (a, { chat }) => askUser(chat, a), description: 'Ask the user something you cannot go on without. The work stops until they answer.',
     parameters: { type: 'object', properties: { question: { type: 'string' } }, required: ['question'] } },
 ];
@@ -341,4 +401,4 @@ const brief = (g) => (g ? { state: g.state, done: g.steps.length - left(g).lengt
 // for the screen with all goals (autogoals.js, renderer/goalboard.js)
 const sum = (g) => { const at = next(g), s = g.steps[at]; return { state: g.state, why: g.why || '', ask: one(g.ask), error: one(g.error), text: one(g.text), done: g.steps.length - left(g).length, of: g.steps.length, at, now: s ? one(s.text, 200) : '', proof: s?.tries ? one(s.proof, 200) : '', unchecked: g.steps.some((x) => x.state === 'done' && !x.checked), perMin: g.perMin, limitMin: g.limitMin, spentMs: g.spentMs, retryAt: g.retryAt || 0, from: g.auto?.from || '', changed: !!g.turns?.length && !g.undone }; };
 
-module.exports = { sum, start, active, pause, halt, resume, reset, stale, failed, permits, needs, note, ending, claims, aside, tick, circles, ring, act, shorter, overthought, worked, tools, allowance, brief, planText, outward, drives, within, RULES, ALONE, MINUTES, _check: check };
+module.exports = { sum, title, unring, start, active, pause, halt, resume, reset, stale, failed, permits, needs, note, ending, claims, aside, tick, circles, ring, act, shorter, overthought, worked, tools, allowance, brief, planText, outward, drives, within, RULES, ALONE, MINUTES, _check: check };
