@@ -83,14 +83,18 @@ function systemPrompt(chat, settings, reg, canTools, sources, proj) {
   return parts.join('\n\n');
 }
 
+// Commands are kept from what comes from the phone, unless the user has allowed them there. Not told so, qwen4 “verified” with its Coder that there is no shell on this
+// PC and asked for one to be installed, in a chat that had run commands the night before. It stays with the message, so that what was read before stays the same
+const NO_SHELL = '\n\n(Note from A. I. Studio: this came from the user’s phone, and commands are switched off for the phone. So neither you nor your helpers have the Shell connector for this message, and there is no need to try. It is there on the PC, and nothing has to be installed. If commands are needed, do what goes without them and tell the user their two ways: write the same in this chat on the PC, or switch on “Let the phone run Shell commands” there, under Settings → Phone access.)';
 // Attached files are shown to the model as fenced blocks after the user's own words.
 // tools: some are offered. Then many models would look on the disk for a file that is right there, or have a picture they can see described by another model, so they are told
 function userText(m, tools = false) {
   const ok = (m.files || []).filter((f) => f.text);
   const had = (m.brief ? wants.told(m.brief) : '') + (m.routine ? require('./routines').told(m.routine) : '') + (m.recipe ? require('./recipes').told(m.recipe) : ''); // what was settled before the start (wants.js), the way it was done before (routines.js), and what helped with similar goals (recipes.js)
-  if (!ok.length) return (m.content || '') + had;
+  const barred = m.noShell ? NO_SHELL : '';
+  if (!ok.length) return (m.content || '') + had + barred;
   const blocks = ok.map((f) => `--- File: ${f.name}${f.truncated ? ' (truncated)' : ''} ---\n${f.text}\n--- End of ${f.name} ---${f.sums || ''}`).join('\n\n');
-  return (m.content ? m.content + '\n\n' : 'The user attached these files:\n\n') + (tools ? '(Note from A. I. Studio: the text of the attached files follows. No tool is needed to read them.)\n\n' : '') + blocks + had;
+  return (m.content ? m.content + '\n\n' : 'The user attached these files:\n\n') + (tools ? '(Note from A. I. Studio: the text of the attached files follows. No tool is needed to read them.)\n\n' : '') + blocks + had + barred;
 }
 
 // Older versions described past pictures to models as this line, and some models copied it instead of making anything.
@@ -377,6 +381,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
     const said = chat.messages.filter((m) => m.role === 'user');
     const only = helper ? helpers.only(helper) : backends.owns(chat.model) ? (c) => goals.needs(chat, c) || wantsConnector(c, said, tools.toolNames(c)) : undefined;
     reg = await tools.build({ chat, warn: (text) => emit({ type: 'notice', text }), only, without });
+    { const q = said.at(-1), sh = without?.includes('shell') && !(chat.toolsOff || []).includes('shell') && tools.allConnectors().find((c) => c.id === 'shell'), would = !!sh && (helper ? helper.tools.includes('shell') : goals.needs(chat, sh) || (sh.enabled && wantsConnector(sh, said, []))); if (q && would !== !!q.noShell) { if (would) q.noShell = true; else delete q.noShell; } }
     if (helper) reg = helpers.trim(reg, helper);
     const more = helper || unattended ? [] : [...(chat.goal ? goals.tools(chat) : []), ...((chat.goal && !chat.trial) || said.some((m) => helpers.named(m.content)) ? [{ def: helpers.tool(), entry: helpers.entry() }] : [])];
     for (const t of more) { reg.defs.push({ type: 'function', function: t.def }); reg.byName[t.def.name] = t.entry; }

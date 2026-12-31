@@ -62,8 +62,9 @@ module.exports = (d) => {
     // The request is read once before the goal begins: what has to be there in the end, what only the user can know, and what it will need (wants.js)
     'goal:ahead': async ({ key, text, folder, model, chatId, names }) => {
       const want = String(text || '').trim(); if (want.length < 3) throw new Error('Say what is to be reached.'); const chat = chatId ? store.getChat(chatId) : null, s = store.getSettings(), can = withWhat(), ac = new AbortController(), k = String(key || store.uid());
-      const use = model || (chat?.auto ? 'auto' : chat?.model) || s.defaultModel; await fits(use); asking.get(k)?.abort(); asking.set(k, ac); const slow = setTimeout(() => ac.abort(), 5 * 60e3);
+      const use = model || (chat?.auto ? 'auto' : chat?.model) || s.defaultModel; asking.get(k)?.abort(); asking.set(k, ac); const slow = setTimeout(() => ac.abort(), 5 * 60e3);
       try {
+        await fits(use); ac.signal.throwIfAborted(); // known from the first moment on: who pressed “Start without waiting” at once was not heard, and the goal had to wait behind a question for nobody
         const got = await wants.ahead({ ...wants.around({ project: folder ? path.resolve(String(folder)) : '', messages: [] }), text: want, names: (Array.isArray(names) ? names : []).map((n) => store.oneLine(n).slice(0, 120)), can, model: use }, { signal: ac.signal, ctx: d.room(chat) });
         return { points: wants.on() ? got.points : [], questions: got.questions, needs: got.needs.map((id) => can.find((c) => c.id === id)).map(({ id, name, on, free }) => ({ id, name, on, free: !!free })) };
       } finally { clearTimeout(slow); if (asking.get(k) === ac) asking.delete(k); }
