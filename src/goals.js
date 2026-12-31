@@ -2,13 +2,14 @@
 // chat (chat.goal), so nothing depends on what the model still remembers. The app looks after each step itself whether it is really
 // done, lets the model go on past the limits of a single reply, and also after a restart, and stops it when the time is up or when
 // it gets nowhere. What the model may do without asking is settled once, for this goal only.
-//   chat.goal = { id, msg, text, state, why, ask, steps: [{ text, state: 'open' | 'done', proof, checked, tries }], allow, … }
+//   chat.goal = { id, msg, text, state, why, ask, steps: [{ text, state: 'open' | 'done', proof, checked, tries, again }], allow, points, … }
+// points: what has to be there in the end, and answers: what the user said before the start, see wants.js. again: a step that the last look added
 // state: working | waiting (for the user's answer or a GPU job) | paused | done | stopped
 // What changes during the work stands at the end of what the model reads, never at the top: a changed word up there, and Colibri
 // would read the whole chat again before every step (see setClock in agent.js).
 'use strict';
 const fs = require('fs'), path = require('path');
-const store = require('./store'), shellpolicy = require('./shellpolicy'), audit = require('./audit');
+const store = require('./store'), shellpolicy = require('./shellpolicy'), audit = require('./audit'), wants = require('./wants');
 
 const MAX_PLAN = 20;          // steps a plan can have
 const FAR = 8;                // after so many tool results without the plan it is told again
@@ -30,15 +31,21 @@ function allowance(a = {}) {
   return { files: !!a.files, shell: !!a.shell, tools: [...new Set(ids.map(String))].filter((id) => id && !['files', 'shell', 'social'].includes(id)).slice(0, 40) };
 }
 const minutes = (v) => Math.max(5, Math.min(24 * 60, Math.round(Number(v)) || 60));
-function start(chat, { text, msg, minutes: m, allow }) {
+function start(chat, { text, msg, minutes: m, allow, points, answers }) {
   const now = Date.now();
   chat.goal = { id: store.uid(), msg, text: String(text).trim(), state: 'working', why: '', steps: [], allow: allowance(allow), limitMin: minutes(m), perMin: minutes(m), spentMs: 0, started: now, mark: now, calls: 0, quiet: 0, errors: 0, resumes: 0, turns: [] };
+  if (points) chat.goal.points = points.map((t) => ({ text: t.text || t, is: '', why: '' })); if (answers) chat.goal.answers = answers;
   return chat.goal;
 }
 // What a goal is called: its first sentence if that is short enough, otherwise as many whole words as fit
 const title = (text) => { const t = String(text).replace(/\s+/g, ' ').trim(), first = /^.{11,59}?[.!?](?=\s+[A-ZÀ-Þ0-9])/.exec(t)?.[0]; if (t.length <= 60) return t; return first || t.slice(0, 60).replace(/\s+\S*$/, '').replace(/[\s,;:.(–-]+$/, '') + '…'; };
 function halt(chat, state, why, more = {}) { const g = chat.goal; if (!g) return null; Object.assign(g, { state, why, ask: '', retryAt: 0, ended: Date.now() }, more); return g; }
-const pause = (chat, why, more) => halt(chat, 'paused', why, more);
+// Only what the last look found missing is open: the work itself was finished before
+const extra = (g) => !!g?.looked && !!left(g).length && left(g).every((s) => s.again);
+function pause(chat, why, more) {
+  const g = chat.goal; if (extra(g) && !['user', 'error'].includes(why)) { g.steps = g.steps.filter((s) => s.state === 'done'); return halt(chat, 'done', ''); } // it got nowhere with that. The points say what is missing
+  return halt(chat, 'paused', why, more);
+}
 // by: 'user' (Continue was pressed, or the question was answered) | 'app' (after a restart, an error or a GPU job)
 function resume(chat, by = 'user') {
   const g = chat.goal; if (!g || g.state === 'done') return null;
@@ -47,11 +54,17 @@ function resume(chat, by = 'user') {
   Object.assign(g, { state: 'working', why: '', ask: '', retryAt: 0, ended: 0, quiet: 0, long: 0, tell: true });
   return g;
 }
+// It is over, and the user wants what the last look found missing to be worked on again
+const PUT = (p) => ({ text: one(`Put right: ${p.text}`, 300), state: 'open', again: true, ...(p.why ? { proof: one(p.why) } : {}) });
+function more(chat) {
+  const g = chat.goal, l = wants.missing(g); if (g?.state !== 'done' || !l.length) return null;
+  g.steps.push(...l.slice(0, 6).map(PUT)); g.looked.n = 1; g.limitMin = Math.ceil(g.spentMs / 60000) + g.perMin; return halt(chat, 'paused', 'user');
+}
 // The question it came from was asked anew, or is not in the chat any more
 function reset(chat) {
   const g = chat.goal; if (!g) return;
   if (!chat.messages.some((m) => m.id === g.msg)) { delete chat.goal; return; }
-  if (chat.messages.findLast((m) => m.role === 'user')?.id === g.msg) { const was = { turns: g.turns, id: g.id, ...(g.auto ? { auto: g.auto } : {}) }; start(chat, { text: g.text, msg: g.msg, minutes: g.perMin, allow: g.allow }); Object.assign(chat.goal, was); }
+  if (chat.messages.findLast((m) => m.role === 'user')?.id === g.msg) { const was = { turns: g.turns, id: g.id, ...(g.auto ? { auto: g.auto } : {}), ...(g.routine ? { routine: g.routine, steps: g.steps.filter((s) => !s.again).map((s) => ({ text: s.text, state: 'open' })) } : {}) }; start(chat, { text: g.text, msg: g.msg, minutes: g.perMin, allow: g.allow, points: g.points, answers: g.answers }); Object.assign(chat.goal, was); }
 }
 // after the app was closed or crashed: '' when it can go on, otherwise why it waits for the user
 const stale = (g, now = Date.now()) => ((g.resumes || 0) >= 3 ? 'crash' : now - (g.seen || g.started) > DAY ? 'old' : '');
@@ -107,6 +120,7 @@ const RULES = `This chat works on a goal. The user is not watching, so keep goin
 5. Ask with goal__ask_user only if you cannot go on without the user: it stops the work until they answer.
 6. When all steps are done, answer with a short report: what is there now, where it is, and what could not be checked.`;
 const ALONE = '\n7. This goal was started by a schedule or by a new file, and the user may be away for hours. Decide small things yourself and name them in your report instead of asking.';
+const AWAY = '\n7. The user was asked before the start and is away now, maybe for hours. Decide small things yourself and name them in your report instead of asking.';
 const line = (s, i, now) => `${i + 1}. [${s.state === 'done' ? 'done' : i === now ? 'now' : 'open'}] ${s.text}${s.state === 'done' && s.proof ? ` (${one(s.proof, 120)})` : ''}`;
 const planText = (g) => { const now = next(g); return `Plan, ${g.steps.length - left(g).length} of ${g.steps.length} steps done:\n${g.steps.map((s, i) => line(s, i, now)).join('\n')}`; };
 const minutesLeft = (g) => Math.max(0, Math.round((g.limitMin * 60000 - g.spentMs) / 60000));
@@ -117,24 +131,35 @@ function note(chat) {
   const g = active(chat); if (!g) return '';
   const res = chat.messages.filter((m) => m.role === 'tool'), at = res.findLastIndex((m) => /^goal__/.test(m.name || '')), since = res.length - 1 - at, tell = g.tell; g.tell = false;
   const cut = chat.summary?.next ? chat.messages.findIndex((m) => m.id === chat.summary.next) : -1, gone = cut >= 0 && at >= 0 && chat.messages.indexOf(res[at]) < cut; // left out with the older part of the chat
-  if (!g.steps.length) return tell && res.length ? say(`go on with the goal: “${one(g.text, 1500)}”. There is no plan yet, so call goal__set_plan first.`) : g.calls >= 3 ? say('you are working without a plan. Call goal__set_plan now, with the steps that are left.') : '';
+  if (!g.steps.length) return tell && res.length ? say(`go on with the goal: “${one(wants.whole(g), 1800)}”. There is no plan yet, so call goal__set_plan first.`) : g.calls >= 3 ? say('you are working without a plan. Call goal__set_plan now, with the steps that are left.') : '';
   if (!tell && !gone && since < FAR) return '';
   const slow = g.calls >= SLOW[0] ? ` You have been on this step for ${g.calls} calls. If it is finished, call goal__step_done. If something is in the way, try another way, change the plan, or ask the user.` : '';
   const now = next(g), shut = tell ? require('./programs').lost(g.id) : [];
-  return say(`${tell ? 'the work goes on. ' : ''}${shut.length ? `What you had started was closed with the app: ${shut.join(', ')}. Start it again with start_program if you need it. ` : ''}The goal is: “${one(g.text, 1500)}”.\n${planText(g)}\n${now < 0 ? 'All steps are done. Write the report.' : `Go on with step ${now + 1}. About ${minutesLeft(g)} minutes are left.${slow}`}`);
+  return say(`${tell ? 'the work goes on. ' : ''}${shut.length ? `What you had started was closed with the app: ${shut.join(', ')}. Start it again with start_program if you need it. ` : ''}The goal is: “${one(wants.whole(g), 1800)}”.\n${planText(g)}\n${now < 0 ? 'All steps are done. Write the report.' : `Go on with step ${now + 1}. About ${minutesLeft(g)} minutes are left.${slow}`}`);
 }
 
 // The model ended its answer without calling a tool. Returns what to tell it so that it goes on, '' when it is over for now
 // asks: the answer ends with a question to the user. silent: it said nothing at all
 function ending(chat, text, { asks = false } = {}) {
   const g = active(chat); if (!g) return '';
-  if (g.steps.length && !left(g).length) { if (!String(text || '').trim() && !g.asked) { g.asked = true; return say('all steps are done. Now answer me with a short report: what is there now, where it is, and what could not be checked.'); } halt(chat, 'done', ''); return ''; }
+  if (g.steps.length && !left(g).length) { const row = require('./goallist').unfilled(chat); if (row) return say(row); if (!String(text || '').trim() && !g.asked) { g.asked = true; return say('all steps are done. Now answer me with a short report: what is there now, where it is, and what could not be checked.'); } halt(chat, 'done', ''); return ''; }
   if (asks) { halt(chat, 'waiting', 'ask', { ask: one(lastQuestion(text), 400) }); return ''; }
   g.quiet = (g.quiet || 0) + 1;
   if (g.quiet > QUIET || (!g.steps.length && g.quiet > 2)) { pause(chat, g.steps.length ? 'quiet' : 'plan'); return ''; }
   if (!g.steps.length) return say('there is no plan yet. Call goal__set_plan now with the steps that lead to the goal, then begin with the first one. Do not answer with words alone.');
   const i = next(g), open = left(g), far = g.steps.length;
   return say(`the goal is not reached yet, ${open.length} step${open.length > 1 ? 's are' : ' is'} open. Go on with step ${i + 1} now: “${one(g.steps[i].text)}”. Call a tool for it. If it is finished already, call goal__step_done and name what shows it.${open.length > 1 ? ` If one check shows that all of them are finished, call it once with step ${i + 1} and to ${far}.` : ''} If you cannot go on without the user, call goal__ask_user.`);
+}
+// Everything is ticked off, so somebody else looks now whether it is what was asked for. Who says twice that the points of the last look are done too is believed: it is looked at once more anyway
+function finished(chat) {
+  const g = active(chat); if (!g || !g.steps.length) return false; if (extra(g) && g.quiet >= 1) { for (const s of left(g)) Object.assign(s, { state: 'done', proof: 'According to the model', checked: false }); g.quiet = 0; }
+  return !left(g).length && !require('./goallist').missing(chat).slice(0, (g.unfilled || 0) < 2 ? 99 : 0).length;
+}
+// After that look: what is missing becomes new steps. '' when nothing is, or when it went back often enough
+function sendBack(chat) {
+  const g = active(chat), l = wants.missing(g); if (!g || !l.length || g.looked.n > wants.ROUNDS || minutesLeft(g) < 2) return '';
+  g.steps.push(...l.slice(0, 6).map(PUT)); Object.assign(g, { calls: 0, quiet: 0, asked: false, mark: Date.now() });
+  return say(`somebody who did not do the work has compared the result with what I asked for. This is not there yet:\n${l.map((p) => `- ${p.text} ${p.why}`).join('\n')}\nThese are new steps:\n${planText(g)}\nDo them now and call goal__step_done for each. If one of them is there after all, call goal__step_done and name what shows it. Then write the whole report again, because I only read the last one.`);
 }
 // It says that it is finished, and only the steps are not ticked off: for that it need not think everything through once more
 const claims = (chat, text) => !!chat.goal?.calls && /\b(done|finished|completed?|fixed|pass(?:es|ed)?|ready|success\w*|works|working)\b/i.test(String(text || ''));
@@ -311,12 +336,15 @@ function setPlan(chat, args) {
   if (!g.sited && g.allow?.tools?.includes('browse') && !g.allow.shell && ON_SITE.test(g.text) && !SCRIPT.test(g.text) && fresh.some((t) => SCRIPT.test(t))) { g.sited = true;
     throw new Error('This plan was not taken. For this goal the user allowed Websites, but no commands, so a script could not run. Use the website yourself: browse__open_site opens it, browse__read_page reads it, with “pages” several pages in one go. Then write what you found into the file with the files tools. Give the steps that way.'); }
   const old = new Map(g.steps.map((s) => [flat(s.text), s]));
-  g.steps = [...done, ...fresh.map((text) => old.get(flat(text)) || { text, state: 'open' })];
+  g.steps = [...done, ...fresh.map((text) => old.get(flat(text)) || { text, state: 'open', ...(g.looked ? { again: true } : {}) })];
   return `${planText(g)}\n\nBegin with step ${next(g) + 1} now.`;
 }
 // a step that only finds something out: there a command may well end with an error, as when the tests are run to see what is wrong
 const LOOKS = /\b(see|find|look|read|identify|understand|reproduce|inspect|analy[sz]e|review|investigate|determine|diagnose|current|which|what|why)\b/i;
 // a step that only checks: that something was written meanwhile does not show that the check was made
+// “Extract the name”, “report the result”: what was read before is thought about or told. There is nothing to look at, and being sent back for it took a small model half a minute each time
+const THINKS = /^\W*(?:finally,?\s+|then\s+)?(?:extract|identify|determine|understand|note|pick|choose|decide|calculate|compute|count|sum up|report|tell|answer|summari[sz]e|explain)\b(?!.*(?:\binto\b|\.[a-z][a-z0-9]{1,4}\b))/i;
+const looked = (chat, g) => chat.messages.slice(Math.max(0, chat.messages.findIndex((m) => m.id === g.msg))).some((m) => m.role === 'tool' && m.status === 'done' && !/^goal__/.test(m.name || ''));
 const CHECKS = /^\s*(?:finally,?\s+|then\s+)?(?:double-?\s?check|re-?check|check|verify|validate|confirm|compare|proofread|make sure|ensure|test)\b/i;
 // what it started is closed with the goal, so the report must not say that it still runs
 const shut = (chat, g) => { const l = require('./programs').list(chat.id).filter((r) => r.state === 'running' && (r.goal || g.id) === g.id).map((r) => r.name); return l.length ? ` ${l.join(', ')} ${l.length > 1 ? 'are' : 'is'} closed as soon as this goal is over: do not write that ${l.length > 1 ? 'they are' : 'it is'} still running, but how the user can start ${l.length > 1 ? 'them' : 'it'}.` : ''; };
@@ -353,12 +381,15 @@ async function stepDone(chat, args, ctx) {
   }
   else if (all.length === 1 && (own = named(g, s))) got = { ok: true, says: own };
   else if (all.length === 1 && (own = kept(chat, g, s))) got = { ok: true, says: own };
+  else if (all.length === 1 && g.filled) got = { ok: true, says: `${g.filled} is in the table`, own: true }; // the row of a list (goallist.js) was filled in for it
+  else if (all.length > 1 && (own = all.map((x) => named(g, x) || found(chat, g, x))).every(Boolean)) got = { ok: true, says: [...new Set(own.map((x, i) => (named(g, all[i]) ? x : `read: ${x}`)))].join('; '), own: true };
   else if (all.length > 1) throw new Error('Several steps at once need something that shows all of them: name a “command”, a “file” or a “page”. Otherwise call it for one step after the other.');
   else {
     const files = CHECKS.test(s.text) ? [] : made(g); // named nothing, but something was written: that can be looked at all the same
     if (files.length) { const names = files.slice(0, 3).map((f) => path.basename(f)).join(', '); got = { ok: true, says: `${names}${files.length > 3 ? ` and ${files.length - 3} more` : ''} ${files.length > 1 ? 'were' : 'was'} written` }; }
     else if (all.length === 1 && said.length > 9 && (own = found(chat, g, s))) got = { ok: true, says: `${said} (read: ${own})`, own: true };
     else if (all.length === 1 && said.length > 9 && !SENDS.test(s.text) && (own = pressed(chat, g).length && require('./browse').site(chat.id))) got = { ok: true, says: `${said} (on ${own})`, own: true };
+    else if (all.length === 1 && said.length > 9 && THINKS.test(s.text) && !MAKES.test(s.text) && looked(chat, g)) got = { ok: true, says: said, own: true };
     else if (!s.asked) { s.asked = true; throw new Error('Name what shows that this step is done: “file” (one you made), “command” (one that only works if the step worked) or “page”. Only if there is really nothing to look at, such as when you found something out, call it again with what you found in “result”.'); }
     else if (!said) throw new Error('Say in “result” what came of this step.');
     else got = { ok: true, says: said, own: true }; // nobody but the model says so, and the user is shown that
@@ -368,19 +399,22 @@ async function stepDone(chat, args, ctx) {
     const saw = await look(chat, s, all, given, got, ctx); if (saw?.wait) { s.proof = ''; return { text: `Step ${n} is still open. ${saw.text}`, images: saw.images, shot: true }; }
     if (saw?.ok) got = { ...got, own: got.own && saw.bad, says: `${got.says.replace(/\.$/, '')}, ${got.says.includes(saw.name) ? '' : saw.name + ': '}${saw.says}` }; else if (saw) { got = saw; images = saw.images; }
   }
-  if (!got.ok) {
+  if (got.ok) delete g.filled; else {
     s.tries = (s.tries || 0) + 1; s.proof = one(got.says, 300); if (given.command || given.page) s.broke = one(given.command || given.page, 80);
     const only = s.broke && LOOKS.test(s.text) && !left(g).every((x) => all.includes(x)) ? '\n\nIf this step was only to find out what is wrong, call goal__step_done again without a command, and say in “result” what you found.' : '';
     if (s.tries >= TRIES[1]) pause(chat, 'check');
     throw Object.assign(new Error(`The check did not pass, so step ${n} is still open. ${got.says}${s.tries >= TRIES[0] ? '\n\nThis is failed check number ' + s.tries + ' for this step. Try another way, change the plan, or ask the user with goal__ask_user.' : only || '\n\nPut it right, then call goal__step_done again.'}`), { images });
   }
+  // Whoever reads two files, writes the third and ticks off only that: the app saw the reading too. gemma4 needed two minutes to go back for such steps. Only where the step names the file
+  const also = g.steps.slice(0, n - 1).filter((x) => x.state !== 'done' && !x.broke && !x.again && /[\w-]+\.[a-z][a-z0-9]{1,4}\b/i.test(x.text)).map((x) => [x, found(chat, g, x)]).filter(([, f]) => f); for (const [x, f] of also) Object.assign(x, { state: 'done', proof: `Read: ${f}`, checked: false, ts: Date.now() });
   for (const x of all) { Object.assign(x, { state: 'done', proof: one(got.says, 300), checked: !got.own, ts: Date.now() }); delete x.asked; delete x.tries; delete x.broke; delete x.look; if (said && !got.own) x.said = said; }
   Object.assign(g, { mark: Date.now(), calls: 0, resumes: 0 });
-  return `${all.length > 1 ? `Steps ${n} to ${to} are` : `Step ${n} is`} done${got.own ? ' (not checked by the app)' : `: ${got.says}`}.\n\n${planText(g)}\n\n${next(g) < 0 ? 'All steps are done. Now answer the user with a short report: what is there now, where it is, and what could not be checked.' + shut(chat, g) : `Go on with step ${next(g) + 1} now.`}`;
+  return `${all.length > 1 ? `Steps ${n} to ${to} are` : `Step ${n} is`} done${got.own ? ' (not checked by the app)' : `: ${got.says}`}.${also.length ? ` So ${also.length > 1 ? 'are' : 'is'} step ${also.map(([x]) => g.steps.indexOf(x) + 1).join(' and ')}: the app saw what was read.` : ''}\n\n${planText(g)}\n\n${next(g) < 0 ? 'All steps are done. Now answer the user with a short report: what is there now, where it is, and what could not be checked.' + shut(chat, g) : `Go on with step ${next(g) + 1} now.${require('./routines').next(chat)}`}`;
 }
 function askUser(chat, args) {
   const g = active(chat); if (!g) return OVER;
   const q = String(args.question || args.text || '').trim(); if (!q) throw new Error('Say in “question” what you need to know.'); const own = require('./browse').secret(chat.id, q); if (own) throw new Error(own);
+  if (g.answers && !g.urged) { g.urged = true; return 'Not asked yet: the user answered your questions before the start and is away now. If you can decide it yourself, do that, and name it in your report. Only if nothing at all can be done without the answer, call goal__ask_user again.'; }
   halt(chat, 'waiting', 'ask', { ask: one(q, 400) });
   return { text: 'The user was asked. The work goes on when they answer.', says: q };
 }
@@ -393,12 +427,12 @@ const TOOLS = [
     parameters: { type: 'object', properties: { question: { type: 'string' } }, required: ['question'] } },
 ];
 // for the list of tools of this chat. They stay in it when the goal is over, because a changed list means reading the whole chat again
-const tools = () => TOOLS.map((t) => ({ def: { name: 'goal__' + t.name, description: t.description, parameters: t.parameters }, entry: { connectorId: 'goal', connectorName: 'Goal', tool: t.name, risk: 'read', approval: 'auto', run: t.run } }));
+const tools = (chat) => [...TOOLS, require('./goallist').tool(chat)].filter(Boolean).map((t) => ({ def: { name: 'goal__' + t.name, description: t.description, parameters: t.parameters }, entry: { connectorId: 'goal', connectorName: 'Goal', tool: t.name, risk: 'read', approval: 'auto', run: t.run } }));
 
 // for the lists of chats
 const brief = (g) => (g ? { state: g.state, done: g.steps.length - left(g).length, of: g.steps.length, ...(g.auto ? { auto: g.auto.of, why: g.why } : {}) } : undefined);
 
 // for the screen with all goals (autogoals.js, renderer/goalboard.js)
-const sum = (g) => { const at = next(g), s = g.steps[at]; return { state: g.state, why: g.why || '', ask: one(g.ask), error: one(g.error), text: one(g.text), done: g.steps.length - left(g).length, of: g.steps.length, at, now: s ? one(s.text, 200) : '', proof: s?.tries ? one(s.proof, 200) : '', unchecked: g.steps.some((x) => x.state === 'done' && !x.checked), perMin: g.perMin, limitMin: g.limitMin, spentMs: g.spentMs, retryAt: g.retryAt || 0, from: g.auto?.from || '', changed: !!g.turns?.length && !g.undone }; };
+const sum = (g) => { const at = next(g), s = g.steps[at]; return { state: g.state, why: g.why || '', ask: one(g.ask), error: one(g.error), text: one(g.text), done: g.steps.length - left(g).length, of: g.steps.length, at, now: s ? one(s.text, 200) : '', proof: s?.tries ? one(s.proof, 200) : '', unchecked: g.steps.some((x) => x.state === 'done' && !x.checked), lacks: g.state === 'done' ? wants.missing(g).length : 0, perMin: g.perMin, limitMin: g.limitMin, spentMs: g.spentMs, retryAt: g.retryAt || 0, from: g.auto?.from || '', changed: !!g.turns?.length && !g.undone }; };
 
-module.exports = { sum, title, unring, start, active, pause, halt, resume, reset, stale, failed, permits, needs, note, ending, claims, aside, tick, circles, ring, act, shorter, overthought, worked, tools, allowance, brief, planText, outward, drives, within, RULES, ALONE, MINUTES, _check: check };
+module.exports = { sum, title, unring, start, active, pause, halt, more, resume, reset, stale, failed, permits, needs, note, ending, finished, sendBack, claims, aside, tick, circles, ring, act, shorter, overthought, worked, tools, allowance, brief, planText, outward, drives, within, RULES, ALONE, AWAY, MINUTES, _check: check };

@@ -137,14 +137,27 @@ function cells(b, xml) {
   return out;
 }
 const shown = (x, look, old) => (x.none ? '(Excel works this out)' : typeof x.v === 'number' ? (look === 'd' && x.v >= 0 && x.v < 2958466 ? when(x.v, old) : look === '%' ? tidy(x.v * 100) + '%' : tidy(x.v)) : typeof x.v === 'boolean' ? (x.v ? 'TRUE' : 'FALSE') : String(x.v).replace(/\s*\r?\n\s*/g, ' / ').trim());
-// the whole file as text, each row with its number and each column with its letter
-async function text(buf) {
-  const b = await open(buf), out = []; let hold = 0;
+// opened, with the cells of every sheet
+async function book(buf) {
+  const b = await open(buf);
   // a formula that no program has worked out yet, as in files a script has made: it is worked out here
   const book = { names: b.sheets.map((s) => s.name), cells: {} }; for (const s of b.sheets) book.cells[s.name] = cells(b, await part(b.zip, s.file));
   if (b.sheets.some((s) => [...book.cells[s.name].values()].some((x) => x.none))) { const solve = solver(book); for (const s of b.sheets) for (const [ref, x] of book.cells[s.name]) if (x.none) { const got = solve(s.name, ref); if (!got.unknown) { x.got = got.bad || got.v; } } for (const s of b.sheets) for (const x of book.cells[s.name].values()) if ('got' in x) { x.v = x.got; x.none = undefined; } }
+  return { b, book };
+}
+// each sheet as rows of cells, all from the same column on: [{ name, hidden, rows: [{ n: the number of the row, cells: [text] }] }]
+async function rows(buf) {
+  const { b, book: k } = await book(buf);
+  return b.sheets.map((s) => {
+    const all = [...k.cells[s.name].values()].filter((x) => x.v !== '' || x.f !== undefined), lo = all.reduce((a, x) => Math.min(a, x.c), Infinity), by = Map.groupBy(all, (x) => x.r);
+    return { name: s.name, hidden: s.hidden, rows: [...by].sort((a, c) => a[0] - c[0]).map(([r, xs]) => { const cells = []; for (const x of xs) if (x.c - lo < 60) cells[x.c - lo] = x.none ? '' : shown(x, b.looks[x.s], b.old); return { n: r + 1, cells: Array.from(cells, (c) => c ?? '') }; }) };
+  });
+}
+// the whole file as text, each row with its number and each column with its letter
+async function text(buf) {
+  const { b, book: k } = await book(buf), out = []; let hold = 0;
   for (const s of b.sheets) {
-    const all = [...book.cells[s.name].values()].filter((x) => x.v !== '' || x.f !== undefined), rows = Map.groupBy(all, (x) => x.r);
+    const all = [...k.cells[s.name].values()].filter((x) => x.v !== '' || x.f !== undefined), rows = Map.groupBy(all, (x) => x.r);
     if (!all.length) { out.push(`Sheet “${s.name}”: empty`); continue; }
     const cs = all.map((x) => x.c), lo = cs.reduce((a, c) => Math.min(a, c)), hi = Math.min(lo + 60, cs.reduce((a, c) => Math.max(a, c))), lines = [`Sheet “${s.name}”${s.hidden ? ' (hidden)' : ''}, ${rows.size} row${rows.size > 1 ? 's' : ''}:`, ['', ...Array.from({ length: hi - lo + 1 }, (_, i) => letters(lo + i))].join(' | ').trimStart()];
     for (const [r, xs] of [...rows].sort((a, c) => a[0] - c[0])) { const by = new Map(xs.map((x) => [x.c, x])); let line = String(r + 1); const last = Math.min(hi, xs.reduce((a, x) => Math.max(a, x.c), lo)); for (let c = lo; c <= last; c++) line += ' | ' + (by.has(c) ? shown(by.get(c), b.looks[by.get(c).s], b.old) : ''); lines.push(line); hold += line.length; if (hold > 3e6) { lines.push('…(the rest of this file is left out: it is very long)'); break; } }
@@ -247,4 +260,4 @@ async function change(buf, set) {
   return { buf: await b.zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }), says: [`${n} cell${n > 1 ? 's' : ''} changed.`, told(forms)].filter(Boolean).join('\n') };
 }
 
-module.exports = { text, make, change, unzip, part, esc, plain, attr, inner, CORE, MADE, meaning, _solver: solver, _moved: moved, _tables: tables, _kind: kind };
+module.exports = { text, rows, make, change, unzip, part, esc, plain, attr, inner, CORE, MADE, meaning, _solver: solver, _moved: moved, _tables: tables, _kind: kind };

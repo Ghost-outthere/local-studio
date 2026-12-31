@@ -44,7 +44,7 @@ function take(text, ids) {
 const told = (l) => (l?.length ? `\n\n(Note from A. I. Studio: this helped with similar jobs before, and the user has kept it. What is asked for above comes first.\n${l.map((r) => `${r.name}:\n${r.text.map((x) => '- ' + x).join('\n')}`).join('\n')})` : '');
 
 // ---------- what the model writes when it is done ----------
-const wants = (chat) => { const g = chat.goal; return g?.state === 'done' && !g.learned && !chat.temp && g.steps.length > 1 && !(g.auto && chat.messages.find((m) => m.id === g.msg)?.recipe) && store.getSettings().goalRecipes !== false; };
+const wants = (chat) => { const g = chat.goal; return g?.state === 'done' && !g.learned && !g.routine && g.auto?.from !== 'list' && !chat.temp && g.steps.length > 1 && !(g.auto && chat.messages.find((m) => m.id === g.msg)?.recipe) && store.getSettings().goalRecipes !== false; };
 function ask(chat) {
   const had = chat.messages.find((m) => m.id === chat.goal.msg)?.recipe;
   return `(Note from A. I. Studio: the goal is reached, and the user has your report. One last thing, which is not for the user: write down what will help with the next job of this kind. Write no more than six short lines, only what you learned while doing it and could not have known before: which way or command worked here, what failed and why, what this user wants to have. Nothing that goes without saying, nothing about this one job such as its numbers, and no passwords or keys.${had ? ` You had these notes: ${had.map((r) => `${r.name}: ${r.text.join(' / ')}`).join(' // ')}. Write them anew, with what was wrong or missing put right.` : ''}
@@ -70,4 +70,4 @@ function keep(chat, change = {}) {
 }
 function drop(chat) { const l = chat?.goal?.learned; if (l) chat.goal.learned = { name: l.name, text: [], state: 'dropped' }; return chat?.goal; }
 
-module.exports = { list, save, remove, match, take, told, wants, ask, read, keep, drop, LINES, _like: (t, r) => like(words(t), r) };
+module.exports = { list, save, remove, match, take, told, wants, ask, read, keep, drop, LINES, SECRET, _like: (t, r) => like(words(t), r) };

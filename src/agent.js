@@ -13,7 +13,7 @@ const automodel = require('./automodel');
 const { namesConnector, wantsConnector, asksPlace } = require('./named');
 const { claims: toolClaims } = require('./claims');
 const album = require('./album');
-const goals = require('./goals'), changes = require('./changes'), helpers = require('./helpers'), recipes = require('./recipes');
+const goals = require('./goals'), changes = require('./changes'), helpers = require('./helpers'), recipes = require('./recipes'), wants = require('./wants');
 
 // How many times a model may use tools in one reply. A task that runs by itself gets fewer, as nobody watches it. A reply that only
 // repeats itself, or that a background GPU job waits for, also ends after the first few. Each time the chat says why (see pausedText in util.js).
@@ -70,7 +70,7 @@ function systemPrompt(chat, settings, reg, canTools, sources, proj) {
     parts.push('The user attached documents. Excerpts most relevant to their latest message are below. Answer from them directly and cite them like [1]; do not use web or other tools for what the excerpts already answer. If the answer is not in the excerpts, say so instead of guessing.' + '\n\n' +
       sources.map((s, i) => `[${i + 1}] ${s.name}\n${s.text}`).join('\n\n---\n\n'));
   }
-  if (canTools && chat.goal) parts.push(goals.RULES + (chat.goal.auto ? goals.ALONE : ''));
+  if (canTools && chat.goal) parts.push(goals.RULES + (chat.goal.auto ? goals.ALONE : chat.goal.answers ? goals.AWAY : ''));
   if (canTools && settings.gpuHandoff !== false && (reg.defs || []).some((d) => /run_gpu_job|start_gpu_job|generate_(image|video)/.test(d.function?.name || d.name || ''))) {
     parts.push(backends.owns(chat.model)
       ? 'The graphics card is shared between you (Colibri) and ComfyUI, and they cannot both fit in its memory. A. I. Studio switches them for you: when you call run_gpu_job, generate_image or generate_video it unloads you, runs the job on ComfyUI, closes ComfyUI, and reloads you before your next step (a minute or two). So never refuse a ComfyUI job because of memory, and never try to stop or start Colibri or ComfyUI yourself. Each switch costs time, so do the whole batch (every picture or clip of an episode) in one run_gpu_job command. For a batch that will take many minutes, use start_gpu_job instead: it returns at once, the job starts when your reply is over, and the user is told when it finishes.'
@@ -87,9 +87,9 @@ function systemPrompt(chat, settings, reg, canTools, sources, proj) {
 // tools: some are offered. Then many models would look on the disk for a file that is right there, or have a picture they can see described by another model, so they are told
 function userText(m, tools = false) {
   const ok = (m.files || []).filter((f) => f.text);
-  const had = m.recipe ? require('./recipes').told(m.recipe) : ''; // what helped with similar goals, see recipes.js
+  const had = (m.brief ? wants.told(m.brief) : '') + (m.routine ? require('./routines').told(m.routine) : '') + (m.recipe ? require('./recipes').told(m.recipe) : ''); // what was settled before the start (wants.js), the way it was done before (routines.js), and what helped with similar goals (recipes.js)
   if (!ok.length) return (m.content || '') + had;
-  const blocks = ok.map((f) => `--- File: ${f.name}${f.truncated ? ' (truncated)' : ''} ---\n${f.text}\n--- End of ${f.name} ---`).join('\n\n');
+  const blocks = ok.map((f) => `--- File: ${f.name}${f.truncated ? ' (truncated)' : ''} ---\n${f.text}\n--- End of ${f.name} ---${f.sums || ''}`).join('\n\n');
   return (m.content ? m.content + '\n\n' : 'The user attached these files:\n\n') + (tools ? '(Note from A. I. Studio: the text of the attached files follows. No tool is needed to read them.)\n\n' : '') + blocks + had;
 }
 
@@ -117,6 +117,13 @@ function unsaved(chat) {
   return name ? { name, instead } : null;
 }
 // Ends with a question about the task; “Is there anything else?” is none
+// “You have one new email from Ann. I'll read it for you.” and then nothing: gemma4 said what it would do next and ended there. Only
+// what it would do right now with a tool counts, in the last sentence, and no offer (“if you like”, “once you have…”)
+const SOON = /^(?:[*_>\s]*)(?:(?:ok(?:ay)?|sure|great|alright|all right|so|now|next|first|then)\b[,.!:]?\s+)?(?:now\s+)?(?:i['’]ll|i will|i['’]m going to|i am going to|let me|let['’]s)\s+(?:(?:now|first|just|quickly|also|then|go ahead and|go and)\s+)*(?:(read|open|check|look|search|fetch|find|get|list|load|pull|retrieve|scan|review|run|take a (?:closer )?look)|call|use|write|save|create|add|edit|send|draft|put|update|try)\b/i, NOT_YET = /\b(?:if|once|when|whenever|after|as soon as|until|unless|next time|later|tomorrow|from now on|let me know|tell me|would you|do you want|for example|e\.g\.)\b/i;
+function announces(text, used) {
+  const all = String(text || '').trim(), last = all.split(/\n+/).at(-1).split(/(?<=[.!?:…])\s+/).at(-1).trim(); // in a story or a long text somebody else may be speaking
+  const m = last.length < 220 && !/[?"”]$/.test(last) && !NOT_YET.test(last) && SOON.exec(last); return !!m && (used > 0 || (!!m[1] && all.length < 300)); // “I'll use metric units” promises nothing
+}
 const asksBack = (text) => /\?\s*$/.test(String(text || '').trimEnd().replace(/[^.!?\n]*\b(?:(?:any|some)thing else|any (?:other|further|more)|further)\b[^.!?\n]*\?$/i, ''));
 
 // About one time in 25 Colibri told what is in a file of the user's without opening it, whatever its instructions said. So the app says it,
@@ -371,7 +378,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
     const only = helper ? helpers.only(helper) : backends.owns(chat.model) ? (c) => goals.needs(chat, c) || wantsConnector(c, said, tools.toolNames(c)) : undefined;
     reg = await tools.build({ chat, warn: (text) => emit({ type: 'notice', text }), only, without });
     if (helper) reg = helpers.trim(reg, helper);
-    const more = helper || unattended ? [] : [...(chat.goal ? goals.tools() : []), ...((chat.goal && !chat.trial) || said.some((m) => helpers.named(m.content)) ? [{ def: helpers.tool(), entry: helpers.entry() }] : [])];
+    const more = helper || unattended ? [] : [...(chat.goal ? goals.tools(chat) : []), ...((chat.goal && !chat.trial) || said.some((m) => helpers.named(m.content)) ? [{ def: helpers.tool(), entry: helpers.entry() }] : [])];
     for (const t of more) { reg.defs.push({ type: 'function', function: t.def }); reg.byName[t.def.name] = t.entry; }
   };
   let partial = null, lesson = false; // lesson: the goal is reached, and the model writes down what it learned (recipes.js)
@@ -396,7 +403,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
     made = info?.vision ? await madePicture(chat) : null; let remind = '', held = null, about = null; // held: an answer that says a file was saved when it was not, or that a tool is missing that is there. It is shown only if nothing better comes
     const tried = new Set(); let heldFor = ''; // tried: the tools the model was told about in this reply
     let proj = tools.projectContext(chat, setClock(chat)); // both stay the same during a reply
-    const most = goal ? GOAL_STEPS : helper?.steps || (unattended ? FEW_STEPS : MAX_STEPS), seen = new Set(); let stale = 0, nudge = '', paused; // stale: steps in a row that brought nothing new
+    const most = goal ? GOAL_STEPS : helper?.steps || (unattended ? FEW_STEPS : MAX_STEPS), seen = new Set(); let stale = 0, nudge = '', paused, prodded = false; // stale: steps in a row that brought nothing new
     let mark = Date.now(), waited = 0, asking = 0; const ask = async (req) => { const from = asking = Date.now(); try { return await approve(req); } finally { waited += Date.now() - from; asking = 0; } }; // the time a goal has does not run while it waits for an OK
     // the time can also be up in the middle of a step
     clocked = () => Date.now() - mark - waited - (asking ? Date.now() - asking : 0);
@@ -423,14 +430,15 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
       if (t.fill) args = t.fill(args, chat); // what the question says and the model left out
       let w = null; if (decision !== 'deny' && t.weigh) { try { w = await t.weigh(args || {}, chat); } catch (e) { w = { no: String(e.message || e) }; } } // some calls can only be judged by what they are about to touch, see browse.js
       const no = w ? w.no || '' : decision !== 'deny' && t.check ? await t.check(args || {}, chat) : ''; // a call that would do harm goes back to the model before anybody is asked
-      if (w?.must && !no) { needsOk = true; decision = 'allow'; } // whatever was allowed for the chat, the goal or the schedule
+      const must = no || decision === 'deny' ? '' : w?.must || require('./mail').leaks(t, args || {}, chat); // the second: a chat that has read something from outside, see mail.js
+      if (must) { needsOk = true; decision = 'allow'; } // whatever was allowed for the chat, the goal or the schedule
       if (needsOk && !no) {
-        if (unattended) { decision = allowActions && !safe && !w?.must ? 'allow' : 'deny'; if (w?.must) return { decision, args, shown: w.shown, status: 'denied', result: `Denied: ${w.must} The user has to say yes to that each time, and nobody is there. Leave it, and say what is still to be done.` }; }
+        if (unattended) { decision = allowActions && !safe && !must ? 'allow' : 'deny'; if (must) return { decision, args, shown: w?.shown, status: 'denied', result: `Denied: ${must} The user has to say yes to that each time, and nobody is there. Leave it, and say what is still to be done.` }; }
         else {
           const same = `${name} ${JSON.stringify(w?.shown || args || {})}`; if (judged - (noes.get(same) ?? -99) < 12) { noes.set(same, judged); insists++; return { decision: 'deny', args, shown: w?.shown, status: 'denied', result: 'NOT CARRIED OUT. The user has already pressed “Deny” for exactly this, so it was not shown to them again. Nothing ran and nothing has changed. It is not a fault, and no other way will do. Make no more calls for it: tell the user what is done, that this was left out because they said no, and ask what they want instead.' }; }
           if ((nays.get(name) || 0) >= MOST_NAYS) { insists++; return { decision: 'deny', args, shown: w?.shown, status: 'denied', result: `NOT CARRIED OUT. The user has said no to ${MOST_NAYS} calls of this tool in a row, so this one was not shown to them. Nothing ran and nothing has changed. Take it as switched off until their next message.${instead(t, args) || ' Go on with your other tools, or tell the user what is done and what is left out, and ask what they want instead.'}` }; }
           insists = 0;
-          let picture; try { picture = t.shows?.(args || {}, chat) || undefined; } catch {} decision = await ask({ callId, name, connector: t.connectorName, tool: t.tool, args: w?.shown || args, risk: t.risk, key: t.key || `${t.connectorId}:${t.tool}`, ...(w?.must ? { each: true } : {}), why: safe && t.risk !== 'read' ? 'Safe mode is on, so every action asks first.' : w?.must || job?.why || pol.reason || '', goal: !!job?.why || !!w?.must, safe: safe && t.risk !== 'read', picture: w?.picture || picture }); if (decision === 'deny') { noes.set(same, judged); nays.set(name, (nays.get(name) || 0) + 1); } else nays.delete(name);
+          let picture; try { picture = t.shows?.(args || {}, chat) || undefined; } catch {} decision = await ask({ callId, name, connector: t.connectorName, tool: t.tool, args: w?.shown || args, risk: t.risk, key: t.key || `${t.connectorId}:${t.tool}`, ...(must ? { each: true } : {}), why: safe && t.risk !== 'read' ? 'Safe mode is on, so every action asks first.' : must || job?.why || pol.reason || '', goal: !!job?.why || !!must, safe: safe && t.risk !== 'read', picture: w?.picture || picture }); if (decision === 'deny') { noes.set(same, judged); nays.set(name, (nays.get(name) || 0) + 1); } else nays.delete(name);
         }
       }
       if (decision === 'deny') return { decision, args, shown: w?.shown, status: 'denied', result: note ? 'Denied by this chat\'s shell limits: ' + note : unattended ? (safe ? 'Denied: safe mode is on, so scheduled runs cannot take actions.' : 'Denied: this scheduled run is not allowed to take actions.') : 'NOT CARRIED OUT. The app shows such a call to the user first, and this time they pressed “Deny”: they said no. So nothing ran and nothing has changed, and there is no output. This is their decision, not a fault of the tool or of a website. Do not try the same thing again, and not in another way either: go on without it, or tell them what is done and what was left out, and ask what they want instead.' + instead(t, args) };
@@ -445,6 +453,20 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
       if (!d.result) { const r = await t.run({ ...d.args, seconds: 300 }, context(callId)); text = String(r?.text ?? r); }
       audit.record({ chatId: chat.from || chat.id, chatTitle: chat.title, model: chat.model, unattended, connector: t.connectorName, tool: t.tool, risk: t.risk, decision: d.decision, status, args: d.args, result: text, project: chat.project });
       return d.result ? { no: d.result } : { text };
+    };
+    // Before the first word it is written down what has to be there in the end, when nobody did so in the goal window. It goes below the request and stays there
+    const other = () => ({ signal, seat, ctx: context.room || (backends.owns(chat.model) ? info?.ctx || 8192 : roomForTools(Math.min(chat.numCtx || settings.numCtx || 8192, info?.ctx || 1e9), reg.defs.length ? estTokens(JSON.stringify(reg.defs)) : 0, estTokens(systemPrompt(chat, settings, reg, canTools, sources, proj)), info?.ctx)), notice: (text) => emit({ type: 'notice', text }) }); // the same window as the chat's own steps, or Ollama would load the model anew for it
+    if (goal && !goal.points && !chat.trial && canTools && wants.on()) {
+      emit({ type: 'status', text: 'Writing down what has to be there in the end…' }); const m = chat.messages.find((x) => x.id === goal.msg);
+      try { goal.points = (await wants.list({ ...wants.around(chat), model: chat.model }, other())).map((text) => ({ text, is: '', why: '' })); } catch (e) { if (signal.aborted) throw e; goal.points = []; }
+      if (m && goal.points.length && !chat.messages.some((x) => x.role === 'assistant' && x.ts > m.ts)) m.brief = { ...m.brief, points: goal.points.map((p) => p.text) }; emit({ type: 'status', text: '' }); told();
+    }
+    // The work is over: a fresh look compares it with what was asked for (wants.js). Returns what goes back to the model, '' when nothing does
+    const lastLook = async (text) => {
+      if (!goal || chat.trial || !wants.on() || !goal.points?.length || !(text.trim() || goal.asked) || !goals.finished(chat)) return '';
+      emit({ type: 'status', text: 'Somebody else compares the result with what you asked for…' });
+      try { await wants.judge(chat, text, other()); } catch (e) { if (signal.aborted && signal.reason !== 'time') throw e; goal.looked = { n: (goal.looked?.n || 0) + 1, ts: Date.now(), error: String(e.message || e).slice(0, 200) }; for (const p of goal.points) Object.assign(p, { is: 'unsure', why: 'The last look did not work, so nobody has compared this.' }); return ''; } finally { emit({ type: 'status', text: '' }); }
+      const on = goals.sendBack(chat); if (on) { const n = wants.missing(goal).length; emit({ type: 'notice', text: `The last look found ${n === 1 ? 'one thing' : n + ' things'} missing, so the work goes on.` }); } return on;
     };
     const aside = goal || helper || unattended ? '' : goals.aside(chat); // a question in between: it does not set a goal going again that is over or paused
     if (goal) told();
@@ -548,7 +570,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
       const f = partial.final || {}; if (ONLY_MARKS.test(partial.content)) partial.content = '';
       // Some models end without a word, above all after a tool has answered: gemma4 did so every time it had listed a folder. Asked again just so it stayed silent, with this reminder it always answered
       const empty = !partial.content.trim() && !partial.calls.length;
-      if (empty && !held && goal) { const on = goals.ending(chat, ''); partial = null; if (!on) break; remind = on; continue; }
+      if (empty && !held && goal) { const on = await lastLook('') || goals.ending(chat, ''); partial = null; if (!on) break; remind = on; continue; }
       if (empty && !held) {
         const full = f.done_reason === 'length';
         if (!remind && !full && step < most - 1) { remind = `(Note from A. I. Studio: ${chat.messages.at(-1)?.role === 'tool' ? 'the tool has answered. Now answer my question with it.' : 'your answer was empty. Answer the message above.'})`; partial = null; continue; }
@@ -580,6 +602,10 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
       if (untold.length) emit({ type: 'notice', text: `The model took ${untold.length > 1 ? 'tools' : 'a tool'} for missing that it has, and was told so: ${about.list(untold.map((t) => t.own))}.` });
       if (untold.length && !asst.tool_calls && step < most - 1) { held = asst; heldFor = 'tools'; partial = null; emit({ type: 'delta', fresh: true }); remind = about.again(untold); continue; }
       if (asst.tool_calls && (goal || heldFor === 'tools')) { held = null; heldFor = ''; }
+      if (!asst.tool_calls && !goal && !round && canTools && reg.defs.length && !prodded && !held && step < most - 1 && announces(asst.content, used.length)) {
+        prodded = true; held = asst; heldFor = 'tools'; partial = null; emit({ type: 'delta', fresh: true });
+        remind = '(Note from A. I. Studio: you said what you would do next, and then ended without doing it. Do it now with the tool for it, and then answer me. If you cannot, say what is in the way.)'; continue;
+      }
       const lost = asst.tool_calls ? [] : about.wrong(asst.content, used).filter((t) => t.exact).map((t) => `“${t.own}”`);
       if (round && !asst.tool_calls) asst.content = goals.unring(asst.content);
       if (!asst.tool_calls) asst.warning = (round && 'The model wrote the same again and again without coming to an end, so its answer was ended here.') || (lost.length && `${lost.slice(0, 4).join(', ')} ${lost.length > 1 ? 'are' : 'is'} there: the model took ${lost.length > 1 ? 'them' : 'it'} for missing. Ask again, and name the tool.`) || (claims && `“${kept.name}” is as it was, nothing was saved in it: its text would have been lost. Say whether to add to it or to replace all of it.`) || fakeAction(asst.content) || (canTools && unopened(chat, reg, asst.content)) || (f.done_reason === 'length' ? 'This answer is cut off: the model reached its length limit. Write “go on” to get the rest.' : undefined);
@@ -587,7 +613,7 @@ async function run({ chat, signal, emit, approve, unattended = false, allowActio
       store.saveChat(chat);
       emit({ type: 'assistant', message: asst });
       partial = null;
-      if (!asst.tool_calls) { const on = goal ? goals.ending(chat, asst.content, { asks: asksBack(asst.content) }) : ''; if (!on && goal && canTools && step < most - 1 && recipes.wants(chat)) { lesson = brisk = true; remind = recipes.ask(chat); told(); emit({ type: 'status', text: 'The goal is reached. Writing down what helped, for the next one like it…' }); continue; } if (!on) break; remind = on; brisk = goals.claims(chat, asst.content); continue; } // a goal goes on until its steps are done
+      if (!asst.tool_calls) { const back = await lastLook(asst.content); if (back) { asst.early = true; store.saveChat(chat); emit({ type: 'early', id: asst.id }); told(); } const on = back || (goal ? goals.ending(chat, asst.content, { asks: asksBack(asst.content) }) : ''); if (!on && goal && canTools && step < most - 1 && !signal.aborted && recipes.wants(chat)) { lesson = brisk = true; remind = recipes.ask(chat); told(); emit({ type: 'status', text: 'The goal is reached. Writing down what helped, for the next one like it…' }); continue; } if (!on) break; remind = on; brisk = goals.claims(chat, asst.content); continue; } // a goal goes on until its steps are done
 
       let news = false, asked = null; context.room = numCtx;
       for (const tc of asst.tool_calls) {
@@ -663,4 +689,4 @@ function autoTitle(chat) {
   store.saveChat(chat);
 }
 
-module.exports = { run, roomForTools, pickTools, namesConnector, toWire, fit, setClock, clockText, _asksTime: ASKS_TIME };
+module.exports = { run, roomForTools, pickTools, namesConnector, toWire, fit, setClock, clockText, _asksTime: ASKS_TIME, _announces: announces };

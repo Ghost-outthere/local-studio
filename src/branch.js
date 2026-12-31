@@ -1,7 +1,7 @@
 // A branch is a copy of a chat: up to one of its messages, or as far as it is now. The original stays as it is and can go on by itself.
 // It keeps everything that shapes a reply: model, instructions, documents, tools, project, what it may do without asking, and how the chat
 // is cut and dated, so that the model can go on from what it has read already
-const KEPT = ['model', 'auto', 'autoKind', 'autoWhy', 'system', 'library', 'toolsOff', 'think', 'project', 'temperature', 'numCtx', 'shell', 'clock', 'short', 'summary', 'dense'];
+const KEPT = ['model', 'auto', 'autoKind', 'autoWhy', 'system', 'library', 'toolsOff', 'think', 'project', 'temperature', 'numCtx', 'shell', 'clock', 'short', 'summary', 'dense', 'outside'];
 const copy = (x) => JSON.parse(JSON.stringify(x));
 
 // “Branch: A trip”, then “Branch 2: A trip”, so that two of them can be told apart

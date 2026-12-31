@@ -5,7 +5,7 @@
 const fs = require('fs'), path = require('path');
 const store = require('./store');
 
-const NAMES = ['mcp-auth.vault', 'social.vault', 'connectors.json', 'push-keys.json', 'remote-devices.json', 'Local State'];
+const NAMES = ['mcp-auth.vault', 'social.vault', 'mail.vault', 'connectors.json', 'push-keys.json', 'remote-devices.json', 'Local State'];
 const WHY = 'A. I. Studio keeps its sign-ins and keys in this file, and no tool can open it. Nobody has to sign in again: the app signs in to connectors and social accounts by itself, so use their tools from your list. If one is missing, tell the user which.';
 const WIDE = 'This would also open the files in which A. I. Studio keeps its sign-ins and keys. Name the one file or folder you need with its whole path, such as the “chats” folder in there.';
 
@@ -17,7 +17,7 @@ function is(file, all = marks()) {
   const low = abs.toLowerCase().replace(/(?:\.tmp)?(?::[^\\/]*)?[. ]*$/, ''); return NAMES.some((n) => path.resolve(store.p(n)).toLowerCase() === low);
 }
 
-const ALONE = /(?<![\w-])(?:mcp-auth|social)\.vault(?![\w-])|(?<![\w-])(?:push-keys|remote-devices)\.json\b|\*[\w.-]*\.vault\b/i;
+const ALONE = /(?<![\w-])(?:mcp-auth|social|mail)\.vault(?![\w-])|(?<![\w-])(?:push-keys|remote-devices)\.json\b|\*[\w.-]*\.vault\b/i;
 const IN_IT = /(?<![\w.-])(?:connectors\.json|local state)(?![\w-])/i; // other programs have files of these names too
 const OPENS = /\b(?:get-content|gc|cat|type|select-string|sls|findstr|find|e?grep|rg|more|copy-item|copy|cp|cpi|xcopy|robocopy|move-item|move|mv|compress-archive|tar|7z|zip|import-\w+|readall\w*|readlines|openread|opentext|streamreader|filestream|python3?|py|node|curl|iwr|invoke-\w+|start-bitstransfer|format-hex)\b/i;
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

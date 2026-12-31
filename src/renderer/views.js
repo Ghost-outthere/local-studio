@@ -155,12 +155,17 @@ async function viewUsage() {
 // =============== GOALS ===============
 const goalModels = () => [{ name: 'auto', display: 'Auto' }, ...chatModels().filter((m) => m.tools !== false).map((m) => ({ name: m.name, display: m.display }))];
 // text: what is in the box already
-async function newGoalAnywhere(text = '') {
+// way: a routine that it is to follow
+async function newGoalAnywhere(text = '', way = null) {
   const [tools, d] = await Promise.all([goalTools(), api('goals:all')]), models = goalModels(); if (!models.length) return toast('Install a model first. It has to be able to use tools.', 'err');
   const begin = (line) => async (o) => { const r = await api(line ? 'line:add' : 'goal:start', o); refreshChats(); if (line) { toast(r.waiting ? 'It is in the line. It begins when no other goal is at work.' : 'It has begun, as no other goal is at work.'); if (S.view === 'goals') drawGoals(); } else await openChat(r.chatId); };
-  Goals.start({ text, folder: '', pick: () => api('pick:folder', { title: 'Choose the folder this goal may work in' }), match: (t) => api('recipe:match', { text: t }), tools, sites: await sitesOff(), models, model: S.settings.defaultModel, start: begin(false), line: begin(true), lineFirst: d.working || d.line.some((j) => j.from === 'line') });
+  Goals.start({ ...aheadOf(), ...(way ? { routine: way, allow: way.allow, time: way.minutes } : {}), text: way ? way.text : text, folder: way?.folder || '', pick: () => api('pick:folder', { title: 'Choose the folder this goal may work in' }), match: (t) => api('recipe:match', { text: t }), like: (t) => api('routine:match', { text: t }), tools, sites: await sitesOff(), models, model: way && models.some((m) => m.name === way.model) ? way.model : S.settings.defaultModel, start: begin(false), line: begin(true), lineFirst: d.working || d.line.some((j) => j.from === 'line') });
 }
-const boardIo = { open: (id) => openChat(id), model: (n) => modelByName(n)?.display || (n === 'auto' ? 'Auto' : String(n || '').split('::').pop()), hold: async (on) => { await api('line:hold', { on }); drawGoals(); }, changes: (g) => changesOf(g.id),
+const boardIo = { edits: true, files: true, list: async (name, l) => {
+    if (name === 'look') { const w = await api('list:get', { id: l.id }); return void Goalboard.listRows(w, openChat, () => api('list:open', { id: l.id, what: 'folder' }).catch((e) => toast(cleanErr(e), 'err'))); } if (name === 'table') return api('list:open', { id: l.id, what: 'table' });
+    if (name === 'stop' && !(await confirmBox('Stop this list?', 'What is done stays, and the table too. To go on later, pause it instead.', 'Stop it'))) return; if (name === 'remove' && !(await confirmBox('Delete this list?', 'The chats of its items go to the deleted ones. The table and the files stay in their folder.', 'Delete'))) return;
+    await (name === 'remove' ? api('list:delete', { id: l.id }) : api('list:act', { id: l.id, what: name })); drawGoals(); },
+   routine: async (name, id) => { if (name === 'remove') { if (!(await confirmBox('Delete this routine?', 'What it made before stays. Schedules that follow it find their own way then.', 'Delete'))) return; await api('routine:delete', { id }); return drawGoals(); } const r = await api('routine:get', { id }); if (name === 'run') return newGoalAnywhere('', r); routineEditor(r, async (change) => { await api('routine:change', { id, ...change }); drawGoals(); }); }, open: (id) => openChat(id), model: (n) => modelByName(n)?.display || (n === 'auto' ? 'Auto' : String(n || '').split('::').pop()), hold: async (on) => { await api('line:hold', { on }); drawGoals(); }, changes: (g) => changesOf(g.id),
   act: async (name, id) => { if (name === 'stop') await stopGoal(id); else await api('goal:' + name, { chatId: id }); drawGoals(); }, line: async (name, id, more) => { if (name === 'remove' && !(await confirmBox('Take this goal out of the line?', 'Its words are gone then.', 'Remove'))) return; await api('line:' + name, { id, ...more }); drawGoals(); } };
 let goalsSoon = 0;
 const goalsChanged = () => { if (S.view === 'goals' && !goalsSoon) goalsSoon = setTimeout(() => { goalsSoon = 0; drawGoals(); }, 350); };
@@ -169,7 +174,7 @@ async function drawGoals() {
   clear(box).append(Goalboard.any(d) ? Goalboard.view(d, boardIo) : emptyState('No goals yet', 'Hand over a whole job, such as “sort these invoices and write me a summary in Excel”. The model makes a plan, does one step after the other and checks each one.', h('button', { class: 'btn primary', onclick: () => newGoalAnywhere() }, 'Start your first goal')));
 }
 async function viewGoals() {
-  const el = page('Goals', 'You hand over a job and get back finished, checked work. Everything that is at work, needs you or waits for its turn is here.', h('button', { class: 'btn primary', dataset: { newGoal: '1' }, onclick: () => newGoalAnywhere().catch((e) => toast(cleanErr(e), 'err')) }, icon('plus', 15), 'New goal'));
+  const el = page('Goals', 'You hand over a job and get back finished, checked work. Everything that is at work, needs you or waits for its turn is here.', h('div', { class: 'row' }, h('button', { class: 'btn', dataset: { newList: '1' }, onclick: () => newListJob().catch((e) => toast(cleanErr(e), 'err')) }, icon('file', 15), 'Job for a list'), h('button', { class: 'btn primary', dataset: { newGoal: '1' }, onclick: () => newGoalAnywhere().catch((e) => toast(cleanErr(e), 'err')) }, icon('plus', 15), 'New goal')));
   $('.page-in', el).append(h('div', { dataset: { goalBoard: '1' } })); await drawGoals();
 }
 
@@ -227,6 +232,7 @@ async function viewSchedules() {
       h('div', { class: 'ds', style: { margin: '8px 0 0 48px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, r.goal.text.length > 200 ? r.goal.text.slice(0, 200) + '…' : r.goal.text),
       h('div', { class: 'meta', style: { marginLeft: '48px' } }, h('span', { class: 'pill' + (r.on ? (held.tasks ? ' warn' : ' acc') : '') }, r.on ? (held.tasks ? 'Waits until you resume' : 'Watching') : 'Off'), r.waiting ? h('span', { class: 'pill warn' }, `${r.waiting} wait${r.waiting === 1 ? 's' : ''} for ${r.waiting === 1 ? 'its' : 'their'} turn`) : null, h('span', { class: 'faint', style: { fontSize: '12px', overflowWrap: 'anywhere' } }, `Results in ${r.goal.folder}. ${mayText(r.goal)}`)),
       r.error ? h('div', { class: 'errbox', style: { margin: '8px 0 0 48px', fontSize: '12.5px' } }, r.error) : null)));
+  await mailGoals(box, held); // mailbox.js
 }
 const GOAL_WAS = { working: ['Goal at work', 'acc'], queued: ['Goal waits for its turn', 'warn'], waiting: ['Goal needs you', 'warn'], paused: ['Last goal paused', 'warn'], done: ['Last goal done', 'ok'], stopped: ['Last goal stopped', ''] };
 const mayText = (g) => { const l = [g.allow.files ? 'change files' : '', g.allow.shell ? 'run commands' : ''].filter(Boolean).concat(g.allow.tools.length ? [`use ${g.allow.tools.length} connector${g.allow.tools.length === 1 ? '' : 's'}`] : []); return l.length ? `Without asking it may ${l.join(', ')}.` : 'It asks before it changes anything.'; };
@@ -237,17 +243,17 @@ async function watchGoalForm(r) {
   const exts = h('input', { value: r ? r.exts.join(', ') : '', placeholder: 'mp4, mov (empty = any file)', dataset: { wgExts: '1' } }), time = Goals.timeBox(g.minutes || 60), wrap = h('div');
   const drawModel = () => { clear(wrap).append(modelButton(model, () => openModelPicker(wrap.firstChild, { current: model, onPick: (m) => { model = m.name; drawModel(); } }))); }; drawModel();
   const place = (get, set, none, key) => { const l = h('span', { class: 'goalfolder' }), show = () => { l.textContent = get() ? Goals.base(get()) : none; l.title = get(); }; show(); return h('div', { class: 'row' }, l, h('button', { type: 'button', class: 'btn sm', dataset: { [key]: '1' }, onclick: async () => { const p = await api('pick:folder', { title: 'Choose a folder' }); if (p) { set(p); show(); } } }, icon('folder', 13), 'Choose folder')); };
-  const may = Goals.allowBox({ folder: 'its own', tools, allow: r ? g.allow : { files: true, shell: false, tools: [] } });
+  const may = Goals.allowBox({ folder: 'its own', tools, allow: r ? g.allow : { files: true, shell: false, tools: [] } }), follow = await routineField(g.routine, (w) => { if (!words.value.trim()) words.value = w.text; if (!name.value.trim()) name.value = w.name; time.value = String(w.minutes); });
   modal({ title: r ? 'Change watched folder' : 'Watch a folder', wide: true, body: h('div', { class: 'goalform' },
     h('div', { class: 'goaltwo' }, h('div', { class: 'field' }, h('span', { class: 'field-l' }, 'Folder to watch'), place(() => dir, (p) => { dir = p; }, 'No folder', 'wgDir')), field('File types', exts)),
     field('What should be there in the end, for each new file?', words, 'Write {file} where its name goes.'), h('div', { class: 'goaltwo' }, field('Name', name), field('Model', wrap)),
-    h('div', { class: 'goaltwo' }, h('div', { class: 'field' }, h('span', { class: 'field-l' }, 'Where the results go'), place(() => out, (p) => { out = p; }, 'Results, in the watched folder', 'wgOut')), field('Time one file may take', time)),
+    h('div', { class: 'goaltwo' }, h('div', { class: 'field' }, h('span', { class: 'field-l' }, 'Where the results go'), place(() => out, (p) => { out = p; }, 'Results, in the watched folder', 'wgOut')), field('Time one file may take', time)), follow.box,
     h('div', { class: 'field' }, h('span', { class: 'field-l' }, 'What it may do without asking'), may.box),
     h('div', { class: 'hint' }, 'Every new file gets a folder of its own with a copy in it, and the goal works there. The file itself stays as it is. Files that are already there are left out. At most 10 files a day.')),
     buttons: [{ label: 'Cancel' }, { label: r ? 'Save' : 'Watch it', primary: true, onclick: async () => {
       if (!dir) { toast('Choose the folder to watch.', 'err'); return false; } if (!words.value.trim()) { toast('Say what should be there in the end.', 'err'); return false; } if (!model) { toast('Choose a model.', 'err'); return false; }
       const m = modelByName(model); if (m && m.tools === false) { toast(`${m.display} cannot use tools, and a goal needs them. Choose another model.`, 'err'); return false; }
-      try { await api('watch:save', { id: r?.id, dir, exts: exts.value, settle: r?.settle || 20, on: r ? r.on : true, goal: { name: name.value, text: words.value, model, folder: out, minutes: Number(time.value), allow: may.get() } }); } catch (e) { toast(cleanErr(e), 'err'); return false; }
+      try { await api('watch:save', { id: r?.id, dir, exts: exts.value, settle: r?.settle || 20, on: r ? r.on : true, goal: { name: name.value, text: words.value, model, folder: out, minutes: Number(time.value), allow: may.get(), routine: follow.get() } }); } catch (e) { toast(cleanErr(e), 'err'); return false; }
       viewSchedules(); } }] });
 }
 
@@ -296,8 +302,9 @@ async function scheduleForm(s) {
   // as a goal: with a plan and checked steps, in a folder, and with what it may do settled here
   const asGoal = h('input', { type: 'checkbox', checked: !!d.goal, dataset: { asGoal: '1' } }), goalTime = Goals.timeBox(d.goal?.minutes || 60); let folder = d.goal?.folder || '';
   const may = Goals.allowBox({ folder, pick: true, tools: goalNames, allow: d.goal?.allow || { files: false, shell: false, tools: [] } }), folderName = h('span', { class: 'goalfolder', title: folder }, folder ? Goals.base(folder) : 'No folder');
+  const follow = await routineField(d.goal?.routine, (w) => { if (!prompt.value.trim()) prompt.value = w.text; if (!name.value.trim()) name.value = w.name; if (!folder && w.folder) { folder = w.folder; folderName.textContent = Goals.base(folder); folderName.title = folder; may.folder(folder); } goalTime.value = String(w.minutes); });
   const goalBox = h('div', { class: 'goalform', dataset: { goalBox: '1' }, style: { margin: '4px 0 10px' } }, h('div', { class: 'goaltwo' }, h('div', { class: 'field' }, h('span', { class: 'field-l' }, 'Folder'), h('div', { class: 'row' }, folderName, h('button', { type: 'button', class: 'btn sm', dataset: { schedFolder: '1' }, onclick: async () => { const p = await api('pick:folder', { title: 'Choose the folder this goal may work in' }); if (!p) return; folder = p; folderName.textContent = Goals.base(p); folderName.title = p; may.folder(p); } }, icon('folder', 13), 'Choose folder'))), field('Time it may take', goalTime)),
-    h('div', { class: 'field' }, h('span', { class: 'field-l' }, 'What it may do without asking'), may.box));
+    follow.box, h('div', { class: 'field' }, h('span', { class: 'field-l' }, 'What it may do without asking'), may.box));
   const plainBox = h('div', {}, libField, chk(tools, 'Let this schedule use connectors and skills', 'Only works with models that have the wrench badge.'),
     chk(acts, 'Allow actions without asking (write files, run commands, fetch URLs)', 'Nobody is there to approve, so by default only read-only tools run. Turn this on only for prompts you trust.'));
   asGoal.onchange = () => { goalBox.style.display = asGoal.checked ? '' : 'none'; plainBox.style.display = asGoal.checked ? 'none' : ''; }; asGoal.onchange();
@@ -318,7 +325,7 @@ async function scheduleForm(s) {
         everyMin: Math.max(1, Math.round(+every.value * +unitSel.value)), time: time.value || '09:00', days: [...days].sort(), at: at.value ? new Date(at.value).toISOString() : null,
         library: [...libs].filter((id) => (S.library || []).some((l) => l.id === id)),
         useTools: tools.checked, allowActions: tools.checked && acts.checked, catchUp: catchUp.checked, enabled: !s || s.enabled || !!s.finished && (kind.value !== 'once' || new Date(at.value) > new Date()), // one that has run and gets a new date is meant to run again
-        goal: asGoal.checked ? { folder, minutes: Number(goalTime.value), allow: may.get() } : null,
+        goal: asGoal.checked ? { folder, minutes: Number(goalTime.value), allow: may.get(), routine: follow.get() } : null,
       } }); } catch (e) { toast(cleanErr(e), 'err'); return false; }
       viewSchedules();
     } }],
@@ -634,6 +641,7 @@ function connectorCard(c) {
     if (c.id === 'shell') card.append(h('div', { class: 'notice', style: { margin: '10px 0 0 48px' } }, 'Shell lets a model run commands on this PC. Every command asks first — read each one before allowing it.'));
     if (c.id === 'video') card.append(h('div', { class: 'hint', style: { margin: '8px 0 0 48px' } }, 'Paste a link and ask about it. A model that can see and use tools, such as gemma4, works best. Uses yt-dlp and ffmpeg on this PC; videos up to 30 minutes. Private or login-only videos won’t load.'));
     if (c.id === 'social') socialPanel(card);
+    if (c.id === 'mail') mailPanel(card); if (c.id === 'calendar') calPanel(card); // mailbox.js
     if (c.id === 'agents') card.append(h('div', { class: 'hint', style: { margin: '8px 0 0 48px' } }, 'Try: “Ask the qwen model to review this code, then summarise its answer” or “Set up a daily 8:30 schedule that summarises AI news.” Helpers have no tools, and creating a schedule or skill asks first. Small models can be unreliable at delegating, so a larger tool-capable model works best.'));
     if (c.id === 'web') {
       const msg = h('span', { class: 'faint', style: { fontSize: '12.5px' } });
@@ -1153,6 +1161,8 @@ async function viewSettings() {
       row('Context length', 'Tokens the model remembers per chat. Higher uses much more memory.', num('numCtx', 512, 262144, 512)),
       row('Keep model loaded', 'How long Ollama keeps a model in memory after use (e.g. 5m, 1h, -1 = forever).', h('input', { value: s.keepAlive, onchange: (e) => set({ keepAlive: e.target.value.trim() || '10m' }) })),
       row('Offer to work on a goal', 'When a message asks for a job with several steps, a line above the box offers it. Your messages go out as always.', h('div', { dataset: { goalOffer: '1' } }, toggle(s.goalOffer !== false, (v) => set({ goalOffer: v })))),
+      row('Ask before a goal starts', 'The model reads your request once, asks up to three questions and says what it will need. You answer once and can leave. If it has no question, the goal starts right away.', h('div', { dataset: { goalAhead: '1' } }, toggle(s.goalAhead !== false, (v) => set({ goalAhead: v })))),
+      row('Compare the result with your request', 'When a goal is finished, a fresh look that did not do the work compares it with what you asked for, point by point. What is missing goes back to be put right, twice at most.', h('div', { dataset: { goalCheck: '1' } }, toggle(s.goalCheck !== false, (v) => set({ goalCheck: v })))),
       row('Show reasoning', 'For models that think before answering.', toggle(s.think, (v) => set({ think: v }))),
       h('div', { class: 'field', style: { margin: '10px 0' } }, h('span', { class: 'field-l' }, 'Global system prompt'), sys)),
     h('div', { class: 'sect' }, h('h3', {}, 'App'),

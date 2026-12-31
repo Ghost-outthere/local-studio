@@ -45,6 +45,14 @@ const MEANT = {
     /\b(?:post|upload|publish|share)\b[^.?!\n]{0,60}?\b(?:on|to) (?:my |our )?(?:youtube|tiktok|instagram|facebook)\b/i,
     /\b(?:youtube|tiktok|instagram|facebook) (?:accounts?|stats|statistics|analytics|numbers|followers|subscribers)\b/i,
   ],
+  mail: [
+    /\b(?:my|new|unread|latest|recent|any|all|the last|today[’']?s|yesterday[’']?s) (?:[\w’'-]+ ){0,3}?(?:e-?mails?|inbox|mailbox|mails)\b|\b(?:inbox|mailbox)\b/i,
+    /\b(?:send|reply|respond|answer|draft|forward|check|read|search|find|archive|sort|star)\b[^.?!\n]{0,60}\b(?:e-?mails?|mails?)\b/i, /\be-?mails? (?:from|by|about|with|that|which)\b/i, /\b(?:e-?mail|write|send|reply)\b[^?!\n]{0,60}[\w.+-]+@[\w-]+\.\w/i,
+  ],
+  calendar: [
+    /\b(?:calendars?|agenda)\b/i, /\b(?:my|an?|the|next|any) (?:[\w’'-]+ ){0,3}?appointments?\b|\bmy (?:[\w’'-]+ ){0,2}?(?:meetings?|schedule)\b/i,
+    /\b(?:what|anything|something|meetings?|plans?)\b[^.?!\n]{0,20}\b(?:do|have) i (?:have |got )?[^.?!\n]{0,30}\b(?:today|tomorrow|tonight|week|weekend|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/i, /\b(?:am i|when am i|will i be) (?:free|busy|available)\b|\bdo i have (?:time|anything|something|an?y? (?:meetings?|appointments?|plans))\b/i,
+  ],
   agents: [
     /\bsecond opinion\b/i, /\bdelegate\b/i,
     /\bschedule (?:an?|it|this|that|me|the|to)\b|\bscheduled (?:tasks?|runs?|jobs?)\b|\bremind me\b|\ban? (?:daily|weekly|hourly) (?:tasks?|jobs?|runs?|reminders?)\b/i,
@@ -104,7 +112,7 @@ function wantsConnector(c, messages, toolNames = []) {
     if (m.imageRequest) { seen = about = true; return builtin && c.id === 'image'; } // made with /image: what follows is often about it, but its words ask for nothing else
     given.push(...(m.files || [])); seen ||= !!m.images?.length;
     const text = String(m.content || ''), ask = text.length <= LONG ? text : `${text.slice(0, 500)}\n${text.slice(-500)}`;
-    const known = builtin && (c.id === 'time' || c.id === 'files' || (c.id === 'image' && m.images?.length)); // their names are everyday words
+    const known = builtin && (c.id === 'time' || c.id === 'files' || c.id === 'mail' || (c.id === 'image' && m.images?.length)); // their names are everyday words
     if (namesConnector(known ? `${c.name.replace(/ ?\(.*/, '')} connector` : c.name, text, toolNames, known)) return true;
     if (!builtin) { if (!plans) return false; about ||= TOPIC.test(bare(ask)); return asksPlan(ask, about); }
     return c.id === 'files' ? meansFiles(ask, given) : c.id === 'image' ? [...MEANT.image, ...(seen ? CHANGE : [])].some((r) => r.test(uncount(ask))) : (MEANT[c.id] || []).some((r) => r.test(ask));

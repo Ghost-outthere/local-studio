@@ -57,7 +57,7 @@ const saveFolded = (s) => { try { s.size ? localStorage.setItem('ls-folded', JSO
 function renderSidebar() {
   const list = clear($('#chatList'));
   const q = S.search.trim().toLowerCase();
-  const chats = S.chats.filter((c) => !q || c.title.toLowerCase().includes(q) || c.preview.toLowerCase().includes(q));
+  const chats = S.chats.filter((c) => (q ? c.title.toLowerCase().includes(q) || c.preview.toLowerCase().includes(q) : !c.list || c.id === S.chat?.id)); // the items of a list are found under Goals
   const hits = q.length >= 2 ? (S.hits || []).filter((x) => !chats.some((c) => c.id === x.id)) : [];
   const bin = !q && S.deleted ? h('button', { class: 'binlink', dataset: { deletedOpen: '1' }, onclick: deletedModal }, icon('trash', 13), ` Recently deleted (${S.deleted})`) : null;
   if (!chats.length && !hits.length) { list.append(h('div', { class: 'faint', style: { padding: '14px 10px', fontSize: '13px' } }, q ? 'No chats match.' : 'No chats yet.')); if (bin) list.append(bin); return; }
@@ -118,7 +118,7 @@ async function deletedModal() {
 
 // page, icon, name, count, and the group it sits in ('' = always on show)
 // goals that wait for the user
-const goalsNeed = () => S.chats.filter((c) => c.aim && (c.aim.state === 'waiting' && c.aim.why === 'ask' || c.aim.state === 'paused' && c.aim.why !== 'user' || S.approvals.some((a) => a.chatId === c.id) && c.aim.state === 'working')).length;
+const goalsNeed = () => S.chats.filter((c) => c.aim && (c.aim.state === 'waiting' && c.aim.why === 'ask' || c.aim.state === 'paused' && c.aim.why !== 'user' && !c.list || S.approvals.some((a) => a.chatId === c.id) && c.aim.state === 'working')).length;
 const NAV = [
   ['home', 'home', 'Home', () => S.approvals.length || '', ''],
   ['search', 'search', 'Search all', () => '', 'chat'],
@@ -258,7 +258,7 @@ async function go(view) {
   refreshAuditCount(); setInterval(refreshAuditCount, 60000);
   refreshQueueCount();
 
-  const first = S.chats.find((c) => !c.scheduleId) || S.chats[0];
+  const first = S.chats.find((c) => !c.scheduleId && !c.list) || S.chats[0];
   if (S.settings.startView !== 'chat' && !S.chatId && S.view === 'chat') await go('home');
   else if (S.chatId) await openChat(S.chatId); // something was opened while the app was starting
   else if (S.view !== 'chat') { /* a page was opened meanwhile */ }

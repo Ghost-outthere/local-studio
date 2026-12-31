@@ -10,7 +10,7 @@ async function helpersModal() {
       h('div', { class: 'row' }, h('button', { class: 'btn', dataset: { helperNew: '1' }, onclick: () => edit() }, icon('plus', 14), 'New helper'), h('button', { class: 'btn', onclick: goalTestModal }, icon('target', 14), 'Which model fits?'), gone ? h('button', { class: 'btn', onclick: async () => { await api('helpers:restore'); draw(); } }, 'Bring back the first three') : null));
   };
   const edit = async (r = {}) => {
-    const conns = (await api('connectors:list').catch(() => [])).filter((c) => (c.enabled || r.tools?.includes(c.id)) && !['social', 'agents'].includes(c.id)), has = new Set(r.tools || ['web', 'files']);
+    const conns = (await api('connectors:list').catch(() => [])).filter((c) => (c.enabled || r.tools?.includes(c.id)) && !['social', 'agents', 'mail', 'calendar'].includes(c.id)), has = new Set(r.tools || ['web', 'files']);
     const all = [['files', 'Files of the project'], ['shell', 'Commands'], ...conns.filter((c) => !['files', 'shell'].includes(c.id)).map((c) => [c.id, c.name])];
     const name = h('input', { value: r.name || '', maxlength: 40, placeholder: 'e.g. Fact checker' }), use = h('input', { value: r.use || '', maxlength: 120, placeholder: 'One line: what for? The model chooses by this.' }), text = h('textarea', { rows: 6, value: r.text || '', placeholder: 'How does it work, what does it report?' });
     const models = chatModels().filter((m) => m.tools !== false && !String(m.name).startsWith('comfy::')), model = h('select', {}, h('option', { value: '' }, 'The model of the chat'), r.model && !models.some((m) => m.name === r.model) ? h('option', { value: r.model }, `Missing: ${r.model}`) : null, models.map((m) => h('option', { value: m.name }, m.display))); model.value = r.model || '';
@@ -29,6 +29,18 @@ async function helpersModal() {
 function recipeEditor(r, save) {
   const name = h('input', { value: r.name || '', maxlength: 60, placeholder: 'What kind of job, such as “Weekly sales summary”' }), use = h('input', { value: r.use || '', maxlength: 160, placeholder: 'When does it help?' }), text = h('textarea', { rows: 8, value: (r.text || []).join('\n'), placeholder: 'One line for each piece of advice', dataset: { recipeText: '1' } });
   modal({ title: r.name ? 'Change recipe' : 'New recipe', wide: true, body: h('div', { class: 'goalform' }, field('Name', name, 'A goal gets it when its words are like the name and the line below.'), field('For', use), field('What helps', text)), buttons: [{ label: 'Cancel' }, { label: 'Save', primary: true, onclick: async () => { try { await save({ name: name.value, use: use.value, text: text.value }); } catch (e) { toast(cleanErr(e), 'err'); return false; } } }] });
+}
+/* Routines: a goal kept with the way it was reached, see src/routines.js. r: { name, text, steps, calls }, save(change) */
+function routineEditor(r, save, title = 'Change routine') {
+  const name = h('input', { value: r.name || '', maxlength: 60, dataset: { wayName: '1' } }), text = h('textarea', { rows: 4, value: r.text || '', dataset: { wayText: '1' } }), steps = h('textarea', { rows: Math.min(12, r.steps.length + 1), value: r.steps.join('\n'), dataset: { waySteps: '1' } });
+  modal({ title, wide: true, body: h('div', { class: 'goalform' }, field('Name', name), field('What should be there in the end?', text), field('Its steps, one on each line', steps), r.calls.length ? h('details', { class: 'goalpoints' }, h('summary', {}, `What it does: ${r.calls.length} call${r.calls.length === 1 ? '' : 's'}${r.files.length ? ` and ${r.files.length} script${r.files.length === 1 ? '' : 's'}` : ''}`), h('ul', {}, r.calls.map((c) => h('li', { style: { display: 'block' } }, h('b', {}, `${c.step + 1}. ${c.tool.split('__').pop().replace(/_/g, ' ')}`), ' ', h('span', { class: 'goalproof', style: { display: 'inline' } }, JSON.stringify(c.args).slice(0, 260)))))) : null),
+    buttons: [{ label: 'Cancel' }, { label: 'Save', primary: true, onclick: () => save({ name: name.value, text: text.value, steps: steps.value.split('\n') }) }] });
+}
+// for the editors of schedules and watched folders: which routine such a goal follows. pick(r): one was chosen
+async function routineField(now, pick) {
+  const l = await api('routine:list').catch(() => []); if (!l.length) return { box: null, get: () => undefined };
+  const s = h('select', { dataset: { followWay: '1' }, onchange: () => { const r = l.find((x) => x.id === s.value); if (r) pick(r); } }, h('option', { value: '' }, 'None, it finds its own way'), l.map((r) => h('option', { value: r.id }, r.name))); s.value = now || ''; if (s.selectedIndex < 0) s.value = '';
+  return { box: field('Follow a routine', s, 'It then does the same steps and calls that worked before.'), get: () => s.value || undefined };
 }
 async function recipesModal() {
   const box = h('div', { class: 'helperlist' });

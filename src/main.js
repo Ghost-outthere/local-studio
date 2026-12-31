@@ -182,7 +182,10 @@ function startRun(chat, without) {
 }
 // a goal goes on past a single reply, see goalrun.js
 const goalrun = require('./goalrun')({
-  runs, log, send: (ch, p) => send(ch, p), startRun, over: (chat) => autogoals.over(chat), rested: () => autogoals.rest(), goesOn: () => autogoals.hold(false), keepAwake: () => keepAwake(), useModel: (c, m) => useModel(c, m), preset: (c) => applyPresetIfNew(c),
+  runs, log, send: (ch, p) => send(ch, p), startRun, over: (chat) => autogoals.over(chat),
+  // the window as the model is loaded: with another one Ollama would load it anew
+  room: (chat) => async (name) => { const at = ((await ollama.ps().catch(() => null))?.models || []).find((m) => m.name === name || m.name === name + ':latest')?.context_length || 0; return at >= 8192 ? at : chat?.numCtx || store.getSettings().numCtx || 8192; },
+  rested: () => autogoals.rest(), goesOn: () => autogoals.hold(false), keepAwake: () => keepAwake(), useModel: (c, m) => useModel(c, m), preset: (c) => applyPresetIfNew(c),
   tell: (chat, title, body, urgent) => {
     const data = { chatId: chat.id, urgent }; if (quietHeld('tasks', title, body, data)) return;
     remote.alert('tasks', title, body, data);
@@ -255,6 +258,7 @@ function taskOver(name, chatId, error, snippet = '') {
 autogoals.init({
   log, start: (o) => goalrun.calls['goal:start'](o), ready: () => !store.getSettings().tasksPaused && !safemode.active() && !goaltest.busy(), free: () => !safemode.active() && !goaltest.busy(), changed: () => send('goals:changed'), asks: (id) => [...pending.values()].some((p) => p.chatId === id),
   over: (job, { chatId, state, why, error }) => {
+    if (job.from === 'list') return goallist.over(job, { chatId, state, why, error });
     if (job.from === 'schedule') scheduler.note(job.of, { chatId, state, error });
     if (job.from === 'line') { if (error && !chatId) { activity.add('task', `“${job.name}” could not start: ${error}`); tellPc(`${job.name} could not start`, error, 'goals'); remote.alert('tasks', 'A goal in your line could not start', 'Open the app to see why.', { failed: true }); } else if (state === 'working') activity.add('task', `The next goal in your line started: “${job.name}”`, chatId); return; } // how it ended is told like that of any goal
     if (error && !chatId) { taskOver(job.name, '', error); activity.add('task', `“${job.name}” could not start: ${error}`); tellPc(`${job.name} could not start`, error, 'schedules'); remote.alert('tasks', `${job.name} could not start`, 'Open the app to see why.', { failed: true }); return; }
@@ -263,6 +267,14 @@ autogoals.init({
     const chat = store.getChat(chatId), last = chat?.messages.findLast((m) => m.role === 'assistant' && m.content);
     if (chat && state !== 'stopped') taskOver(name, chatId, state === 'paused' ? error || 'It is paused. Open it to see why.' : '', why === 'ask' ? `Asks you: ${chat.goal.ask}` : last?.content);
   },
+});
+
+// ---- one job for a whole list ----
+const goallist = require('./goallist');
+goallist.init({
+  log, add: (job) => autogoals.add(job), forget: (id) => autogoals.forget(id), waits: (id) => autogoals.waiting().some((j) => j.of === id), changed: () => send('goals:changed'), drop: (id) => handlers.get('chats:delete')({ id }),
+  pause: (chatId) => goalrun.calls['goal:pause']({ chatId }), resume: (chatId, without) => goalrun.calls['goal:resume']({ chatId, without }), stop: (chatId) => goalrun.calls['goal:stop']({ chatId }),
+  tell: (l, word, more, failed) => { activity.add('task', `${word}: “${l.name}”. ${more}`); tellPc(word, `“${l.name}”: ${more}`, 'goals'); remote.alert('tasks', word, more, failed ? { failed: true } : {}); if (l.state === 'done') taskOver(l.name, '', '', `${more} The table is in ${path.basename(l.folder)}.`); },
 });
 
 // ---- which model is good at goals ----
@@ -382,7 +394,7 @@ function buildBackup(keys) {
   const connectors = store.connectors().map((c) => keys ? c : { ...c, env: blank(c.env), headers: blank(c.headers) });
   const settings = { ...store.getSettings() };
   if (!keys) settings.colibriKey = '';
-  return { app: 'local-studio', version: 1, created: new Date().toISOString(), keysIncluded: !!keys, settings, chats, connectors, schedules: store.schedules(), memory: notes.memory.list(), prompts: notes.prompts.list(), helpers: helpers.list(), recipes: recipes.list(), skills: skillDirs, characters: characters.pack() };
+  return { app: 'local-studio', version: 1, created: new Date().toISOString(), keysIncluded: !!keys, settings, chats, connectors, schedules: store.schedules(), memory: notes.memory.list(), prompts: notes.prompts.list(), helpers: helpers.list(), recipes: recipes.list(), routines: require('./routines').pack(), skills: skillDirs, characters: characters.pack() };
 }
 handle('backup:export', async () => {
   const r = await dialog.showSaveDialog(win, { defaultPath: `local-studio-backup-${new Date().toISOString().slice(0, 10)}.json`, filters: [{ name: 'A. I. Studio backup', extensions: ['json'] }] });
@@ -567,6 +579,7 @@ handle('backup:import', async ({ withSettings }) => {
   for (const p of (b.prompts || []).slice().reverse()) if (p && p.title && p.text && !pt.has(p.title + '\n' + p.text)) { notes.prompts.save({ title: p.title, text: p.text }); out.prompts++; }
   { const names = new Set(helpers.list().map((x) => x.name.toLowerCase())); for (const x of Array.isArray(b.helpers) ? b.helpers : []) if (x?.name && !names.has(String(x.name).toLowerCase())) try { helpers.save({ ...x, id: undefined }); } catch {} }
   { const names = new Set(recipes.list().map((x) => x.name.toLowerCase())); for (const x of Array.isArray(b.recipes) ? b.recipes : []) if (x?.name && !names.has(String(x.name).toLowerCase())) try { recipes.save({ ...x, id: undefined }); } catch {} }
+  require('./routines').unpack(b.routines);
   for (const sk of b.skills || []) {
     const name = path.basename(String(sk.dir || ''));
     if (!name || name.startsWith('.')) continue;
@@ -838,6 +851,11 @@ handle('pick:folder', async ({ title }) => {
   return r.canceled ? null : r.filePaths[0];
 });
 
+handle('pick:list', async () => {
+  const r = await dialog.showOpenDialog(win, { title: 'Choose the list', properties: ['openFile'], filters: [{ name: 'Lists', extensions: ['xlsx', 'xlsm', 'csv', 'tsv', 'txt'] }] });
+  return r.canceled ? null : r.filePaths[0];
+});
+
 handle('settings:get', () => store.getSettings());
 handle('tor:test', () => tools.testTor());
 handle('settings:set', ({ patch }) => {
@@ -1096,7 +1114,7 @@ async function readAttachments(paths, root) {
       const room = Math.min(ATT_FILE_CHARS, ATT_TOTAL_CHARS - total);
       if (text.length > room) { text = text.slice(0, room); truncated = true; }
       total += text.length;
-      files.push({ name, text, chars: text.length, truncated });
+      const sums = await require('./figures').note(f); files.push({ name, text, chars: text.length, truncated, ...(sums ? { sums } : {}) }); // the figures of a table, worked out over all of its rows, also over those that were cut off
     } catch (e) { files.push({ name, text: '', chars: 0, error: String(e.message || e) }); }
   }
   return { files, skipped };
@@ -1174,6 +1192,10 @@ handle('browse:close', ({ chatId }) => browse.close(String(chatId)));
 handle('browse:forget', () => browse.forget());
 handle('browse:sites', () => browse.signedIn());
 // all goals on one screen, and the line of those that wait for their turn
+handle('list:read', (o) => goallist.read(o)); handle('list:sample', (o) => goallist.sample(o)); handle('list:get', ({ id }) => goallist.whole(String(id))); handle('list:delete', ({ id }) => goallist.remove(String(id)));
+handle('list:start', async (o) => { await goalrun.fits(o.model); autogoals.hold(false); return goallist.start(o); });
+handle('list:act', ({ id, what, without }) => { if (['go', 'again'].includes(what)) autogoals.hold(false); return goallist.act({ id: String(id), what, without }); });
+handle('list:open', async ({ id, what }) => { const p = goallist.where(String(id), what); if (!fs.existsSync(p)) throw new Error('It is not there any more.'); const bad = await shell.openPath(p); if (bad) throw new Error(bad); return true; });
 handle('goals:all', () => autogoals.board());
 handle('line:add', async (o) => { await goalrun.fits(o.model || store.getSettings().defaultModel); return autogoals.lineUp({ ...o, model: o.model || store.getSettings().defaultModel }); });
 handle('line:remove', ({ id }) => autogoals.drop(String(id)));
@@ -1570,7 +1592,7 @@ function watchTick() {
   const rules = watchList(); if (!rules.some((r) => r.on)) return { queued: [], problems: [] };
   const { hits, problems } = watchMod.scan(rules), queued = [], errs = new Map();
   for (const h of hits) {
-    if (h.rule.goal) { const { name, text, model, folder, minutes, allow } = h.rule.goal; queued.push({ rule: h.rule.id, file: h.file, goal: name }); activity.add('task', `Watch folder: ${h.name} is there for “${name}”`); autogoals.add({ from: 'watch', of: h.rule.id, name, text, model, folder, minutes, allow, file: h.file }).then((r) => { if (r.error) taskOver(name, '', `${h.name}: ${r.error}`); send('schedules:changed'); }).catch((e) => log('WARN', 'watch folder: ' + (e.message || e))); continue; }
+    if (h.rule.goal) { const { name, text, model, folder, minutes, allow, routine } = h.rule.goal; queued.push({ rule: h.rule.id, file: h.file, goal: name }); activity.add('task', `Watch folder: ${h.name} is there for “${name}”`); autogoals.add({ from: 'watch', of: h.rule.id, name, text, model, folder, minutes, allow, routine, file: h.file }).then((r) => { if (r.error) taskOver(name, '', `${h.name}: ${r.error}`); send('schedules:changed'); }).catch((e) => log('WARN', 'watch folder: ' + (e.message || e))); continue; }
     const t = tplList().find((x) => x.id === h.rule.tpl);
     if (!t) { errs.set(h.rule.id, 'Its job template was deleted.'); continue; }
     try { handlers.get('jobtpl:run')({ id: t.id, values: { file: h.file }, show: { file: h.name } }); queued.push({ rule: h.rule.id, file: h.file, template: t.name }); activity.add('task', `Watch folder: queued “${t.name}” for ${h.name}`); log('INFO', `watch folder: queued "${t.name}" for ${h.file}`); }
@@ -1582,6 +1604,30 @@ function watchTick() {
   return { queued, problems: [...errs.values()] };
 }
 handle('watch:scan', () => watchTick());
+
+// ---- email and calendar: the user's own accounts, signed in only here on the PC. A certain email can start a goal ----
+const mail = require('./mail'), calendar = require('./calendar');
+const said = async (fn) => { try { return await fn(); } catch (e) { throw new Error(String(e.message || e).split('\n')[0].slice(0, 500)); } };
+const mailRules = () => mail.rules().map((r) => ({ ...r, address: mail.list().find((a) => a.id === r.account)?.label || '', waiting: autogoals.waiting().filter((j) => j.of === r.id).length }));
+mail.init({ log, add: (job) => autogoals.add(job), problem: (r, text) => { activity.add('task', `“${r.goal.name}”: ${text}`); log('WARN', 'mail rule: ' + text); }, changed: () => send('schedules:changed') });
+handle('mail:status', () => ({ accounts: mail.list(), presets: mail.presets(), rules: mail.rules().length }));
+handle('mail:guess', ({ address }) => mail.guess(String(address || '')));
+handle('mail:add', (o) => said(async () => {
+  const r = await mail.add(o), out = { account: r.account, calendar: '', note: '' }; store.setSettings({ builtin: { mail: { enabled: true } } }); // the connector switches on, so that the models can use it
+  if (o.calendar && r.dav) { try { const c = await calendar.add({ kind: 'dav', preset: r.account.preset, user: r.account.address, password: r.pass, label: r.account.label }); store.setSettings({ builtin: { calendar: { enabled: true } } }); out.calendar = c.label; } catch (e) { out.note = `The email account works, but its calendar does not: ${String(e.message || e).slice(0, 300)}`; } }
+  activity.add('task', `Email account added: ${r.account.label}`); send('schedules:changed'); return out;
+}));
+handle('mail:rename', ({ id, label, name }) => mail.rename(String(id), { label, name }));
+handle('mail:remove', ({ id }) => { mail.remove(String(id)); for (const r of mail.rules()) if (!r.on) autogoals.forget(r.id); send('schedules:changed'); return true; });
+handle('mail:rules', () => mailRules());
+handle('mail:ruleSave', ({ rule }) => said(async () => { const g = rule?.goal || {}; const r = await mail.ruleSave({ ...rule, goal: { ...g, ...autogoals.settle({ ...g, allow: { ...g.allow, shell: false } }) } }); send('schedules:changed'); return r; }));
+handle('mail:ruleToggle', ({ id, on }) => said(async () => { await mail.ruleTurn(String(id), !!on); if (!on) autogoals.forget(id); send('schedules:changed'); return true; }));
+handle('mail:ruleDelete', ({ id }) => { mail.ruleDrop(String(id)); autogoals.forget(id); send('schedules:changed'); return true; });
+const mailTick = async () => { if (safemode.active() || !mail.rules().some((r) => r.on)) return { started: [], skipped: [], problems: [] }; const r = await mail.tick(); for (const s of r.started) activity.add('task', `An email arrived for “${mail.rules().find((x) => x.id === s.rule)?.goal.name || 'a goal'}”`, s.chatId || undefined); if (r.started.length) send('schedules:changed'); return r; };
+handle('mail:scan', () => mailTick());
+handle('cal:status', () => ({ accounts: calendar.list(), presets: mail.presets().filter((p) => p.dav) }));
+handle('cal:add', (o) => said(async () => { const a = await calendar.add(o); store.setSettings({ builtin: { calendar: { enabled: true } } }); activity.add('task', `Calendar added: ${a.label}`); return a; }));
+handle('cal:remove', ({ id }) => calendar.remove(String(id)));
 
 // ---- review a finished job's outputs ----
 const reviewMod = require('./review');
@@ -1643,21 +1689,22 @@ handle('say:write', async ({ about, secs, parts }) => {
   });
 });
 // one question to a model that is answered in JSON. “auto” takes the model that Auto would use for writing, or one that can see
-async function askModel(prompt, { model = 'auto', schema, images = [], signal, notice = () => {}, temperature = 0.7 } = {}) {
+async function askModel(prompt, { model = 'auto', schema, images = [], signal, notice = () => {}, temperature = 0.7, ctx = 0, seat: theirs, still = false } = {}) { // ctx: how large the window has to be, or what finds that out for a model, theirs: the seat of the chat that asks, still: also a model that thinks without saying that it can is told not to
   if (!model || model === 'auto') model = automodel.choose({ messages: [{ role: 'user', content: images.length ? 'What is this?' : 'Write a script', images }] }, await autoFacts()).name;
-  const own = backends.owns(model), seat = ollama.seat(model);
+  const own = backends.owns(model), seat = theirs || ollama.seat(model);
   try {
-    if (own) await gpu.ready(seat, { signal, notice }); else await seat.wait({ signal, notice });
+    if (own) await gpu.ready(seat, { signal, notice }); else if (!theirs) await seat.wait({ signal, notice });
     const info = await ollama.modelInfo(model), settings = store.getSettings(), sig = AbortSignal.any([signal, AbortSignal.timeout(15 * 60000)].filter(Boolean)), sees = images.length && info?.vision;
-    const body = { model, messages: [{ role: 'user', content: prompt, ...(sees ? { images: images.map((b) => (Buffer.isBuffer(b) ? b.toString('base64') : b)) } : {}) }], options: { temperature, num_ctx: own ? undefined : Math.min(8192, info?.ctx || 1e9) }, keep_alive: settings.keepAlive || '10m', ...(schema && !own ? { format: schema } : {}) };
-    if (info?.thinking) body.think = false;
+    const body = { model, messages: [{ role: 'user', content: prompt, ...(sees ? { images: images.map((b) => (Buffer.isBuffer(b) ? b.toString('base64') : b)) } : {}) }], options: { temperature, num_ctx: own ? undefined : Math.min((typeof ctx === 'function' ? await ctx(model) : ctx) || 8192, info?.ctx || 1e9) }, keep_alive: settings.keepAlive || '10m', ...(schema && !own ? { format: schema } : {}) };
+    if (info?.thinking || (still && !own)) body.think = false;
     for (let go = 0; ; go++) {
-      let out = ''; for await (const part of ollama.chat(body, sig, { seat })) out += part.message?.content || '';
+      let out = ''; try { for await (const part of ollama.chat(body, sig, { seat })) out += part.message?.content || ''; } catch (e) { if (body.think === undefined || !/think/i.test(String(e.message))) throw e; delete body.think; go--; continue; }
       try { return JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)); } catch {}
       if (go) throw Object.assign(new Error('The model did not answer in the expected form. Try again, or choose another model.'), { code: 'FORM' });
     }
-  } finally { seat.rest(); }
+  } finally { if (!theirs) seat.rest(); }
 }
+require('./wants').init({ log, ask: (prompt, o) => askModel(prompt, { still: true, ...o }) });
 motion.init({ ask: askModel, facts: autoFacts, log });
 // a model that can see, for one that cannot (pages.js). None that is too large for this PC is loaded for that
 require('./pages').init({ ask: async (prompt, o) => {
@@ -2145,10 +2192,10 @@ app.whenReady().then(() => {
   if (process.argv.includes('--hidden')) win.once('ready-to-show', () => win.hide());
   gpu.onChange(() => send('gpu:changed'));
   jobs.init({ chatRunning: (id) => runs.has(id), onChange: () => send('gpu:changed'), onFinish: jobFinished, onStall: jobStalled });
-  if (!process.env.LS_TEST) { setInterval(idleCheck, 30000); setInterval(() => jobs.tick(), 30000); setInterval(() => guardCheck().catch(() => {}), 15000); setInterval(() => { try { watchTick(); } catch (e) { log('WARN', 'watch: ' + (e.message || e)); } if (goalsUp) autogoals.next().catch(() => {}); }, 30000); }
+  if (!process.env.LS_TEST) { setInterval(idleCheck, 30000); setInterval(() => jobs.tick(), 30000); setInterval(() => guardCheck().catch(() => {}), 15000); setInterval(() => { try { watchTick(); } catch (e) { log('WARN', 'watch: ' + (e.message || e)); } if (goalsUp) autogoals.next().catch(() => {}); }, 30000); setInterval(() => { if (goalsUp) mailTick().catch((e) => log('WARN', 'mail: ' + (e.message || e))); }, 120000); }
   try { jobs.tick(); jobs.resumeInterrupted(); } catch (e) { log('WARN', 'jobs: ' + (e.message || e)); }
   programs.leftovers().then((n) => { if (n) log('WARN', `${n} program(s) from before a crash closed`); }).catch(() => {});
-  if (!process.env.LS_TEST) setTimeout(() => { try { goalrun.wake(); } catch (e) { log('WARN', 'goals: ' + (e.message || e)); } goalsUp = true; }, 15000); // those that were at work go on before a new one starts
+  if (!process.env.LS_TEST) setTimeout(() => { try { goalrun.wake(); goallist.wake(); } catch (e) { log('WARN', 'goals: ' + (e.message || e)); } goalsUp = true; }, 15000); // those that were at work go on before a new one starts
   if (app.isPackaged || process.env.LS_BOOT_TEST) {
     try {
       const b = safety.bootStart(app.getVersion());
@@ -2167,5 +2214,5 @@ app.whenReady().then(() => {
   if (!process.env.LS_TEST) { setTimeout(backupCheck, 60000); setInterval(backupCheck, 3600000); setTimeout(backupWatch, 120000); setInterval(backupWatch, 3600000); setInterval(summaryCheck, 60000); setInterval(morningCheck, 60000); setTimeout(diskCheck, 30000); setInterval(diskCheck, 10 * 60000); setTimeout(tsCheck, 45000); setInterval(tsCheck, 30 * 60000); setTimeout(pauseCheck, 5000); setInterval(pauseCheck, 30000); }
   if (process.env.LS_TEST) require(path.resolve(process.env.LS_TEST))({ app, win, store, send, runs, allowed, backupNow, backupCheck, summaryCheck, morningCheck, diskCheck, diskState, tsCheck, pauseCheck, backupWatch, backupHealth, watchTick, guardCheck, setGuardControl: (f) => { guardControl = f; }, setTakeKey: (f) => { takeKey = f; }, askScreen, trayMenu, goalrun, safety, safetyTest: T_SAFE, offerRollback, diagBuild });
 });
-app.on('before-quit', () => { quitting = true; goaltest.stop(); browse.quit(); programs.quit(); try { for (const p of jobs.pausedList()) if (p.pid) guardMod.controlSync('resume', p.pid); } catch {} try { safety.bootHealthy(); } catch {} activity.flush(); scheduler.stop(); postqueue.stop(); mcp.closeAll(); for (const r of runs.values()) r.ac.abort('quit'); gpu.quit(); });
+app.on('before-quit', () => { quitting = true; goaltest.stop(); mail.closeAll(); browse.quit(); programs.quit(); try { for (const p of jobs.pausedList()) if (p.pid) guardMod.controlSync('resume', p.pid); } catch {} try { safety.bootHealthy(); } catch {} activity.flush(); scheduler.stop(); postqueue.stop(); mcp.closeAll(); for (const r of runs.values()) r.ac.abort('quit'); gpu.quit(); });
 app.on('window-all-closed', () => { if (quitting || (scheduler.activeCount() === 0 && postqueue.pending() === 0 && !remote.on() && !goalrun.atWork().length && !programs.running().length && !goalsAsked() && !autogoals.waiting().length) || !store.getSettings().trayMode) app.quit(); });

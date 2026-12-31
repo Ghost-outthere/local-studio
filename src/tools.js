@@ -140,7 +140,7 @@ function safePath(p, chat) {
 }
 
 // ---------- documents (docs.js) ----------
-const docs = require('./docs');
+const docs = require('./docs'), figures = require('./figures');
 // a file is long: what was shown of it, and where to go on. t: a part of a text file that begins at byte “at”
 function goesOn(t, at, size, cap = Infinity) {
   let text = t.text, end = at + 60000; if (text.length > cap) { text = text.slice(0, Math.max(800, cap - 200)); const nl = text.lastIndexOf('\n'); if (nl > text.length / 2) text = text.slice(0, nl + 1); end = at + (t.bom && !at ? (t.enc === 'utf16le' ? 2 : 3) : 0) + (t.enc === 'utf16le' ? text.length * 2 : t.enc === 'west' ? text.length : Buffer.byteLength(text)); }
@@ -362,11 +362,11 @@ const BUILTIN = {
           if (PIC.test(abs)) return pictureFor(abs);
           if (VID.test(abs)) return `This is a video file (${Math.round(fs.statSync(abs).size / 1048576)} MB). Videos can't be read as text here; use list_dir to see it.`;
           if (AUD.test(abs)) return `This is an audio file. It can't be read as text.`;
-          if (docs.outdated(abs)) return docs.outdated(abs); if (docs.kind(abs)) return readDoc(abs, start, ctx);
+          if (docs.outdated(abs)) return docs.outdated(abs); const sums = start > 0 ? '' : await figures.note(abs); if (docs.kind(abs)) { const r = await readDoc(abs, start, { ...ctx, cap: (ctx?.cap || 60000) - sums.length }); return typeof r === 'string' ? r + sums : r; }
           const t = textfile.part(abs, start, 60000);
           if (!t) return `This is a binary file (${path.extname(abs) || 'no extension'}, ${fs.statSync(abs).size} bytes), not text, so it can't be read as text. Use list_dir to see it; don't try to read pictures, videos or audio.`;
           if (!t.text) { const { size } = fs.statSync(abs); return size ? `(That is the end of the file: it has ${size} bytes.)` : '(This file is empty: it has 0 bytes. Reading it again, or in another way, will not change that.)'; } // an answer without a word sends a model looking for it again and again
-          return goesOn(t, Math.max(0, Math.floor(Number(start)) || 0), fs.statSync(abs).size, ctx?.cap);
+          return goesOn(t, Math.max(0, Math.floor(Number(start)) || 0), fs.statSync(abs).size, (ctx?.cap || Infinity) - sums.length) + sums;
         },
       },
       {
@@ -455,6 +455,14 @@ const BUILTIN = {
   social: {
     name: 'Social accounts', icon: '📣', description: 'Lets the model look at your YouTube, TikTok, Facebook Page and Instagram accounts (stats, posts, comments), and upload or post videos. You can connect several accounts of each kind. Every upload or post asks you first.',
     get tools() { return require('./social').tools; },
+  },
+  mail: {
+    name: 'Email', icon: '✉️', description: 'Lets the model look through your own mailbox, read emails, save what is attached, write drafts and put emails away. Sending asks you each time, and nothing is ever deleted.',
+    get tools() { return require('./mail').tools; },
+  },
+  calendar: {
+    name: 'Calendar', icon: '📅', description: 'Lets the model see what is in your calendar and add appointments. Changing or removing one asks you each time.',
+    get tools() { return require('./calendar').tools; },
   },
   agents: {
     name: 'Agents', icon: '🤖', description: 'Lets the model hand a task to another local model, and set up schedules or skills for you. Creating anything asks first.',

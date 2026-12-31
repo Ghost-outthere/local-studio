@@ -22,7 +22,7 @@ function clean(r, all) {
   const name = plain(r.name, 40); if (!name) throw new Error('Give the helper a name.');
   if (all.some((x) => x.id !== r.id && x.name.toLowerCase() === name.toLowerCase())) throw new Error(`There is a helper called “${name}” already.`);
   const text = String(r.text ?? '').trim().slice(0, 6000); if (!text) throw new Error('Say what the helper does and how.');
-  return { id: r.id || store.uid(), name, use: plain(r.use, 120), text, model: plain(r.model, 200), write: !!r.write, tools: [...new Set((Array.isArray(r.tools) ? r.tools : []).map(String))].filter((t) => t && t !== 'social').slice(0, 40), steps: Math.max(STEPS[0], Math.min(STEPS[2], Math.round(Number(r.steps)) || STEPS[1])) };
+  return { id: r.id || store.uid(), name, use: plain(r.use, 120), text, model: plain(r.model, 200), write: !!r.write, tools: [...new Set((Array.isArray(r.tools) ? r.tools : []).map(String))].filter((t) => t && !['social', 'mail', 'calendar'].includes(t)).slice(0, 40), steps: Math.max(STEPS[0], Math.min(STEPS[2], Math.round(Number(r.steps)) || STEPS[1])) };
 }
 function save(r) {
   const all = list(), it = clean(r, all), i = all.findIndex((x) => x.id === it.id);
@@ -80,7 +80,7 @@ async function ask({ helper, task }, { chat, signal, turn, notice, status, seat,
   if (info && !info.tools) throw new Error(`The model of ${r.name}, ${info.display || model}, cannot use tools. The user can choose another one under Helpers. Do this part yourself.`);
   const why = goal?.state === 'working' ? `\n\n(This is one part of a bigger job: “${plain(goal.text, 400)}”. Do only the task above.)` : '';
   // temp: such a chat is never written to the disk, see saveChat in store.js
-  const own = { id: store.uid(), temp: true, from: chat.id, title: `${r.name}, a helper in “${plain(chat.title, 40)}”`, model, think: chat.think, numCtx: chat.numCtx, temperature: chat.temperature, project: chat.project, shell: chat.shell, toolsOff: chat.toolsOff || [], grants: { shell: r.tools.includes('shell') && !!goal?.allow?.shell },
+  const own = { id: store.uid(), temp: true, from: chat.id, title: `${r.name}, a helper in “${plain(chat.title, 40)}”`, model, think: chat.think, numCtx: chat.numCtx, temperature: chat.temperature, project: chat.project, ...require('./mail').pass(chat), shell: chat.shell, toolsOff: chat.toolsOff || [], grants: { shell: r.tools.includes('shell') && !!goal?.allow?.shell },
     system: `You are ${r.name}, a helper. ${r.text}\n\nNobody answers questions while you work, so decide small things yourself. End with a report of at most 200 words: it is all that is passed on.`, messages: [{ id: store.uid(), role: 'user', content: text + why, ts: Date.now() }] };
   if (backends.owns(model)) seat?.pause(); // or the helper would wait for the one who asked it
   const began = Date.now(), calls = [], gen = []; let error = '', paused = null;

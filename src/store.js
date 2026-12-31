@@ -18,8 +18,8 @@ const DEFAULTS = {
   systemPrompt: '',
   trayMode: true,
   launchAtLogin: false,
-  diskMinGb: 5, summaryHour: 8, summaryLast: '', updateAlerted: '', pauseUntil: 0, quietHours: { on: false, from: '23:00', to: '07:00', urgent: true, through: [] }, watchRules: [], toolResultCap: 12000, gpuGuard: { on: false, maxTemp: 85, resumeTemp: 75, apps: [], maxPauseMin: 120 }, backupWarned: '', backupAuto: true, backupDir: '', backupLast: 0, backupError: '',
-  goalOffer: true, goalLineHeld: false,
+  diskMinGb: 5, summaryHour: 8, summaryLast: '', updateAlerted: '', pauseUntil: 0, quietHours: { on: false, from: '23:00', to: '07:00', urgent: true, through: [] }, watchRules: [], mailRules: [], toolResultCap: 12000, gpuGuard: { on: false, maxTemp: 85, resumeTemp: 75, apps: [], maxPauseMin: 120 }, backupWarned: '', backupAuto: true, backupDir: '', backupLast: 0, backupError: '',
+  goalOffer: true, goalLineHeld: false, goalAhead: true, goalCheck: true,
   queuePaused: false, tasksPaused: false, // held by hand: nothing is removed, it just does not run
   recentModels: [],
   embedModel: '', ragTopK: 5,
@@ -44,6 +44,8 @@ const DEFAULTS = {
     agents: { enabled: false, approval: 'smart' },
     video: { enabled: true, approval: 'smart' },
     social: { enabled: false, approval: 'smart' },
+    mail: { enabled: false, approval: 'smart' },
+    calendar: { enabled: false, approval: 'smart' },
   },
 };
 
@@ -103,7 +105,7 @@ function meta(c) {
   const last = [...(c.messages || [])].reverse().find((m) => m.role === 'assistant' && m.content);
   return {
     id: c.id, title: c.title, model: c.model, ...(c.auto ? { auto: true } : {}), updated: c.updated, created: c.created,
-    pinned: !!c.pinned, scheduleId: c.scheduleId || null, ...(c.branchOf ? { branch: true } : {}), ...(c.project ? { place: c.project } : {}), ...(c.goal ? { goal: require('./goals').brief(c.goal), aim: { ...require('./goals').sum(c.goal), folder: c.project ? path.basename(c.project) : '' } } : {}),
+    pinned: !!c.pinned, scheduleId: c.scheduleId || null, ...(c.branchOf ? { branch: true } : {}), ...(c.list ? { list: c.list } : {}), ...(c.project ? { place: c.project } : {}), ...(c.goal ? { goal: require('./goals').brief(c.goal), aim: { ...require('./goals').sum(c.goal), folder: c.project ? path.basename(c.project) : '' } } : {}),
     preview: last ? oneLine(last.content) : '',
     count: (c.messages || []).length,
   };

@@ -78,8 +78,8 @@ const told = (g) => (g.full ? { full: clip(g.full, 2000), ...(Array.isArray(g.ke
 // A goal as the phone sees it: its folder only by name, and nothing of the rest of the PC
 function goalOf(c) {
   const g = c?.goal; if (!g) return undefined;
-  return { state: g.state, why: g.why, ask: g.ask || '', error: clip(g.error, 300), text: clip(g.text, 1500), steps: g.steps.map((s) => ({ text: s.text, state: s.state, proof: clip(s.proof, 300), checked: s.checked, tries: s.tries })), limitMin: g.limitMin, perMin: g.perMin, spentMs: g.spentMs, retryAt: g.retryAt || 0,
-    allow: { files: g.allow.files, shell: g.allow.shell, tools: g.allow.tools }, folder: c.project ? path.basename(c.project) : '', changed: !!g.turns?.length && !g.undone, shellOff: !!g.allow.shell && !!g.without?.includes('shell'), learned: g.learned && { name: g.learned.name, use: g.learned.use, text: g.learned.text, state: g.learned.state, better: !!g.learned.better, was: g.learned.was } };
+  return { state: g.state, why: g.why, ask: g.ask || '', error: clip(g.error, 300), text: clip(g.text, 1500), steps: g.steps.map((s) => ({ text: s.text, state: s.state, proof: clip(s.proof, 300), checked: s.checked, tries: s.tries, again: s.again })), points: (g.points || []).map((p) => ({ text: clip(p.text, 300), is: p.is, why: clip(p.why, 300) })), limitMin: g.limitMin, perMin: g.perMin, spentMs: g.spentMs, retryAt: g.retryAt || 0,
+    allow: { files: g.allow.files, shell: g.allow.shell, tools: g.allow.tools }, folder: c.project ? path.basename(c.project) : '', changed: !!g.turns?.length && !g.undone, routine: g.routine, kept: g.kept, shellOff: !!g.allow.shell && !!g.without?.includes('shell'), learned: g.learned && { name: g.learned.name, use: g.learned.use, text: g.learned.text, state: g.learned.state, better: !!g.learned.better, was: g.learned.was } };
 }
 // Programs that keep running beside a chat. The phone sees what they are called and can stop them; starting one is a command, and for the PC
 const programsOf = (id) => require('./programs').list(id).slice(-20).map((p) => ({ n: p.n, name: p.name, state: p.state, code: p.code, ts: p.ts, url: p.url, why: p.why }));
@@ -90,7 +90,7 @@ function message(m) {
     thinking: m.thinking ? clip(m.thinking, 4000) : undefined, stopped: m.stopped || undefined, paused: m.paused || undefined, warning: m.warning || undefined,
     calls: m.tool_calls?.map((t) => t.name), did: m.did || undefined,
     pictures: m.images?.length || undefined,
-    files: m.files?.map((f) => f.name), goal: m.goal || undefined, recipe: m.recipe?.map((r) => r.name),
+    files: m.files?.map((f) => f.name), goal: m.goal || undefined, answered: m.brief?.answers?.map((a) => ({ ask: clip(a.ask, 300), say: clip(a.say, 600) })), recipe: m.recipe?.map((r) => r.name),
     helper: m.helper ? { name: m.helper.name, ms: m.helper.ms, calls: (m.helper.calls || []).map((x) => ({ name: x.name, what: clip(x.what, 90), status: x.status })) } : undefined,
     auto: m.auto || undefined,
     made: m.gen?.map((g) => g.kind || 'picture'),
@@ -216,7 +216,7 @@ const routes = {
       work: { replies: deps.runningIds().length, approvals: deps.approvals().length, drafts: (await deps.call('queue:drafts').catch(() => [])).length, tasks: sched.filter((s) => s.enabled).length, nextTask: Number.isFinite(soon) ? soon : 0, posts: waiting.length, nextPost: Number.isFinite(next) ? next : 0 },
     };
   },
-  chats: async () => [...(await deps.call('chats:list'))].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0)).slice(0, 100).map((c) => ({ id: c.id, title: c.title, model: c.model, auto: !!c.auto, updated: c.updated, preview: c.preview, pinned: !!c.pinned, goal: c.goal || undefined })),
+  chats: async () => (await deps.call('chats:list')).filter((c) => !c.list).sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0)).slice(0, 100).map((c) => ({ id: c.id, title: c.title, model: c.model, auto: !!c.auto, updated: c.updated, preview: c.preview, pinned: !!c.pinned, goal: c.goal || undefined })),
   chat: async ({ id, find }) => {
     const c = chatOf(id), n = c.messages.length, q = String(find || '').trim().toLowerCase();
     let start = Math.max(0, n - 60);
@@ -245,12 +245,30 @@ const routes = {
   // ---- goals. The phone names no folder: a goal works in the one its chat has. Commands stay off unless this PC allows them from the phone ----
   goalOptions: async ({ id }) => {
     const c = chatOf(id), list = await deps.call('connectors:list');
-    return { busy: (await deps.call('goals:all')).working, folder: c.project ? path.basename(c.project) : '', noShell: shellBlocked() ? 'Commands can only be allowed on your PC.' : '', sitesOff: !deps.settings().builtin?.browse?.enabled, tools: list.filter((x) => x.enabled && !['files', 'shell', 'social'].includes(x.id)).slice(0, 60).map((x) => ({ id: x.id, name: clip(x.name, 60), free: x.approval === 'auto' })) };
+    return { ahead: deps.settings().goalAhead !== false, busy: (await deps.call('goals:all')).working, folder: c.project ? path.basename(c.project) : '', noShell: shellBlocked() ? 'Commands can only be allowed on your PC.' : '', sitesOff: !deps.settings().builtin?.browse?.enabled, tools: list.filter((x) => x.enabled && !['files', 'shell', 'social'].includes(x.id)).slice(0, 60).map((x) => ({ id: x.id, name: clip(x.name, 60), free: x.approval === 'auto' })) };
   },
-  goalStart: async ({ chatId, text, minutes, allow, msgId, recipes }) => {
+  // before it starts: what the model would have to ask, and what it will need (wants.js)
+  goalAhead: async ({ key, text, chatId, place, model }) => {
+    const c = chatId ? chatOf(chatId) : /^routine:/.test(String(place || '')) ? { project: (await deps.call('routine:get', { id: String(place).slice(8) })).folder } : place ? chatOf(place) : null; if (!/^[a-z0-9]{6,20}$/.test(String(key || ''))) throw new Refused(400, 'That did not work.');
+    const use = chatId ? undefined : model === 'auto' || offered.has(model) ? model : ''; if (use === '') throw new Refused(400, 'Choose a model from the list.');
+    const r = await deps.call('goal:ahead', { key: 'phone-' + key, text: clip(text, 6000), folder: c?.project || '', chatId: chatId || undefined, model: use });
+    return { points: r.points, questions: r.questions, needs: r.needs.map((n) => ({ id: n.id, name: clip(n.name, 60), on: n.on, free: n.free })) };
+  },
+  goalAheadStop: async ({ key }) => deps.call('goal:aheadStop', { key: 'phone-' + String(key || '').slice(0, 40) }),
+  // a goal kept with the way it was reached. The phone gets its words and the name of its folder; the PC knows where that is
+  routineGet: async ({ id }) => { const r = await deps.call('routine:get', { id: need(id, 'The routine') }); return { id: r.id, name: r.name, text: r.text, steps: r.steps.length, minutes: r.minutes, took: r.took, model: r.model, allow: { files: r.allow.files, shell: r.allow.shell && !shellBlocked(), tools: r.allow.tools }, folder: r.folder ? path.basename(r.folder) : '' }; },
+  routineMatch: async ({ text }) => { const r = await deps.call('routine:match', { text: clip(text, 6000) }); return r && { id: r.id, name: r.name, text: r.text, steps: r.steps.length, took: r.took, same: r.same }; },
+  routineKeep: async ({ chatId, better }) => { const c = chatOf(chatId); const r = await deps.call('routine:keep', { chatId, id: better ? c.goal?.routine?.id : undefined }); return { id: r.id, name: r.name }; },
+  routineRemove: async ({ id }) => deps.call('routine:delete', { id: need(id, 'The routine') }),
+  // a job for a whole list: it is started on the PC. From here it can be looked at, held and let go on
+  listGet: async ({ id }) => deps.call('list:get', { id: need(id, 'The list') }),
+  listAct: async ({ id, what }) => { if (!['pause', 'go', 'stop', 'again'].includes(what)) throw new Refused(400, 'That is not something a list can do.'); return deps.call('list:act', { id: need(id, 'The list'), what, without: without() }); },
+  listRemove: async ({ id }) => deps.call('list:delete', { id: need(id, 'The list') }),
+  goalMore: async ({ chatId }) => { chatOf(chatId); const r = await deps.call('goal:more', { chatId }); deps.external(chatId); return r; },
+  goalStart: async ({ chatId, text, minutes, allow, msgId, recipes, points, answers, routine }) => {
     chatOf(chatId); if (deps.runningIds().includes(chatId)) throw new Refused(409, 'Wait for the reply to finish, or press Stop first.');
     const a = allow && typeof allow === 'object' ? allow : {};
-    const r = await deps.call('goal:start', { chatId, msgId: UUID.test(msgId) ? msgId : undefined, text: clip(text, 6000), minutes: Number(minutes) || 60, allow: { files: !!a.files, shell: !!a.shell && !shellBlocked(), tools: Array.isArray(a.tools) ? a.tools.map(String).slice(0, 40) : [] }, recipes: Array.isArray(recipes) ? recipes.map(String).slice(0, 4) : undefined, without: without() });
+    const r = await deps.call('goal:start', { chatId, msgId: UUID.test(msgId) ? msgId : undefined, text: clip(text, 6000), minutes: Number(minutes) || 60, allow: { files: !!a.files, shell: !!a.shell && !shellBlocked(), tools: Array.isArray(a.tools) ? a.tools.map(String).slice(0, 40) : [] }, recipes: Array.isArray(recipes) ? recipes.map(String).slice(0, 4) : undefined, points: Array.isArray(points) ? points.slice(0, 20) : undefined, answers: Array.isArray(answers) ? answers.slice(0, 5) : undefined, routine: routine ? String(routine).slice(0, 60) : undefined, without: without() });
     deps.external(chatId); return { chatId: r.chatId, goal: goalOf(chatOf(chatId)) };
   },
   recipeMatch: async ({ text }) => (await deps.call('recipe:match', { text: clip(text, 6000) })).map((r) => ({ id: r.id, name: r.name, text: r.text })),
@@ -258,18 +276,18 @@ const routes = {
   recipeDrop: async ({ chatId }) => { chatOf(chatId); await deps.call('recipe:drop', { chatId }); return goalOf(chatOf(chatId)); },
   // all goals on one screen, and the line of those that wait. A folder is chosen by the chat that has it, never by its path
   goals: async () => {
-    const d = await deps.call('goals:all'), own = (g) => ({ id: g.id, title: clip(g.title, 160), state: g.state, why: g.why, ask: g.ask, error: g.error, done: g.done, of: g.of, at: g.at, now: g.now, proof: g.proof, unchecked: g.unchecked, perMin: g.perMin, limitMin: g.limitMin, spentMs: g.spentMs, retryAt: g.retryAt, from: g.from, changed: g.changed, folder: g.folder, model: g.model, ok: g.ok });
-    return { needs: d.needs.map(own), work: d.work.map(own), paused: d.paused.map(own), done: d.done.map(own), line: d.line, held: d.held, free: d.free, working: d.working };
+    const d = await deps.call('goals:all'), own = (g) => ({ id: g.id, title: clip(g.title, 160), state: g.state, why: g.why, ask: g.ask, error: g.error, done: g.done, of: g.of, at: g.at, now: g.now, proof: g.proof, unchecked: g.unchecked, lacks: g.lacks, perMin: g.perMin, limitMin: g.limitMin, spentMs: g.spentMs, retryAt: g.retryAt, from: g.from, changed: g.changed, folder: g.folder, model: g.model, ok: g.ok });
+    return { needs: d.needs.map(own), work: d.work.map(own), paused: d.paused.map(own), done: d.done.map(own), line: d.line, lists: d.lists, routines: d.routines, held: d.held, free: d.free, working: d.working };
   },
   goalPlaces: async () => {
-    const list = [], had = new Set(); for (const c of await deps.call('chats:list')) { const f = c.place; if (!f || had.has(f.toLowerCase())) continue; // newest first
+    const list = [], had = new Set(); for (const c of await deps.call('chats:list')) { const f = c.place; if (!f || c.list || had.has(f.toLowerCase())) continue; // newest first
       had.add(f.toLowerCase()); list.push({ id: c.id, name: path.basename(f) }); if (list.length >= 30) break; }
     const o = (await deps.call('connectors:list')).filter((x) => x.enabled && !['files', 'shell', 'social'].includes(x.id)).slice(0, 60).map((x) => ({ id: x.id, name: clip(x.name, 60), free: x.approval === 'auto' }));
-    return { folders: list, tools: o, noShell: shellBlocked() ? 'Commands can only be allowed on your PC.' : '', sitesOff: !deps.settings().builtin?.browse?.enabled, model: deps.settings().defaultModel || '' };
+    return { ahead: deps.settings().goalAhead !== false, folders: list, tools: o, noShell: shellBlocked() ? 'Commands can only be allowed on your PC.' : '', sitesOff: !deps.settings().builtin?.browse?.enabled, model: deps.settings().defaultModel || '' };
   },
-  goalNew: async ({ text, minutes, allow, place, model, recipes, line }) => {
-    const c = place ? chatOf(place) : null, a = allow && typeof allow === 'object' ? allow : {}, use = model === 'auto' || offered.has(model) ? model : ''; if (!use) throw new Refused(400, 'Choose a model from the list.'); if (place && !c.project) throw new Refused(409, 'That folder is not there any more.');
-    const o = { text: clip(text, 6000), minutes: Number(minutes) || 60, folder: c?.project || '', model: use, allow: { files: !!a.files, shell: !!a.shell && !shellBlocked(), tools: Array.isArray(a.tools) ? a.tools.map(String).slice(0, 40) : [] }, recipes: Array.isArray(recipes) ? recipes.map(String).slice(0, 4) : undefined, without: without() };
+  goalNew: async ({ text, minutes, allow, place, model, recipes, line, points, answers, routine }) => {
+    const own = /^routine:/.test(String(place || '')) ? await deps.call('routine:get', { id: String(place).slice(8) }) : null, c = own ? { project: own.folder } : place ? chatOf(place) : null, a = allow && typeof allow === 'object' ? allow : {}, use = model === 'auto' || offered.has(model) ? model : ''; if (!use) throw new Refused(400, 'Choose a model from the list.'); if (place && !c.project) throw new Refused(409, 'That folder is not there any more.');
+    const o = { text: clip(text, 6000), minutes: Number(minutes) || 60, folder: c?.project || '', model: use, allow: { files: !!a.files, shell: !!a.shell && !shellBlocked(), tools: Array.isArray(a.tools) ? a.tools.map(String).slice(0, 40) : [] }, recipes: Array.isArray(recipes) ? recipes.map(String).slice(0, 4) : undefined, points: Array.isArray(points) ? points.slice(0, 20) : undefined, answers: Array.isArray(answers) ? answers.slice(0, 5) : undefined, routine: routine ? String(routine).slice(0, 60) : undefined, without: without() };
     if (line) { const r = await deps.call('line:add', o); return { waiting: !!r.waiting, chatId: r.chatId || '' }; }
     const r = await deps.call('goal:start', o); deps.external(r.chatId); return { chatId: r.chatId };
   },
