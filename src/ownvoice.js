@@ -23,7 +23,7 @@ try:
     tell(ready=1)
     for line in sys.stdin:
         it = json.loads(line); text = it["text"]
-        n = len(text) + 2 * sum(c.isdigit() for c in text)   # "1905" takes as long as a long word
+        n = len(text) + 2 * sum(c.isdigit() or ord(c) > 0x1100 and c.isalpha() for c in text)   # "1905" takes as long as a long word, and a Chinese, Japanese or Korean sign as a syllable
         least, most, best = n / 32, n / 6 + 2.5, None        # what a person needs for it; more is babble, less is words left out
         for take in range(3):
             torch.manual_seed(job.get("seed", 7) + take * 101)
@@ -86,7 +86,7 @@ function drop(id) { if (!read(id)) return false; fs.rmSync(dir(id), { recursive:
 // ---------- speaking ----------
 const kill = (pid) => { try { execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {}); } catch {} }; const alive = new Set();
 // starts the program and waits until the voice is loaded. say(items) -> when every file is written
-async function start(id, { signal, device } = {}) {
+async function start(id, { signal, device, language } = {}) { // language: another one than that of the recording
   const v = read(id); if (!v) throw new Error('This voice is no longer there. Choose another one.'); const e = await engine(); if (!e.ok) throw new Error('The program for your narrator’s voice (Qwen3-TTS) was not found on this PC. Show where it is under “Your voices”.'); if (signal?.aborted) throw stopped();
   const p = spawn(e.python, ['-X', 'utf8', '-u', '-c', WORKER], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, PYTHONIOENCODING: 'utf-8' }, cwd: os.tmpdir() }); alive.add(p.pid);
   let err = '', buf = '', wait = null, over = null; const finish = (x) => { over = over || x || new Error('The narrator’s program closed.'); const w = wait; wait = null; w?.no(over); };
@@ -94,12 +94,12 @@ async function start(id, { signal, device } = {}) {
   p.stderr.on('data', (d) => { err = (err + d).slice(-3000); }); p.stdin.on('error', () => {}); p.on('error', (x) => finish(new Error(plain(x.message)))); p.on('close', () => { alive.delete(p.pid); finish(signal?.aborted ? stopped() : new Error(plain(err.trim().split('\n').pop() || 'it closed by itself'))); });
   const next = () => new Promise((yes, no) => { if (over) return no(over); wait = { yes, no }; }), send = (o) => p.stdin.write(JSON.stringify(o) + '\n'), off = () => { kill(p.pid); finish(stopped()); }; signal?.addEventListener('abort', off, { once: true });
   const close = async () => { signal?.removeEventListener('abort', off); if (over) return; p.stdin.end(); await Promise.race([new Promise((r) => p.once('close', r)), new Promise((r) => setTimeout(r, 6000))]); if (alive.has(p.pid)) kill(p.pid); };
-  try { const ready = next(); send({ model: e.model, ref_audio: dir(id, 'ref.wav'), ref_text: v.text, language: v.language, seed: 7, device }); await ready; } catch (x) { kill(p.pid); throw x; }
+  try { const ready = next(); send({ model: e.model, ref_audio: dir(id, 'ref.wav'), ref_text: v.text, language: LANGS.includes(language) ? language : v.language, seed: 7, device }); await ready; } catch (x) { kill(p.pid); throw x; }
   return { id, close, say: async (items, step) => { for (const [i, it] of items.entries()) { step?.(i / items.length); const done = next(); send(it); await done; } } };
 }
 // fn gets the loaded voice; the graphics card is its own until fn is through
-async function during(id, { signal, notice, device } = {}, fn) {
-  const work = async () => { notice?.('Loading your narrator’s voice'); const s = await start(id, { signal, device }); try { return await fn(s); } finally { await s.close(); } };
+async function during(id, { signal, notice, device, language } = {}, fn) {
+  const work = async () => { notice?.('Loading your narrator’s voice'); const s = await start(id, { signal, device, language }); try { return await fn(s); } finally { await s.close(); } };
   return device === 'cpu' ? work() : require('./gpu').withGpu({ needComfy: false, label: 'your narrator', signal, notice }, work);
 }
 const quit = () => { for (const pid of alive) kill(pid); };

@@ -75,18 +75,52 @@ const jotIO = {
 };
 function viewJots() { const box = h('div'); page('Voice notes', 'What you said into your phone, written out by a model on this PC: ideas for videos, to-dos, and messages to a chat.', null, box); jotList(box, jotIO); }
 async function jotCount() { const n = (await api('jots:list')).filter((x) => x.kind === 'todo' && x.text && !x.done).length; if (n !== S.jots) { S.jots = n; renderNav(); } } // the to-dos that are open
+// ---- real photos from free archives ----
+const photoIO = {
+  search: (ask) => api('archive:search', ask), pic: (id, big) => api('archive:pic', { id, big }), take: (id) => api('archive:take', { id }), kept: () => api('archive:kept'), credits: (ids) => api('archive:credits', { ids }), videos: () => api('videos:list'), lacks: (video) => api('archive:lacks', { video }), toVideo: (id, video, as) => api('archive:video', { id, video, as }), undo: (id) => api('archive:undo', { id }),
+  copy: (t) => navigator.clipboard.writeText(t), thumb: (file) => api('gallery:thumb', { file, width: 480 }), full: (file) => api('image:get', { file }), show: (file, x) => { go('gallery'); galleryViewer({ file, kind: 'image', prompt: x?.title || (typeof x === 'string' ? x : ''), credit: x?.credit || '', when: Date.now() }); },
+};
+let photoFrom = null;
+function viewPhotos() { const box = h('div'), from = photoFrom; photoFrom = null; page('Archive photos', 'Real photos from the Library of Congress and Wikimedia Commons, with what the archive says about the rights.', null, box); archiveFinder(box, photoIO, from || {}); }
+// ---- what works ----
+const worksIO = { get: (x) => api('works:get', x), topics: (x) => api('works:topics', x), move: (id, topic) => api('works:move', { id, topic }), stop: () => api('works:stop'), models: () => chatModels(), connect: () => go('connectors') };
+function viewWorks() { const box = h('div'); page('What works', 'How your YouTube and TikTok videos did, and what the good ones have in common.', null, box); worksPage(box, worksIO); }
+function onWorksEvent(s) { worksLive?.(s); if (s.done && !s.done.stopped && !$('[data-works]')) toast(s.done.ok ? 'Your videos are sorted by topic.' : s.done.error, s.done.ok ? '' : 'err'); }
+// ---- the same video in a second language ----
+const dubIO = {
+  state: () => api('dub:state'), take: (key) => api('dub:take', { key }), save: (patch) => api('dub:save', { patch }), listen: () => api('dub:listen'), translate: (id) => api('dub:translate', { id }), hear: (id) => api('dub:hear', { id }), make: () => api('dub:make'), stop: () => api('dub:stop'), both: () => api('dub:both'), picture: (at) => api('dub:picture', { at }), short: () => api('dub:short'),
+  videos: () => api('videos:list', { all: true }), films: async () => (await api('gallery:list', { kind: 'video', limit: 20 })).items, voices: () => api('say:voices'), ownVoices, sound: (id) => api('say:sound', { id }), models: () => chatModels(), music: (use) => songChoice(songIO, use), copy: (t) => navigator.clipboard.writeText(t), view: (r) => galleryViewer({ file: r.file, kind: 'video', prompt: r.name, label: r.to, w: r.w, h: r.h, secs: r.secs, op: 'dub', when: Date.now(), size: 0 }), queue: clipIO.queue, edit: (r) => openInClips({ file: r.file, prompt: r.name }),
+};
+function viewDub() { const box = h('div'); page('Second language', 'The same video again, translated and read by your narrator in another language.', null, box); dubPage(box, dubIO); }
+async function dubFor(key) { try { const s = await api('dub:state'); if (s.src !== key) { if (s.lines.some((l) => l.out) && !(await confirmBox('Begin with another video?', `The translation of “${s.name}” is cleared. Finished videos stay in the Gallery.`, 'Begin', false))) return; await api('dub:take', { key }); } go('dub'); } catch (e) { toast(cleanErr(e), 'err'); } }
+function onDubEvent(s) { dubLive?.(s); const d = s.done; if (d?.ok && d.kind === 'make' && S.view === 'gallery') GalleryState.fresh?.(); if (d && !d.stopped && d.kind !== 'hear' && !$('[data-dub]')) toast(d.ok ? { make: `The ${s.to} video is ready. It is in the Gallery.`, translate: 'The translation is ready.', listen: 'What is said is written down.' }[d.kind] : d.error, d.ok ? '' : 'err'); }
+// ---- thumbnails ----
+const thumbIO = {
+  state: () => api('thumbs:state'), save: (patch) => api('thumbs:save', { patch }), take: (key) => api('thumbs:take', { key }), fresh: () => api('thumbs:new'), ideas: () => api('thumbs:ideas'), draw: () => api('thumbs:draw'), stop: () => api('thumbs:stop'), offer: () => api('thumbs:offer'), look: (n) => api('thumbs:look', { n }), use: (x) => api('thumbs:use', x), picture: () => api('thumbs:picture'), keep: (i, image) => api('thumbs:keep', { i, image }), toVideo: (i, image) => api('thumbs:toVideo', { i, image }), undo: (id) => api('archive:undo', { id }),
+  videos: () => api('videos:list', { all: true }), films: async () => (await api('gallery:list', { kind: 'video', limit: 20 })).items, recent: async () => (await api('gallery:list', { kind: 'image', limit: 60 })).items, thumb: (file) => api('gallery:thumb', { file }), ownLabel: 'A photo from this PC…', own: () => pickPhoto(true), archive: (text) => archivePick(photoIO, text), models: () => chatModels(), copy: (t) => navigator.clipboard.writeText(t), show: photoIO.show,
+};
+function viewThumbs() { const box = h('div'); page('Thumbnails', 'Three designs for a video, each with a title. You see them as small as on a phone too.', null, box); thumbMaker(box, thumbIO); }
+async function thumbFor(key) { try { await api('thumbs:take', { key }); go('thumbs'); } catch (e) { toast(cleanErr(e), 'err'); } }
+function onThumbEvent(s) { thumbLive?.(s); if (s.done && !s.done.stopped && !$('[data-thumbs]')) toast(s.done.ok ? (s.done.kind === 'draw' ? 'The picture for your thumbnail is ready.' : 'The ideas for your thumbnail are ready.') : s.done.error, s.done.ok ? '' : 'err'); }
+// ---- a finished video, checked before it is posted ----
+const checkIO = {
+  get: (key) => api('check:get', { key }), check: (key) => api('check:run', { key }), stop: (key) => api('check:stop', { key }), okay: (key, what, on) => api('check:okay', { key, what, on }), moment: (key, at) => api('check:moment', { key, at }),
+  src: (key) => (key.startsWith('v:') ? api('videos:watch', { id: key.slice(2) }) : api('image:get', { file: key.slice(2) })),
+};
+const checkButton = (file, cls = 'btn') => h('button', { class: cls, dataset: { galCheck: '1' }, title: 'Look for black pictures, silent gaps, uneven volume and a wrong shape', onclick: () => filmCheckDialog('g:' + file, checkIO, { start: true }).catch((e) => toast(cleanErr(e), 'err')) }, 'Check it');
 // ---- the board of your videos ----
 const videoIO = {
+  check: checkIO,
   board: (fresh) => api('videos:board', { fresh }), thumb: (id) => api('videos:thumb', { id }), run: (id, stage) => api('videos:run', { id, stage }), rest: (id) => api('videos:rest', { id }), stop: (id) => api('videos:stop', { id }), mark: (id, on) => api('videos:mark', { id, on }), queue: (id) => api('videos:queue', { id }), posts: () => go('queue'),
-  facts: async (v) => { factFrom = await api('videos:script', { id: v.id }); go('facts'); }, watch: (id) => api('videos:watch', { id }), addFolder: () => api('videos:addFolder', {}), dropFolder: (dir) => api('videos:dropFolder', { dir }), steps: (group) => api('videos:steps', { group }), setSteps: (group, steps) => api('videos:setSteps', { group, steps }), folder: (id) => api('videos:folder', { id }),
+  facts: async (v) => { factFrom = await api('videos:script', { id: v.id }); go('facts'); }, photos: (v) => { photoFrom = { video: { id: v.id, name: v.name }, text: v.name }; go('photos'); }, thumbs: (v) => thumbFor('v:' + v.id), dub: (v) => dubFor('v:' + v.id), watch: (id) => api('videos:watch', { id }), addFolder: () => api('videos:addFolder', {}), dropFolder: (dir) => api('videos:dropFolder', { dir }), steps: (group) => api('videos:steps', { group }), setSteps: (group, steps) => api('videos:setSteps', { group, steps }), folder: (id) => api('videos:folder', { id }),
 };
 function viewVideos() { const box = h('div'); page('My videos', 'One card per video: how far it is, what is missing, and a button for its next step.', null, box); videoBoard(box, videoIO); }
 // ---- a topic becomes a short ----
 const shortIO = {
   state: () => api('shorts:state'), save: (patch) => api('shorts:save', { patch }), fresh: () => api('shorts:new'), write: () => api('shorts:write', {}), draw: (id) => api('shorts:draw', { id }), listen: (id) => api('shorts:listen', { id }), make: () => api('shorts:make', {}), stop: () => api('shorts:stop'),
   ownVoices, voices: () => api('say:voices'), sound: (id) => api('say:sound', { id }), thumb: (file) => api('gallery:thumb', { file }), models: () => chatModels(), music: (use) => songChoice(songIO, use), cast: castIO,
-  ownPic: () => pickPhoto(true), setPic: (id, file) => api('shorts:pic', { id, file }), pic: (file) => galleryViewer({ file, kind: 'image', prompt: '', when: Date.now() }),
-  view: clipIO.gallery, queue: clipIO.queue, edit: (r) => openInClips({ file: r.file, prompt: r.name }),
+  archive: (text) => archivePick(photoIO, text), ownPic: () => pickPhoto(true), setPic: (id, file) => api('shorts:pic', { id, file }), pic: (file) => galleryViewer({ file, kind: 'image', prompt: '', when: Date.now() }),
+  view: clipIO.gallery, queue: clipIO.queue, edit: (r) => openInClips({ file: r.file, prompt: r.name }), dub: () => dubFor('short'),
 };
 function viewShorts() {
   const box = h('div');

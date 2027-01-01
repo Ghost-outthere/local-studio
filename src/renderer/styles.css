@@ -389,3 +389,4 @@ input.title-edit:focus { border-color: var(--accent); background: var(--bg); }
 /* a list in one column: without this a long line that should end in “…” makes the column, and the whole page, as wide as itself */
 [style*="display: grid"] { grid-template-columns: minmax(0, 1fr); }
 .binlink { display: flex; align-items: center; gap: 6px; width: 100%; margin: 8px 0 4px; padding: 7px 8px; border: 0; border-radius: 9px; background: none; color: var(--faint); font-size: 12.5px; cursor: pointer; } .binlink:hover { background: var(--hover); color: var(--text); }
+.chat-item .unsent { color: var(--warn); }

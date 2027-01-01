@@ -19,12 +19,12 @@ const num = (v, lo, hi, def) => { const n = Number(v); return v === '' || v === 
 const skip = (from) => (from > 0.0005 ? ['-ss', from.toFixed(3)] : []);
 // the sound at its true times: where a recording has none, or begins later, there is silence. Otherwise all that follows would come too early
 const placed = (rate, secs) => `aresample=${rate}:async=1:first_pts=0${secs ? `,atrim=end=${secs.toFixed(3)}` : ''}`;
-function tool(cmd, args, { signal, cwd, onTime, binary } = {}) {
+function tool(cmd, args, { signal, cwd, onTime, onErr, binary } = {}) {
   return new Promise((resolve, reject) => {
     const p = spawn(cmd, args, { cwd, windowsHide: true, signal }), out = [];
     let err = '';
     p.stdout.on('data', (d) => { if (!onTime) return out.push(d); const m = [...String(d).matchAll(/out_time_us=(\d+)/g)].pop(); if (m) onTime(Number(m[1]) / 1e6); });
-    p.stderr.on('data', (d) => { err = (err + d).slice(-4000); });
+    p.stderr.on('data', (d) => { err = (err + d).slice(-4000); onErr?.(String(d)); });
     p.on('error', (e) => { if (!signal?.aborted) reject(e.code === 'ENOENT' ? new Error('The clip editor needs ffmpeg, a free video program. Run "winget install Gyan.FFmpeg" in PowerShell, then restart A. I. Studio.') : e); }); // when stopped, wait for it to have really ended
     p.on('close', (code) => {
       if (signal?.aborted) return reject(Object.assign(new Error('Stopped'), { name: 'AbortError' }));
@@ -48,7 +48,7 @@ async function probe(file) {
   const rate = (s) => { const [x, y] = String(s || '').split('/').map(Number); return x && y ? x / y : 0; };
   const turn = Math.abs(Number(v.side_data_list?.find((s) => s.rotation !== undefined)?.rotation ?? v.tags?.rotate ?? 0)) % 180 === 90;
   const par = rate(String(v.sample_aspect_ratio || '1:1').replace(':', '/')) || 1, w = Math.round(v.width * par);
-  const r = { par, secs: Number(j.format?.duration) || Number(v.duration) || 0, w: turn ? v.height : w, h: turn ? w : v.height, fps: rate(v.avg_frame_rate) || rate(v.r_frame_rate) || 30, audio: !!a, video: v.index, sound: a?.index, hdr: /^(arib-std-b67|smpte2084)$/.test(v.color_transfer || '') };
+  const r = { par, secs: Number(j.format?.duration) || Number(v.duration) || 0, w: turn ? v.height : w, h: turn ? w : v.height, fps: rate(v.avg_frame_rate) || rate(v.r_frame_rate) || 30, audio: !!a, video: v.index, sound: a?.index, hdr: /^(arib-std-b67|smpte2084)$/.test(v.color_transfer || ''), vcodec: v.codec_name || '', pix: v.pix_fmt || '' };
   if (!(r.secs > 0)) throw new Error(`“${path.basename(file)}” does not say how long it is, so it cannot be cut.`);
   if (probes.size > 200) probes.clear();
   probes.set(key, r);
@@ -60,12 +60,13 @@ const stamp = (s) => { const c = Math.max(0, Math.round(s * 100)); return `${Mat
 const assText = (t) => String(t).replace(/\\/g, '\\\u2060').replace(/\{/g, '\\{').replace(/\}/g, '\\}').replace(/\r?\n/g, '\\N');
 // two captions that overlap for a moment are set above each other, and the later one stays up there: so one ends where the next begins
 const apart = (lines) => { const l = [...lines].sort((a, b) => a.from - b.from); return l.map((x, i) => { const n = l[i + 1]; return n && n.from > x.from && x.to > n.from && x.to - n.from < 0.4 ? { ...x, to: n.from } : x; }); };
-function ass(lines, W, H, { look = 'outline', place = 'bottom', size = 'm' } = {}) {
+// low: where the lowest line ends, as a share of the height (on a covered strip)
+function ass(lines, W, H, { look = 'outline', place = 'bottom', size = 'm', low } = {}) {
   const px = Math.round(Math.min(W, H) * ({ s: 0.05, m: 0.066, l: 0.088 }[size] || 0.066)), edge = Math.max(2, Math.round(px * 0.09));
   const colour = look === 'yellow' ? '&H0000D7FF' : '&H00FFFFFF', box = look === 'box';
   const up = Math.round(H * (place === 'top' ? 0.08 : H > W ? 0.16 : 0.07)); // on an upright video the app's own buttons cover the lowest part
   return `[Script Info]\nScriptType: v4.00+\nPlayResX: ${W}\nPlayResY: ${H}\nWrapStyle: 0\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n`
-    + `Style: S,Segoe UI,${px},${colour},${colour},${box ? '&H50000000' : '&H00000000'},&H50000000,-1,0,0,0,100,100,0,0,${box ? 3 : 1},${box ? Math.round(px * 0.22) : edge},0,${{ top: 8, middle: 5 }[place] || 2},${Math.round(W * 0.07)},${Math.round(W * 0.07)},${place === 'middle' ? 0 : up},1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n`
+    + `Style: S,Segoe UI,${px},${colour},${colour},${box ? '&H50000000' : '&H00000000'},&H50000000,-1,0,0,0,100,100,0,0,${box ? 3 : 1},${box ? Math.round(px * 0.22) : edge},0,${low ? 2 : { top: 8, middle: 5 }[place] || 2},${Math.round(W * 0.07)},${Math.round(W * 0.07)},${low ? Math.round(H * (1 - low) + px * 0.35) : place === 'middle' ? 0 : up},1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n`
     + apart(lines).map((l) => `Dialogue: 0,${stamp(l.from)},${stamp(l.to)},S,,0,0,0,,${assText(l.text)}`).join('\n') + '\n';
 }
 
@@ -113,6 +114,7 @@ function plan(parts, spec = {}) {
   const voices = (spec.voices || []).map((x) => ({ ...x, at: num(x.at, 0, 36000, 0) })), done = Math.max(0, ...voices.map((x) => x.at + x.secs + 0.3)), extra = voices.length && done > at + 0.05 ? done - at : 0;
   if (extra) { graph.push(`[v]tpad=stop_mode=clone:stop_duration=${extra.toFixed(3)}[vh]`, `[s]apad,atrim=0:${(at + extra).toFixed(3)}[sh]`); v = 'vh'; s = 'sh'; at += extra; }
   for (const l of spec.lines || []) if (l.to - l.from > 0.05 && String(l.text || '').trim()) lines.push({ from: l.from, to: Math.min(at, l.to), text: String(l.text).trim() });
+  if (spec.cover) { const cell = Math.max(12, Math.min(W, H) * 0.05), y = even(H * spec.cover.from), n = Math.max(16, Math.min(H - y, even(H * (spec.cover.to - spec.cover.from)))); graph.push(`[${v}]split[w0][w1]`, `[w1]crop=${W}:${n}:0:${y},scale=${Math.max(8, even(W / cell))}:${Math.max(4, even(n / cell))}:flags=area,scale=${W}:${n}:flags=bicubic,eq=brightness=-0.16,setsar=1,format=yuv420p[w2]`, `[w0][w2]overlay=0:${y},format=yuv420p[w3]`); v = 'w3'; } // old captions in the picture, out of focus (made tiny and large again: gblur gets the colors of so low a strip wrong)
   if (lines.length) { graph.push(`[${v}]ass=captions.ass[vc]`); v = 'vc'; }
   if (spec.music?.path) {
     const vol = num(spec.music.volume, 0, 200, 40) / 100, skip = num(spec.music.from, 0, 36000, 0);

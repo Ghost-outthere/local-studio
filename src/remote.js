@@ -103,6 +103,8 @@ const without = () => (shellBlocked() ? ['shell'] : []);
 function approvals() {
   return deps.approvals().map((a) => ({ id: a.id, chatId: a.chatId, connector: a.connector, tool: a.tool, args: clip(JSON.stringify(a.args || {}, null, 2), 4000), risk: a.risk, why: a.why || '', safe: !!a.safe, ...(a.hand ? { hand: true } : {}), by: a.by ? clip(a.by, 40) : undefined, blocked: shellBlocked() && String(a.name).startsWith('shell__'), ...(a.picture ? { picture: a.picture } : {}) }));
 }
+const photoKey = (k) => { if (!/^[cl]\d{1,14}$/.test(String(k || ''))) throw new Refused(400, 'The photo is missing.'); return String(k); };
+const filmKey = (k) => { if (!/^(v:[0-9a-f]{16}|g:[^\\/:*?"<>|]{1,200}\.(mp4|webm))$/i.test(String(k || ''))) throw new Refused(400, 'The video is missing.'); return String(k); };
 const need = (v, what) => { if (typeof v !== 'string' || !v) throw new Refused(400, what + ' is missing.'); return v; };
 const chatOf = (id) => { const c = deps.chat(need(id, 'The chat')); if (!c) throw new Refused(404, 'That chat no longer exists.'); return c; };
 // documents sent from the phone for one message: read once, then removed
@@ -141,6 +143,7 @@ function uploaded(id) {
 const clipPart = (p) => ({ ...(p?.file ? { file: path.basename(String(p.file)) } : { path: uploaded(p?.upload) }), name: clip(p?.name, 120), from: p?.from, to: p?.to, pos: p?.pos, follow: !!p?.follow, caps: Array.isArray(p?.caps) ? p.caps.slice(0, 400) : [] });
 function sentSound(id) { const f = path.join(uploads(), path.basename(need(id, 'The music'))); if (!SOUND.test(f) || !fs.existsSync(f)) throw new Refused(400, 'That music is not on the PC any more. Choose it again.'); return f; }
 let clipFromPhone = false, momentsFromPhone = false, batchFromPhone = false, shortFromPhone = false, musicFromPhone = false, factFromPhone = false;
+let worksFromPhone = false, thumbFromPhone = false, checkFromPhone = ''; // the video whose check was started on a phone
 const cut = (b) => (b && typeof b === 'object' ? { x: Number(b.x) || 0, y: Number(b.y) || 0, w: Number(b.w) || 0, h: Number(b.h) || 0 } : undefined), only = (l) => (Array.isArray(l) ? { cast: l.slice(0, 100).map(String) } : {});
 const capsLook = (c) => (c && typeof c === 'object' ? { look: c.look, place: c.place, size: c.size } : {});
 const pictures = (a) => (Array.isArray(a) ? a : []).filter((b) => typeof b === 'string' && /^(iVBORw0KGgo|\/9j\/)[A-Za-z0-9+/=]*$/.test(b)).slice(0, 4);
@@ -428,7 +431,40 @@ const routes = {
   videoMark: async ({ id, on }) => deps.call('videos:mark', { id: need(id, 'The video'), on: !!on }),
   videoQueue: async ({ id }) => deps.call('videos:queue', { id: need(id, 'The video') }),
   videoScript: async ({ id }) => deps.call('videos:script', { id: need(id, 'The video') }),
-  videoList: async () => deps.call('videos:list'),
+  videoList: async ({ all }) => deps.call('videos:list', { all: !!all }),
+  // ---- the check before posting: a video on the board by its number, or one in the Gallery by its plain name ----
+  // ---- what works: numbers only, and the accounts are those the PC named ----
+  works: async ({ account, fresh }) => deps.call('works:get', { account: String(account || ''), fresh: !!fresh }),
+  worksTopics: async ({ model, again }) => { const x = await deps.call('works:topics', { model: clip(model || 'auto', 200), again: !!again }); worksFromPhone = true; return x; },
+  worksMove: async ({ id, topic }) => deps.call('works:move', { id: need(id, 'The video'), topic: clip(topic || '', 60) }),
+  worksStop: async () => deps.call('works:stop'),
+  // ---- thumbnails. The page draws them; a picture to draw on is named by the number the PC gave it, or is one in the Gallery ----
+  thumbs: async () => deps.call('thumbs:state'),
+  thumbSave: async ({ patch }) => { const p = patch && typeof patch === 'object' ? patch : {}, out = {}; for (const k of ['name', 'text', 'wide', 'model', 'scene', 'designs']) if (k in p) out[k] = p[k]; return deps.call('thumbs:save', { patch: out }); },
+  thumbTake: async ({ key }) => deps.call('thumbs:take', { key: filmKey(key) }),
+  thumbNew: async () => deps.call('thumbs:new'),
+  thumbStop: async () => deps.call('thumbs:stop'),
+  thumbIdeas: async () => { const x = await deps.call('thumbs:ideas'); thumbFromPhone = true; return x; },
+  thumbDraw: async () => { const x = await deps.call('thumbs:draw'); thumbFromPhone = true; return x; },
+  thumbOffer: async () => ({ items: await deps.call('thumbs:offer') }),
+  thumbLook: async ({ n }) => { if (!/^[fp]\d{1,2}$/.test(String(n || ''))) throw new Refused(400, 'The picture is missing.'); return { data: await deps.call('thumbs:look', { n }) }; },
+  thumbUse: async ({ n, file }) => { if (!file && !/^[fp]\d{1,2}$/.test(String(n || ''))) throw new Refused(400, 'The picture is missing.'); return deps.call('thumbs:use', file ? { file: path.basename(String(file)) } : { n }); },
+  thumbPicture: async () => ({ data: await deps.call('thumbs:picture') }),
+  thumbKeep: async ({ i, image, video }) => deps.call(video ? 'thumbs:toVideo' : 'thumbs:keep', { i: Number(i), image: String(image || '') }),
+  // ---- real photos from free archives. A picture is named by the id the PC gave it, a video by its number, a missing picture by its place in the list ----
+  photos: async ({ text, where, page }) => deps.call('archive:search', { text: clip(text, 200), where: ['loc', 'commons'].includes(where) ? where : '', page: Number(page) || 0 }),
+  photoPic: async ({ id, big }) => ({ data: await deps.call('archive:pic', { id: photoKey(id), big: !!big }) }),
+  photoTake: async ({ id }) => deps.call('archive:take', { id: photoKey(id) }),
+  photoKept: async () => ({ items: await deps.call('archive:kept') }),
+  photoCredits: async ({ ids }) => ({ text: await deps.call('archive:credits', { ids: (Array.isArray(ids) ? ids : []).slice(0, 200).map(photoKey) }) }),
+  photoLacks: async ({ video }) => deps.call('archive:lacks', { video: need(video, 'The video') }),
+  photoVideo: async ({ id, video, as }) => deps.call('archive:video', { id: photoKey(id), video: need(video, 'The video'), as: Number.isInteger(as) ? as : -1 }),
+  photoUndo: async ({ id }) => deps.call('archive:undo', { id: need(id, 'The change') }),
+  checkGet: async ({ key }) => deps.call('check:get', { key: filmKey(key) }),
+  checkRun: async ({ key }) => { const x = await deps.call('check:run', { key: filmKey(key) }); checkFromPhone = key; return x; },
+  checkStop: async ({ key }) => deps.call('check:stop', { key: filmKey(key) }),
+  checkOkay: async ({ key, what, on }) => deps.call('check:okay', { key: filmKey(key), what: clip(what, 60), on: !!on }),
+  checkMoment: async ({ key, at }) => ({ data: await deps.call('check:moment', { key: filmKey(key), at: Number(at) || 0 }) }),
   clipLast: async ({ file }) => ({ data: await deps.call('clips:last', { file: need(file, 'The video') }) }),
   doctorCheck: async ({ chatId }) => { chatOf(chatId); return deps.call('doctor:check', { chatId }); },
   doctorFix: async ({ chatId, ids }) => { chatOf(chatId); const r = await deps.call('doctor:fix', { chatId, ids: Array.isArray(ids) ? ids : [] }); deps.external(chatId); return r; },
@@ -711,6 +747,18 @@ function event(channel, p) {
     if (!p.busy && shortFromPhone && p.kind !== 'speak') { shortFromPhone = false; const done = { write: 'The script is ready', draw: 'The pictures are ready', make: 'Your short is ready' }[p.kind]; if (!p.result?.stopped) alert('replies', p.result?.ok ? done : 'Your short needs a look', p.result?.ok ? 'Tap to open it.' : 'Something went wrong. Tap to see what.', { kind: 'shorts', chatId: '' }); }
   }
   if (channel === 'videos:changed') out = { type: 'videos' };
+  if (channel === 'works:event') {
+    out = { type: 'works', ...p };
+    if (p.done && worksFromPhone) { worksFromPhone = false; if (!p.done.stopped) alert('replies', p.done.ok ? 'Your videos are sorted by topic' : 'Your videos could not be sorted', p.done.ok ? 'Tap to look.' : 'Tap to see why.', { kind: 'works', chatId: '' }); }
+  }
+  if (channel === 'thumbs:event') {
+    out = { type: 'thumb', ...p };
+    if (p.done && thumbFromPhone) { thumbFromPhone = false; if (!p.done.stopped) alert('replies', p.done.ok ? (p.done.kind === 'draw' ? 'The picture for your thumbnail is ready' : 'Ideas for your thumbnail are ready') : 'Your thumbnail could not be finished', p.done.ok ? 'Tap to look.' : 'Tap to see why.', { kind: 'thumbs', chatId: '' }); }
+  }
+  if (channel === 'check:event') {
+    out = { type: 'check', ...p };
+    if (p.done && checkFromPhone === p.done.key) { checkFromPhone = ''; if (!p.done.stopped) alert('replies', p.done.ok ? 'Your video is checked' : 'Your video could not be checked', p.done.ok ? (p.done.found ? `${p.done.found} thing${p.done.found === 1 ? '' : 's'} to look at.` : 'Nothing was found.') : 'Open it to see why.', { kind: p.done.key.startsWith('v:') ? 'videos' : 'gallery', chatId: '' }); }
+  }
   if (channel === 'jots:changed') out = { type: 'jots' };
   if (channel === 'facts:event') {
     out = { type: 'fact', ...p };
@@ -748,7 +796,7 @@ function event(channel, p) {
 // ---------------- http ----------------
 const PAGES = {
   '/': ['phone/index.html', 'text/html'], '/app.js': ['phone/app.js', 'text/javascript'], '/style.css': ['phone/style.css', 'text/css'],
-  '/util.js': ['renderer/util.js', 'text/javascript'], '/kept.js': ['phone/kept.js', 'text/javascript'], '/asking.js': ['renderer/asking.js', 'text/javascript'], '/goals.js': ['renderer/goals.js', 'text/javascript'], '/changes.js': ['renderer/changes.js', 'text/javascript'], '/goalboard.js': ['renderer/goalboard.js', 'text/javascript'], '/bigjob.js': ['renderer/bigjob.js', 'text/javascript'], '/away.js': ['phone/away.js', 'text/javascript'], '/native.js': ['phone/native.js', 'text/javascript'], '/talk.js': ['phone/talk.js', 'text/javascript'], '/share.js': ['phone/share.js', 'text/javascript'], '/clipedit.js': ['renderer/clipedit.js', 'text/javascript'], '/shortmaker.js': ['renderer/shortmaker.js', 'text/javascript'], '/songs.js': ['renderer/songs.js', 'text/javascript'], '/jots.js': ['renderer/jots.js', 'text/javascript'], '/voicenote.js': ['phone/voicenote.js', 'text/javascript'], '/factcheck.js': ['renderer/factcheck.js', 'text/javascript'], '/videoboard.js': ['renderer/videoboard.js', 'text/javascript'], '/castname.js': ['renderer/castname.js', 'text/javascript'], '/cast.js': ['renderer/cast.js', 'text/javascript'], '/change.js': ['renderer/change.js', 'text/javascript'], '/paint.js': ['renderer/paint.js', 'text/javascript'], '/create.css': ['renderer/create.css', 'text/css'], '/sw.js': ['phone/sw.js', 'text/javascript'],
+  '/util.js': ['renderer/util.js', 'text/javascript'], '/kept.js': ['phone/kept.js', 'text/javascript'], '/asking.js': ['renderer/asking.js', 'text/javascript'], '/filmcheck.js': ['renderer/filmcheck.js', 'text/javascript'], '/archive.js': ['renderer/archive.js', 'text/javascript'], '/works.js': ['renderer/works.js', 'text/javascript'], '/thumbmaker.js': ['renderer/thumbmaker.js', 'text/javascript'], '/goals.js': ['renderer/goals.js', 'text/javascript'], '/changes.js': ['renderer/changes.js', 'text/javascript'], '/goalboard.js': ['renderer/goalboard.js', 'text/javascript'], '/bigjob.js': ['renderer/bigjob.js', 'text/javascript'], '/away.js': ['phone/away.js', 'text/javascript'], '/native.js': ['phone/native.js', 'text/javascript'], '/talk.js': ['phone/talk.js', 'text/javascript'], '/share.js': ['phone/share.js', 'text/javascript'], '/clipedit.js': ['renderer/clipedit.js', 'text/javascript'], '/shortmaker.js': ['renderer/shortmaker.js', 'text/javascript'], '/songs.js': ['renderer/songs.js', 'text/javascript'], '/jots.js': ['renderer/jots.js', 'text/javascript'], '/voicenote.js': ['phone/voicenote.js', 'text/javascript'], '/factcheck.js': ['renderer/factcheck.js', 'text/javascript'], '/videoboard.js': ['renderer/videoboard.js', 'text/javascript'], '/castname.js': ['renderer/castname.js', 'text/javascript'], '/cast.js': ['renderer/cast.js', 'text/javascript'], '/change.js': ['renderer/change.js', 'text/javascript'], '/paint.js': ['renderer/paint.js', 'text/javascript'], '/create.css': ['renderer/create.css', 'text/css'], '/sw.js': ['phone/sw.js', 'text/javascript'],
 };
 // All files of the page carry one edition number, and its worker (phone/sw.js) keeps that set on the phone: so the page also opens
 // while this PC is off, and never with files of two versions mixed.

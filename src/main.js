@@ -1193,7 +1193,7 @@ for (const [k, f] of Object.entries({ state: () => dock.state(), open: ({ url, b
 const doing = require('./doing')({
   chats: () => store.listChats(), running: () => [...runs.keys()], lists: () => require('./goallist').list(), clips: () => clips.state(), shorts: () => shorts.state().job, music: () => music.state().job,
   jobs: () => jobs.list(), programs: () => programs.running(), sites: () => browse.list(), libraries: () => rag.working(), pulls: () => [...pullAt].map(([name, p]) => ({ name, ...p })), update: () => updater.getState(),
-  posts: () => postqueue.list(), tasks: () => scheduler.list(), more: () => { const j = facts.state().job, n = jots.state(); return [...(j ? [{ kind: 'facts', id: j.id, title: 'Fact check: ' + j.name, sub: j.stage, more: { pct: j.pct, eta: j.eta, go: { view: 'facts' } } }] : []), ...(n ? [{ kind: 'jots', id: n.id, title: 'Writing out a voice note', sub: n.left ? `${n.left} more wait` : '', more: { pct: n.pct, go: { view: 'jots' } } }] : [])]; },
+  posts: () => postqueue.list(), tasks: () => scheduler.list(), more: () => { const j = facts.state().job, n = jots.state(), c = filmcheck.state().now, tb = thumbs.state().job, ww = works.working(), db = dub.working(); return [...(db ? [{ kind: 'dub', id: 'dub', title: 'A video in a second language', sub: db.stage, more: { pct: db.pct, go: { view: 'dub' } } }] : []), ...(ww ? [{ kind: 'works', id: 'works', title: 'Sorting your videos by topic', sub: ww.stage, more: { go: { view: 'works' } } }] : []), ...(tb ? [{ kind: 'thumbs', id: 'thumb', title: tb.kind === 'draw' ? 'A picture for a thumbnail' : 'Ideas for a thumbnail', sub: tb.stage, more: { pct: tb.pct, go: { view: 'thumbs' } } }] : []), ...(c ? [{ kind: 'check', id: c.key, title: 'Checking: ' + c.name, sub: c.stage, more: { pct: c.pct, go: { view: c.key.startsWith('v:') ? 'videos' : 'gallery' } } }] : []), ...(j ? [{ kind: 'facts', id: j.id, title: 'Fact check: ' + j.name, sub: j.stage, more: { pct: j.pct, eta: j.eta, go: { view: 'facts' } } }] : []), ...(n ? [{ kind: 'jots', id: n.id, title: 'Writing out a voice note', sub: n.left ? `${n.left} more wait` : '', more: { pct: n.pct, go: { view: 'jots' } } }] : [])]; },
   held: () => ({ posts: !!store.getSettings().queuePaused, tasks: !!store.getSettings().tasksPaused }), lately: (n) => activity.list(n), card: () => gpu.status(),
 });
 handle('doing:state', () => doing.state());
@@ -1871,13 +1871,68 @@ handle('jots:clear', () => jots.clearDone());
 handle('jots:sound', ({ id }) => { const f = jots.sound(id); return `data:audio/${{ '.m4a': 'mp4' }[path.extname(f)] || path.extname(f).slice(1)};base64,` + fs.readFileSync(f).toString('base64'); });
 // ---- the board of your videos, see videos.js. Folders and commands are only set on this PC ----
 const videos = require('./videos')({
-  get file() { return store.p('videos.json'); }, tell: () => send('videos:changed', {}), log: (t) => activity.add('task', t), snap: (f) => undo.snap(f, {}), snapped: (id, f) => undo.done(id, f),
+  checked: (key, file) => filmcheck.of(key, file), checking: (key) => { const s = filmcheck.state(); return s.now?.key === key ? { pct: s.now.pct } : s.wait.includes(key) ? { pct: 0 } : null; }, made: (id) => filmcheck.check('v:' + id, { auto: true }).catch((e) => log('ERROR', 'film check: ' + e.message)),
+  get file() { return store.p('videos.json'); }, tell: () => send('videos:changed', {}), log: (t) => activity.add('task', t), snap: (f) => undo.snap(f, {}), snapped: (id, f) => undo.done(id, f), convert: async (from, to) => (/\.jpe?g$/i.test(from) && /\.jpe?g$/i.test(to) ? fs.promises.copyFile(from, to, fs.constants.COPYFILE_EXCL) : clips.tool('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-n', '-i', from, '-frames:v', '1', to])),
   start: (o) => jobs.start(o), stop: (id) => jobs.stop(id), job: (id) => jobs.list().find((j) => j.id === id) || null, posts: () => postqueue.list(), drafts: () => postqueue.drafts(),
   draft: async ({ file, name, about }) => {
     const ext = path.extname(file).toLowerCase(); if (!['.mp4', '.webm'].includes(ext)) throw new Error('Only .mp4 and .webm videos can wait in the Post queue.'); const to = `video-${crypto.randomUUID()}${ext}`, abs = path.join(galleryMod.dir(), to);
     fs.mkdirSync(galleryMod.dir(), { recursive: true }); await fs.promises.copyFile(file, abs); const p = await clips.probe(abs).catch(() => ({})); galleryMod.note(to, { prompt: name, label: 'My videos', secs: p.secs }); postqueue.addDraft({ file: to, name, about, secs: p.secs, w: p.w, h: p.h, from: 'My videos' }); return to;
   },
 });
+// ---- real photos from free archives, see archives.js ----
+const archives = require('./archives')({
+  web: (u, o) => tools.webRequest(u, o), ffmpeg: (args, o) => clips.tool('ffmpeg', args, o), get file() { return store.p('archives.json'); }, dir: () => galleryMod.dir(), note: (f, i) => galleryMod.note(f, i), there: (f) => fs.existsSync(path.join(galleryMod.dir(), galleryMod.plain(f))), log: (t) => activity.add('task', t),
+});
+const photoUndo = new Map(); // only what was put into a video's folder here can be taken out again this way
+handle('archive:search', (a) => archives.search(a || {}));
+handle('archive:pic', ({ id, big }) => archives.pic(id, !!big));
+handle('archive:take', ({ id }) => archives.take(id));
+handle('archive:kept', () => archives.kept());
+handle('archive:credits', ({ ids }) => archives.credits(Array.isArray(ids) ? ids : []));
+handle('archive:lacks', ({ video }) => videos.lacks(video));
+handle('archive:video', async ({ id, video, as }) => { const x = await archives.take(id), r = await videos.addPic(video, path.join(galleryMod.dir(), x.file), { as: Number.isInteger(as) ? as : -1, title: x.title, credit: x.credit }), key = store.uid(); archives.used(id, r.video); photoUndo.set(key, r.undo); return { name: r.name, video: r.video, undo: key }; });
+handle('archive:undo', ({ id }) => { const l = photoUndo.get(id); if (!l) throw new Error('That is no longer on record.'); for (const u of l) { const r = undo.restore(u, {}); if (!r.ok && !/Already undone/.test(r.error)) return r; } photoUndo.delete(id); send('videos:changed', {}); return { ok: true }; });
+// ---- the same video in a second language, see dub.js ----
+const dub = require('./dub')({
+  get file() { return store.p('dub.json'); }, ask: askModel, short: () => shorts.forDub(), video: (key) => filmOf(key), listener: () => momentHelp(), clips, assemble: shorts.assemble, note: (f, i) => galleryMod.note(f, i), there: (f) => fs.existsSync(path.join(galleryMod.dir(), galleryMod.plain(f))),
+  tell: (s, r) => { send('dub:event', r ? { ...s, done: r } : s); if (r?.ok && r.kind === 'make') activity.add('task', `Second language: made “${String(s.result?.name).slice(0, 60)}” in ${s.result?.to}`); else if (r && !r.ok && !r.stopped) log('ERROR', 'second language: ' + r.error); },
+});
+handle('dub:state', () => dub.state()); handle('dub:take', ({ key }) => dub.take(key)); handle('dub:save', ({ patch }) => dub.save(patch || {})); handle('dub:stop', () => dub.stop()); handle('dub:both', () => dub.both()); handle('dub:picture', ({ at } = {}) => dub.picture(at));
+handle('dub:short', () => { const s = shorts.forDub(); return s.scenes.length && s.scenes.every((x) => x.pic || x.clip) ? s.title || 'Short' : ''; });
+handle('dub:listen', () => started(dub.listen())); handle('dub:translate', (a) => started(dub.translate(a || {}))); handle('dub:hear', ({ id }) => started(dub.hear(id))); handle('dub:make', () => { roomForVideo(); return started(dub.make()); });
+// ---- what works: your numbers on YouTube and TikTok, see whatworks.js ----
+const works = require('./whatworks')({ get file() { return store.p('whatworks.json'); }, accounts: () => require('./social').status().accounts.map((a) => ({ id: a.id, platform: a.platform, label: a.label })), fetch: (id) => require('./social').allVideos(id), scripts: () => videos.openings(), ask: askModel, tell: (s) => { send('works:event', s); if (s.done && !s.done.ok && !s.done.stopped) log('ERROR', 'what works: ' + s.done.error); } });
+handle('works:get', (a) => works.get(a || {})); handle('works:topics', (a) => started(works.topics(a || {}))); handle('works:move', (a) => works.move(a || {})); handle('works:stop', () => works.stop());
+// ---- thumbnails: three designs for a video, see thumbs.js ----
+const thumbs = require('./thumbs')({
+  get file() { return store.p('thumbs.json'); }, get work() { return store.p('thumbpic.jpg'); }, dir: () => galleryMod.dir(), note: (f, i) => galleryMod.note(f, i), ask: askModel,
+  tell: (s, r) => { send('thumbs:event', r ? { ...s, done: r } : s); if (r && !r.ok && !r.stopped) log('ERROR', 'thumbnail: ' + r.error); },
+  video: async (key) => {
+    const own = String(key).startsWith('v:'), v = own ? await videos.forThumb(key.slice(2)) : { ...(await filmOf(key)), pics: [] }; if (!own) { v.film = v.file; v.real = galleryMod.isReal(path.basename(v.file)); v.text = ''; }
+    const p = v.film ? await clips.probe(v.film).catch(() => null) : null, s = !p && v.pics[0] ? await sizeOf(v.pics[0]).catch(() => null) : null; return { ...v, secs: p?.secs || 0, film: p?.secs ? v.film : '', wide: p ? p.w >= p.h : s ? s.w >= s.h : true };
+  },
+  gallery: (file) => ({ path: fromGallery(file), real: galleryMod.isReal(file) }), still: (f, at, w) => clips.still(f, at, `'min(${w},iw)'`), glance: async (f, most) => galleryMod.glance(f, most), size: (f) => sizeOf(f),
+  shrink: (from, to, most) => clips.tool('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', from, '-frames:v', '1', '-vf', `setsar=1,scale='min(${most},iw)':'min(${most},ih)':force_original_aspect_ratio=decrease,format=yuvj420p`, '-q:v', '2', to]),
+  draw: async ({ about, asks, signal, notice, onProgress, onEach }) => {
+    if (store.getSettings().comfyEnabled === false) throw new Error('Pictures are made with ComfyUI, which is turned off in Settings.'); const over = comfy.announce({ kind: 'image', about }, { chatId: 'thumb' });
+    try { await drawAll({ asks, chatId: 'thumb', label: 'a thumbnail', signal, notice, onProgress: (p) => onProgress(p), onEach: (img, i, ask) => { galleryMod.note(img.file, { prompt: ask.prompt, w: img.width, h: img.height, label: img.label, preset: img.preset }); onEach(img); } }); } finally { over(); }
+  },
+  toVideo: async (id, file) => { const r = await videos.addThumb(id, file), key = store.uid(); photoUndo.set(key, r.undo); return { name: r.name, video: r.video, undo: key }; },
+});
+const sizeOf = async (f) => { const p = await clips.probe(f); return { w: p.w, h: p.h }; };
+handle('thumbs:state', () => thumbs.state()); handle('thumbs:save', ({ patch }) => thumbs.save(patch || {})); handle('thumbs:take', ({ key }) => thumbs.take(key)); handle('thumbs:new', () => thumbs.anew()); handle('thumbs:stop', () => thumbs.stop());
+handle('thumbs:ideas', () => started(thumbs.ideas())); handle('thumbs:draw', () => started(thumbs.draw())); handle('thumbs:offer', () => thumbs.offer()); handle('thumbs:look', ({ n }) => thumbs.look(n)); handle('thumbs:use', ({ n, file }) => thumbs.use({ n, file })); handle('thumbs:picture', () => thumbs.picture());
+handle('thumbs:keep', (a) => thumbs.keep(a || {})); handle('thumbs:toVideo', (a) => thumbs.toVideo(a || {}));
+// ---- the check before posting: a finished video is watched and listened to, see filmcheck.js ----
+const filmcheck = require('./filmcheck')({
+  tell: (s, r) => {
+    send('check:event', r ? { ...s, done: r } : s); if (!r || r.stopped) return; send('videos:changed', {});
+    if (r.ok) { const t = r.found ? `${r.found} thing${r.found === 1 ? '' : 's'} to look at` : 'nothing was found'; activity.add('task', `Check of “${String(r.name).slice(0, 60)}”: ${t}`); if (r.auto && r.found) tellPc(`“${String(r.name).slice(0, 60)}” is finished`, `The check found ${t}.`, 'videos'); } else log('ERROR', 'film check: ' + r.error);
+  },
+  film: (key) => filmOf(key),
+});
+async function filmOf(key) { if (key.startsWith('v:')) return videos.forCheck(key.slice(2)); const n = galleryMod.plain(key.slice(2)), file = path.join(galleryMod.dir(), n); if (galleryMod.KIND(n) !== 'video' || !fs.existsSync(file)) throw new Error('That video is no longer in the Gallery.'); return { file, name: String(galleryMod.about(n)?.prompt || 'Video').slice(0, 90), script: '', captions: '' }; }
+handle('check:get', ({ key }) => filmcheck.get(key)); handle('check:run', ({ key }) => filmcheck.check(key).then(started)); handle('check:stop', ({ key } = {}) => filmcheck.stop(key)); handle('check:okay', ({ key, what, on }) => filmcheck.okay(key, String(what || ''), !!on)); handle('check:moment', ({ key, at }) => filmcheck.moment(key, at));
 const smallOf = new Map(); // folder pictures are large; a small copy is made once
 handle('videos:board', ({ fresh } = {}) => videos.board(!!fresh));
 handle('videos:addFolder', async ({ dir } = {}) => { const f = dir || (await dialog.showOpenDialog(win, { title: 'Choose the folder with your videos', properties: ['openDirectory'] })).filePaths?.[0]; return f ? videos.add(f) : null; });
@@ -1890,7 +1945,7 @@ handle('videos:stop', ({ id }) => videos.stop(id));
 handle('videos:mark', ({ id, on }) => videos.mark(id, !!on));
 handle('videos:queue', ({ id }) => videos.toQueue(id));
 handle('videos:script', ({ id }) => videos.script(id));
-handle('videos:list', () => videos.list());
+handle('videos:list', ({ all } = {}) => videos.list(!!all));
 handle('videos:folder', async ({ id }) => { const v = await videos.one(id); if (!process.env.LS_TEST) await shell.openPath(v.dir); return true; });
 handle('videos:watch', async ({ id }) => showAs(await videos.film(id)));
 handle('videos:thumb', async ({ id }) => {

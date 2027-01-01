@@ -339,6 +339,19 @@ function listen(id) {
   if (hasVoice(x)) return { voice: x.voice.id };
   return run('speak', 'The narrator is getting ready', async (step, signal) => { await speak([x], step, signal, 10, 100); return { voice: x.voice.id }; });
 }
+// scenes with a picture (or a moving scene) and a voice each -> one video in the Gallery's folder. The same short in another language is put together here too (dub.js)
+async function assemble(list, { moving, caps, music, captions = (v) => say.lines(v.words, v.secs, 26) }, signal, onPart) {
+  const parts = [], voices = [], lines = []; let at = 0;
+  for (const [i, { pic, clip, voice: v }] of list.entries()) {
+    const len = v.secs + (i === list.length - 1 ? 0.9 : 0.35);
+    if (moving && clip) { const f = path.join(gallery.dir(), gallery.plain(clip)), p = await clips.probe(f); parts.push({ ...p, path: f, from: 0, to: p.secs, len }); } // probed again: it has the length the file really has
+    else parts.push({ still: true, path: path.join(gallery.dir(), gallery.plain(pic)), w: SIZE.width, h: SIZE.height, len });
+    voices.push({ path: v.file, secs: v.secs, at: at + 0.12 }); if (caps.on) lines.push(...captions(v).map((l) => ({ ...l, from: l.from + at + 0.12, to: l.to + at + 0.12 }))); at += len;
+  }
+  const pl = clips.plan(parts, { shape: 'tall', fit: 'fill', sound: 0, caps, lines, voices, music }); return { file: await clips.render(pl, { signal, onTime: (t) => onPart?.(t / pl.total) }), w: pl.W, h: pl.H, secs: pl.total };
+}
+// what another language needs of this short
+const forDub = () => { const s = load(); return { title: s.title, caps: s.caps, music: s.music ? { name: s.music.name, path: s.music.path, volume: s.music.volume } : null, moving: s.motion === 'moving', scenes: s.scenes.filter((x) => x.say).map((x) => ({ text: x.say, pic: there(x.pic) ? x.pic : '', clip: hasClip(x) ? x.clip : '' })) }; };
 function make() {
   const s = load(), list = s.scenes.filter((x) => x.say && (x.show || x.own)); if (!list.length) throw new Error('Write the script first.');
   return run('make', 'The narrator is getting ready', async (step, signal) => {
@@ -347,22 +360,13 @@ function make() {
     const moving = s.motion === 'moving'; await shoot(pics, false, step, signal, 7, moving ? 7 + P * 0.2 : 7 + P);
     if (moving) await shoot(list.filter((x) => !hasClip(x)), true, step, signal, 7 + P * 0.2, 88);
     step(moving ? 88 : 7 + P, 'Putting it together', '');
-    const parts = [], voices = [], lines = []; let at = 0;
-    for (const [i, x] of list.entries()) {
-      const v = say.get(x.voice.id), len = v.secs + (i === list.length - 1 ? 0.9 : 0.35);
-      if (moving && hasClip(x)) { const f = path.join(gallery.dir(), x.clip), p = await clips.probe(f); parts.push({ ...p, path: f, from: 0, to: p.secs, len }); } // probed again: it has the length the file really has
-      else parts.push({ still: true, path: path.join(gallery.dir(), gallery.plain(x.pic)), w: SIZE.width, h: SIZE.height, len });
-      voices.push({ path: v.file, secs: v.secs, at: at + 0.12 });
-      if (s.caps.on) lines.push(...say.lines(v.words, v.secs, 26).map((l) => ({ ...l, from: l.from + at + 0.12, to: l.to + at + 0.12 })));
-      at += len;
-    }
     const music = s.music && fs.existsSync(s.music.path) ? s.music : null, begin = job.pct;
-    const pl = clips.plan(parts, { shape: 'tall', fit: 'fill', sound: 0, caps: s.caps, lines, voices, music }), file = await clips.render(pl, { signal, onTime: (t) => step(begin + (t / pl.total) * (99 - begin)) });
-    const r = { file, w: pl.W, h: pl.H, secs: Math.round(pl.total * 10) / 10, name: s.title || 'Short' };
+    const { file, ...pl } = await assemble(list.map((x) => ({ pic: x.pic, clip: hasClip(x) ? x.clip : '', voice: say.get(x.voice.id) })), { moving, caps: s.caps, music }, signal, (part) => step(begin + part * (99 - begin)));
+    const r = { file, w: pl.w, h: pl.h, secs: Math.round(pl.secs * 10) / 10, name: s.title || 'Short' };
     gallery.note(file, { prompt: r.name, w: r.w, h: r.h, secs: r.secs, op: 'clip', label: 'Short' });
     s.result = r; put(); say.tidy(s.scenes.map((x) => x.voice?.id).filter(Boolean));
     return { ...r, ...(s.music && !music ? { note: 'The music file is no longer there, so the short has no music.' } : {}) };
   });
 }
 const used = () => load().scenes.map((x) => x.voice?.id).filter(Boolean);
-module.exports = { hero, looks, picture, described, placed, compare, unsaid, init, state, save, setPic, fresh, write, draw, listen, make, stop, used, question, pictures, divide, LOOKS, LENGTHS };
+module.exports = { hero, looks, picture, described, placed, compare, unsaid, init, state, save, setPic, fresh, write, draw, listen, make, assemble, forDub, stop, used, question, pictures, divide, LOOKS, LENGTHS };

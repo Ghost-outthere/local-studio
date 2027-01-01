@@ -120,6 +120,9 @@ function onEvent(e) {
   else if (e.type === 'short') { shortLive?.(e); if (!e.busy && e.kind !== 'speak' && e.result && !e.result.stopped) { if (P.tab === 'gallery') P.galFresh?.(); if (P.tab !== 'shorts') toast(e.result.ok ? { write: 'The script of your short is ready.', draw: 'The pictures of your short are ready.', make: 'Your short is ready. It is in the Gallery.' }[e.kind] : e.result.error, e.result.ok ? '' : 'err'); } }
   else if (e.type === 'cast') castChanged(e.list);
   else if (e.type === 'videos') boardLive?.();
+  else if (e.type === 'works') { worksLive?.(e); if (e.done && !e.done.stopped && !$('[data-works]')) toast(e.done.ok ? 'Your videos are sorted by topic.' : e.done.error, e.done.ok ? '' : 'err'); }
+  else if (e.type === 'thumb') { thumbLive?.(e); if (e.done && !e.done.stopped && !$('[data-thumbs]')) toast(e.done.ok ? (e.done.kind === 'draw' ? 'The picture for your thumbnail is ready.' : 'The ideas for your thumbnail are ready.') : e.done.error, e.done.ok ? '' : 'err'); }
+  else if (e.type === 'check') { filmLive?.(e); checkPct(e); if (e.done && !e.done.stopped && !$('[data-film-check]')) toast(e.done.ok ? `“${e.done.name}” is checked: ${e.done.found ? `${e.done.found} to look at` : 'nothing was found'}.` : e.done.error, e.done.ok ? '' : 'err'); }
   else if (e.type === 'jots') jotsLive?.();
   else if (e.type === 'fact') { factLive?.(e); if (e.done && !e.done.stopped && !$('[data-fact-check]')) toast(e.done.ok ? `The fact check of “${e.done.name}” is done.` : e.done.error, e.done.ok ? '' : 'err'); }
   else if (e.type === 'music') { songLive?.(e); if (e.done && !e.done.stopped && !$('[data-song-maker]')) toast(e.done.ok ? 'Your music is ready.' : e.done.error, e.done.ok ? '' : 'err'); }
@@ -147,7 +150,7 @@ function frame(title, { back, action } = {}) {
   const page = h('div'); clear($('#main')).append(page); return page; // one of its own each time: what an older page still gets from the PC ends up in one that nobody sees, not under the new one
 }
 // four tabs; a tab with more than one screen shows them as a row under the title
-const TABS = [['chats', 'Chats', 'chat', [['chats', 'Chats'], ['jots', 'Voice notes']]], ['create', 'Create', 'image', [['gallery', 'Gallery'], ['videos', 'Videos'], ['shorts', 'Shorts'], ['facts', 'Facts'], ['music', 'Music'], ['clips', 'Clips'], ['queue', 'Posts']]], ['auto', 'Automate', 'bolt', [['goals', 'Goals'], ['tasks', 'Tasks'], ['tools', 'Tools']]], ['more', 'More', 'dots', [['models', 'Models'], ['phone', 'This phone']]]];
+const TABS = [['chats', 'Chats', 'chat', [['chats', 'Chats'], ['jots', 'Voice notes']]], ['create', 'Create', 'image', [['gallery', 'Gallery'], ['videos', 'Videos'], ['shorts', 'Shorts'], ['facts', 'Facts'], ['photos', 'Photos'], ['thumbs', 'Thumbnails'], ['works', 'What works'], ['music', 'Music'], ['clips', 'Clips'], ['queue', 'Posts']]], ['auto', 'Automate', 'bolt', [['goals', 'Goals'], ['tasks', 'Tasks'], ['tools', 'Tools']]], ['more', 'More', 'dots', [['models', 'Models'], ['phone', 'This phone']]]];
 const groupOf = (tab) => TABS.find((t) => t[3].some(([id]) => id === tab)) || TABS[0];
 function drawSub(hide) {
   const subs = groupOf(P.tab)[3], el = clear($('#sub'));
@@ -164,7 +167,7 @@ function drawTabs() {
 function go(tab) {
   P.moves++; endEar(); if (Jot.on) jotStop(); P.tab = tab; (P.last ||= {})[groupOf(tab)[0]] = tab === 'jots' ? 'chats' : tab; P.chatId = null; P.chat = null; P.editing = false; P.needsPc = false; drawTabs();
   if (P.away && !['chats', 'phone', 'jots'].includes(tab)) return needsPc(groupOf(tab)[3].find(([id]) => id === tab)[1]);
-  return ({ phone: viewPhone, chats: viewChats, jots: viewJots, gallery: viewGallery, clips: viewClips, shorts: viewShorts, videos: viewVideos, facts: viewFacts, music: viewMusic, queue: viewQueue, goals: viewGoals, tasks: viewTasks, tools: viewTools, models: viewModels })[tab]();
+  return ({ phone: viewPhone, chats: viewChats, jots: viewJots, gallery: viewGallery, clips: viewClips, shorts: viewShorts, videos: viewVideos, facts: viewFacts, photos: viewPhotos, thumbs: viewThumbs, works: viewWorks, music: viewMusic, queue: viewQueue, goals: viewGoals, tasks: viewTasks, tools: viewTools, models: viewModels })[tab]();
 }
 
 // ---------------- pairing ----------------
@@ -362,7 +365,7 @@ function goTo(g) {
   else if (g.kind === 'posts') { P.focusPost = g.postId || ''; go('queue'); }
   else if (g.kind === 'drafts') go('queue');
   else if (g.kind === 'tasks' && g.chatId) openChat(g.chatId);
-  else go({ approvals: 'chats', tasks: 'tasks', clips: 'clips', shorts: 'shorts', music: 'music', facts: 'facts', videos: 'videos', jots: 'jots' }[g.kind] || 'chats');
+  else go({ approvals: 'chats', tasks: 'tasks', clips: 'clips', shorts: 'shorts', music: 'music', facts: 'facts', videos: 'videos', thumbs: 'thumbs', works: 'works', jots: 'jots' }[g.kind] || 'chats');
 }
 
 // ---------------- approvals ----------------
@@ -685,9 +688,28 @@ async function viewFacts() {
   const box = h('div'), from = factFrom; factFrom = null; frame('Fact check').append(h('div', { class: 'muted', style: { marginBottom: '10px' } }, 'Paste a script. Every name, date and number in it is looked up on the web, and you see what the pages say.'), box);
   if (!P.models.length) await loadModels(); if (P.tab === 'facts' && box.isConnected) factChecker(box, factIO, from);
 }
+const photoIO = {
+  search: (ask) => call('photos', ask), pic: async (id, big) => (await call('photoPic', { id, big })).data, take: (id) => call('photoTake', { id }), kept: async () => (await call('photoKept')).items, credits: async (ids) => (await call('photoCredits', { ids })).text, videos: () => call('videoList'), lacks: (video) => call('photoLacks', { video }), toVideo: (id, video, as) => call('photoVideo', { id, video, as }), undo: (id) => call('photoUndo', { id }),
+  copy: copyText, thumb: (file) => mediaUrl(file, true), full: (file) => mediaUrl(file), show: (file, x) => { go('gallery'); galleryViewer({ file, kind: 'image', prompt: x?.title || (typeof x === 'string' ? x : ''), credit: x?.credit || '' }, null); },
+};
+let photoFrom = null;
+function viewPhotos() { const box = h('div'), from = photoFrom; photoFrom = null; frame('Archive photos').append(box); archiveFinder(box, photoIO, from || {}); }
+const worksIO = { get: (x) => call('works', x), topics: (x) => call('worksTopics', x), move: (id, topic) => call('worksMove', { id, topic }), stop: () => call('worksStop'), models: () => P.models };
+async function viewWorks() { const box = h('div'); frame('What works').append(box); if (!P.models.length) await loadModels(); if (P.tab === 'works' && box.isConnected) worksPage(box, worksIO); }
+const thumbIO = {
+  state: () => call('thumbs'), save: (patch) => call('thumbSave', { patch }), take: (key) => call('thumbTake', { key }), fresh: () => call('thumbNew'), ideas: () => call('thumbIdeas'), draw: () => call('thumbDraw'), stop: () => call('thumbStop'), offer: async () => (await call('thumbOffer')).items, look: async (n) => (await call('thumbLook', { n })).data, use: (x) => call('thumbUse', x), picture: async () => (await call('thumbPicture')).data, keep: (i, image) => call('thumbKeep', { i, image }), toVideo: (i, image) => call('thumbKeep', { i, image, video: true }), undo: (id) => call('photoUndo', { id }),
+  videos: () => call('videoList', { all: true }), films: async () => (await call('galleryList', { kind: 'video', offset: 0 })).items.slice(0, 20), recent: castIO.recent, thumb: (file) => mediaUrl(file, true), ownLabel: 'A photo from this phone…', own: castIO.own, archive: (text) => archivePick(photoIO, text), models: () => P.models, copy: copyText, show: photoIO.show,
+};
+async function viewThumbs() { const box = h('div'); frame('Thumbnails').append(box); if (!P.models.length) await loadModels(); if (P.tab === 'thumbs' && box.isConnected) thumbMaker(box, thumbIO); }
+const thumbFor = async (key) => { await call('thumbTake', { key }); go('thumbs'); };
+const checkIO = {
+  get: (key) => call('checkGet', { key }), check: (key) => call('checkRun', { key }), stop: (key) => call('checkStop', { key }), okay: (key, what, on) => call('checkOkay', { key, what, on }), moment: async (key, at) => (await call('checkMoment', { key, at })).data,
+  src: (key) => (key.startsWith('v:') ? videoIO.watch(key.slice(2)) : mediaUrl(key.slice(2))),
+};
 const videoIO = {
+  check: checkIO,
   board: (fresh) => call('videos', { fresh }), thumb: async (id) => (await call('videoThumb', { id })).data, run: (id, stage) => call('videoRun', { id, stage }), rest: (id) => call('videoRest', { id }), stop: (id) => call('videoStop', { id }), mark: (id, on) => call('videoMark', { id, on }), queue: (id) => call('videoQueue', { id }), posts: () => go('queue'),
-  facts: async (v) => { factFrom = await call('videoScript', { id: v.id }); go('facts'); },
+  facts: async (v) => { factFrom = await call('videoScript', { id: v.id }); go('facts'); }, photos: (v) => { photoFrom = { video: { id: v.id, name: v.name }, text: v.name }; go('photos'); }, thumbs: (v) => thumbFor('v:' + v.id),
   watch: async (id) => { toast('Fetching the video from your PC…'); const r = await fetch('/api/media', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + P.token }, body: JSON.stringify({ video: id }) }); if (!r.ok) throw new Error((await r.json().catch(() => null))?.error || 'Could not load it.'); return URL.createObjectURL(await r.blob()); },
 };
 function viewVideos() { const box = h('div'); frame('My videos').append(box); videoBoard(box, videoIO); }
@@ -696,7 +718,7 @@ const shortIO = {
   state: () => call('shortState'), save: (patch) => call('shortSave', { patch: patch.music ? { ...patch, music: patch.music.song ? { song: patch.music.song } : { upload: patch.music.upload, name: patch.music.name } } : patch }), fresh: () => call('shortNew'), write: () => call('shortWrite'), draw: (id) => call('shortDraw', { id }), listen: (id) => call('shortListen', { id }), make: () => call('shortMake'), stop: () => call('shortStop'),
   voices: clipIO.voices, sound: soundUrl, thumb: (file) => mediaUrl(file, true), models: () => P.models, music: clipIO.music,
   cast: castIO,
-  ownPic: async () => { const [f] = await phoneFiles('image/*', false); return f ? (await call('photoAdd', { image: (await smaller(f, 2048)).split(',')[1] })).file : ''; },
+  archive: (text) => archivePick(photoIO, text), ownPic: async () => { const [f] = await phoneFiles('image/*', false); return f ? (await call('photoAdd', { image: (await smaller(f, 2048)).split(',')[1] })).file : ''; },
   setPic: (id, file) => call('shortPic', { id, file }), pic: (file) => galleryViewer({ file, kind: 'image', prompt: 'A picture of your short' }, null),
   view: clipIO.gallery, queue: clipIO.queue, edit: (r) => openInClips({ file: r.file, prompt: r.name }), share: clipIO.share,
 };

@@ -48,11 +48,11 @@ function powershell(script, env, signal) {
 
 let windows = null; // asked once: the list does not change while the app is open
 const speaker = async () => { const able = (await ollama.listModels().catch(() => [])).filter((m) => (m.caps || []).includes('speech') && /^lfm3/i.test(m.name)); return (able.find((m) => /audio/i.test(m.name)) || able[0])?.name || ''; };
-async function voices() {
+async function voices() { // lang: what it speaks, * for a voice of the user, which speaks them all
   const [model, win] = await Promise.all([speaker(), windows || powershell(LIST).then((l) => (windows = [].concat(l))).catch(() => [])]);
   const mine = own.list(), can = mine.length && (await own.engine().catch(() => ({}))).ok;
-  return [...(can ? mine.map((v) => ({ id: 'q:' + v.id, name: `${v.name} (your voice)` })) : []), ...(model ? NATURAL.map(([id, name]) => ({ id: 'n:' + id, name })) : []),
-    ...win.map((v) => ({ id: 'w:' + v.name, name: `${v.name.replace(/^Microsoft /, '')} (Windows${/^en/i.test(v.lang) ? '' : ', ' + v.lang})` }))];
+  return [...(can ? mine.map((v) => ({ id: 'q:' + v.id, name: `${v.name} (your voice)`, lang: '*' })) : []), ...(model ? NATURAL.map(([id, name]) => ({ id: 'n:' + id, name, lang: 'en' })) : []),
+    ...win.map((v) => ({ id: 'w:' + v.name, name: `${v.name.replace(/^Microsoft /, '')} (Windows${/^en/i.test(v.lang) ? '' : ', ' + v.lang})`, lang: String(v.lang || '').slice(0, 2).toLowerCase() }))];
 }
 
 // ---- pieces of text and sound ----

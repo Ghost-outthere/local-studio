@@ -85,7 +85,7 @@ function renderSidebar() {
       const m = modelByName(modelOf(c));
       const item = h('div', { class: 'chat-item' + (S.view === 'chat' && c.id === S.chatId ? ' active' : ''), onclick: () => openChat(c.id), title: c.title },
         c.scheduleId ? icon('clock', 14) : null,
-        h('div', { class: 'body' }, h('div', { class: 't' }, c.title), h('div', { class: 's' }, Goals.mark(c.goal), m ? m.display : c.model || 'no model')),
+        h('div', { class: 'body' }, h('div', { class: 't' }, c.title), h('div', { class: 's' }, Goals.mark(c.goal), C.of !== c.id && S.drafts[c.id]?.trim() ? h('span', { class: 'unsent', dataset: { unsent: c.id }, title: S.drafts[c.id].trim().slice(0, 300) }, 'Not sent yet · ') : null, m ? m.display : c.model || 'no model')),
         S.running.has(c.id) ? h('span', { class: 'badge-run', title: 'Generating…' }) : null,
         h('div', { class: 'acts' },
           h('button', { class: 'icon-btn', title: c.pinned ? 'Unpin' : 'Pin', onclick: async (e) => { e.stopPropagation(); await api('chats:update', { id: c.id, patch: { pinned: !c.pinned } }); refreshChats(); } }, icon('pin', 14)),
@@ -131,9 +131,13 @@ const NAV = [
   ['videos', 'film', 'My videos', () => '', 'create'],
   ['shorts', 'sparkles', 'Make a short', () => '', 'create'],
   ['facts', 'check', 'Fact check', () => '', 'create'],
+  ['photos', 'camera', 'Archive photos', () => '', 'create'],
+  ['thumbs', 'image', 'Thumbnails', () => '', 'create'],
   ['music', 'music', 'Music', () => '', 'create'],
   ['clips', 'film', 'Clip editor', () => '', 'create'],
   ['queue', 'send', 'Post queue', () => S.queued || '', 'create'],
+  ['dub', 'globe', 'Second language', () => '', 'create'],
+  ['works', 'trend', 'What works', () => '', 'create'],
   ['goals', 'target', 'Goals', () => goalsNeed() || '', 'auto'],
   ['schedules', 'clock', 'Schedules', () => S.activeSchedules || '', 'auto'],
   ['connectors', 'plug', 'Connectors', () => S.connectors.filter((c) => c.enabled).length || '', 'auto'],
@@ -199,7 +203,7 @@ function renderNav() {
   put(item(all.at(-1)));
 }
 
-const VIEWS = { home: () => viewHome(), gallery: () => viewGallery(), clips: () => viewClips(), shorts: () => viewShorts(), videos: () => viewVideos(), jots: () => viewJots(), facts: () => viewFacts(), music: () => viewMusic(), search: () => viewSearch(), audit: () => viewAudit(), queue: () => viewQueue(), usage: () => viewUsage(), compare: () => viewCompare(), notes: () => viewNotes(), goals: () => viewGoals(), schedules: () => viewSchedules(), library: () => viewLibrary(), connectors: () => viewConnectors(), skills: () => viewSkills(), plugins: () => viewPlugins(), models: () => viewModels(), settings: () => viewSettings() };
+const VIEWS = { home: () => viewHome(), gallery: () => viewGallery(), clips: () => viewClips(), shorts: () => viewShorts(), videos: () => viewVideos(), jots: () => viewJots(), facts: () => viewFacts(), photos: () => viewPhotos(), thumbs: () => viewThumbs(), works: () => viewWorks(), dub: () => viewDub(), music: () => viewMusic(), search: () => viewSearch(), audit: () => viewAudit(), queue: () => viewQueue(), usage: () => viewUsage(), compare: () => viewCompare(), notes: () => viewNotes(), goals: () => viewGoals(), schedules: () => viewSchedules(), library: () => viewLibrary(), connectors: () => viewConnectors(), skills: () => viewSkills(), plugins: () => viewPlugins(), models: () => viewModels(), settings: () => viewSettings() };
 async function openFromSearch(id, q) {
   if (!(await openChat(id))) return;
   setTimeout(() => { if (C.of === id) try { window.getSelection().removeAllRanges(); window.find(q, false, false, true); } catch {} }, 250);
@@ -243,6 +247,10 @@ async function go(view) {
   window.ls.on('music:event', onMusicEvent);
   window.ls.on('facts:event', onFactEvent);
   window.ls.on('videos:changed', () => boardLive?.());
+  window.ls.on('works:event', onWorksEvent);
+  window.ls.on('dub:event', onDubEvent);
+  window.ls.on('thumbs:event', onThumbEvent);
+  window.ls.on('check:event', (e) => { filmLive?.(e); checkPct(e); if (e.done && !e.done.stopped && !$('[data-film-check]')) toast(e.done.ok ? `“${e.done.name}” is checked: ${e.done.found ? `${e.done.found} to look at` : 'nothing was found'}.` : e.done.error, e.done.ok ? '' : 'err'); });
   window.ls.on('jots:changed', () => { jotsLive?.(); jotCount(); });
   window.ls.on('cast:event', (e) => castChanged(e.list));
   window.ls.on('tool:request', onToolRequest);
@@ -265,6 +273,7 @@ async function go(view) {
   refreshAuditCount(); setInterval(refreshAuditCount, 60000);
   refreshQueueCount();
 
+  if (S.chats.length) for (const id of Object.keys(S.drafts)) if (!S.chats.some((c) => c.id === id)) delete S.drafts[id]; // what was typed in a chat that is gone
   const first = S.chats.find((c) => !c.scheduleId && !c.list) || S.chats[0];
   if (S.settings.startView !== 'chat' && !S.chatId && S.view === 'chat') await go('home');
   else if (S.chatId) await openChat(S.chatId); // something was opened while the app was starting

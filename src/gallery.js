@@ -42,7 +42,7 @@ function meta(force) {
 // Does it go back to a photo or a video of the user's own? Then it can show somebody real. The app gives its own files long random names
 function isReal(file, n = 0) {
   file = plain(file); const i = fresh([file]).get(file);
-  return /^photo-/.test(file) || (i ? i.op === 'clip' || (!!i.source && n < 30 && isReal(i.source, n + 1)) : !/^[0-9a-f]{8}-[0-9a-f-]{27}\./i.test(file));
+  return /^photo-/.test(file) || (i ? i.op === 'clip' || !!i.real || (!!i.source && n < 30 && isReal(i.source, n + 1)) : !/^[0-9a-f]{8}-[0-9a-f-]{27}\./i.test(file));
 }
 // something made a moment ago is not in the remembered map yet, so look again rather than say its request is unknown
 function fresh(names) {
@@ -61,7 +61,7 @@ function list({ q = '', kind = '', fav = false, offset = 0, limit = 40 } = {}) {
     const info = m.get(n) || {};
     if (needle && !(String(info.prompt || '').toLowerCase().includes(needle) || n.toLowerCase().includes(needle))) continue;
     let st; try { st = fs.statSync(path.join(dir(), n)); } catch { continue; }
-    all.push({ file: n, kind: k, prompt: info.op === 'upscale' ? info.prompt || 'Made larger' : info.prompt || (info.paint ? 'Something removed' : '') || (/^photo-/.test(n) ? 'Your photo' : ''), op: info.op || '', full: info.full || '', keepOut: info.keepOut, again: info.op !== 'clip' && !!(info.prompt || info.op), w: info.w, h: info.h, secs: info.secs, chatId: info.chatId || '', chat: info.chat || '', label: info.label || '', preset: info.preset, negative: info.negative, fav: f.has(n), size: st.size, when: st.mtimeMs });
+    all.push({ file: n, kind: k, prompt: info.op === 'upscale' ? info.prompt || 'Made larger' : info.prompt || (info.paint ? 'Something removed' : '') || (/^photo-/.test(n) ? 'Your photo' : ''), op: info.op || '', full: info.full || '', keepOut: info.keepOut, again: !['clip', 'archive', 'thumb', 'dub'].includes(info.op) && !!(info.prompt || info.op), credit: info.credit || '', w: info.w, h: info.h, secs: info.secs, chatId: info.chatId || '', chat: info.chat || '', label: info.label || '', preset: info.preset, negative: info.negative, fav: f.has(n), size: st.size, when: st.mtimeMs });
   }
   all.sort((a, b) => b.when - a.when);
   const o = Math.max(0, Number(offset) || 0), l = Math.max(1, Math.min(100, Number(limit) || 40));

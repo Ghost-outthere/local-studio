@@ -1,12 +1,22 @@
 /* Chat view: model picker, thread, composer, streaming, tool approvals. */
 'use strict';
 
+// what is typed and not sent yet, per chat. It is kept on this PC, so closing or restarting the app does not lose it (attachments are not kept)
+function keptDrafts() {
+  const KEY = 'ls-drafts'; let o = {}, timer = 0; try { o = JSON.parse(localStorage.getItem(KEY) || '{}'); } catch {} if (!o || typeof o !== 'object' || Array.isArray(o)) o = {};
+  const flush = () => { clearTimeout(timer); timer = 0; try {
+    if (C.of && C.ta) o[C.of] = C.ta.value; const keep = Object.entries(o).filter(([, v]) => typeof v === 'string' && v.trim()).slice(-50).map(([k, v]) => [k, v.slice(0, 50000)]);
+    if (keep.length) localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(keep))); else localStorage.removeItem(KEY);
+  } catch {} }, soon = () => { if (!timer) timer = setTimeout(flush, 400); };
+  addEventListener('pagehide', flush); document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
+  return new Proxy(o, { set(t, k, v) { t[k] = v; soon(); return true; }, deleteProperty(t, k) { delete t[k]; soon(); return true; } });
+}
+let C = {}; // refs to the current chat view's elements
 const S = {
   moves: 0, models: [], modelsErr: null, chats: [], settings: {}, connectors: [], skills: [], library: [], libProg: {},
   view: 'chat', chatId: null, chat: null,
-  running: new Set(), live: {}, drafts: {}, held: {}, approvals: [], attach: [], files: [], search: '', pulls: {},
+  running: new Set(), live: {}, drafts: keptDrafts(), held: {}, approvals: [], attach: [], files: [], search: '', pulls: {},
 };
-let C = {}; // refs to the current chat view's elements
 
 // ComfyUI video presets show up in the picker as "models"; picking one turns the chat into a video chat.
 const videoModelObjs = () => (S.videoModels || []).map((v) => ({ name: 'comfy::' + v.id, display: v.label.replace(/\s*\(video\)\s*$/i, ''), chat: true, video: true, family: 'ComfyUI', params: '', quant: '', caps: ['video', 'comfyui'], tools: false, vision: false, thinking: false, size: 0, sizeGB: 0, sizeLabel: 'video', ctx: 0 }));
@@ -230,7 +240,7 @@ function renderChat() {
 
   C.ta = h('textarea', { rows: 1, placeholder: 'Message your local model…   (Enter to send, Shift+Enter for a new line, / for commands, + to add files)', spellcheck: true });
   // another page was opened, but it is not there yet and the box still is: what is typed into it now stays with this chat
-  C.ta.addEventListener('input', (e) => { if (C.ta !== e.currentTarget) { S.drafts[chat.id] = e.currentTarget.value; return; } autosize(); slashCheck(); offerSoon(); });
+  C.ta.addEventListener('input', (e) => { if (C.ta !== e.currentTarget) { S.drafts[chat.id] = e.currentTarget.value; return; } S.drafts[chat.id] = C.ta.value; autosize(); slashCheck(); offerSoon(); });
   C.ta.addEventListener('keydown', (e) => { if (C.ta === e.currentTarget) onComposerKey(e); else if (e.key === 'Enter') e.preventDefault(); });
   C.ta.addEventListener('paste', (e) => { const pics = [...(e.clipboardData?.items || [])].filter((it) => it.type.startsWith('image/')).map((it) => it.getAsFile()); if (pics.length) { e.preventDefault(); addImages(pics); } });
   C.ta.value = S.drafts[chat.id] || '';

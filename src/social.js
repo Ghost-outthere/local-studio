@@ -614,6 +614,20 @@ async function recentVideos(accountId) {
   return { videos: (v.items || []).map((x) => ({ t: Date.parse(x.snippet?.publishedAt), views: Number(x.statistics?.viewCount) || 0 })).filter((x) => Number.isFinite(x.t)) };
 }
 
+// everything that “What works” compares: the newest videos of a YouTube or TikTok account, with length, title and numbers (read-only). Private and unlisted ones are left out: hardly anybody could see them
+const isoSecs = (x) => { const m = /^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/.exec(x || ''); return m ? (+m[1] || 0) * 86400 + (+m[2] || 0) * 3600 + (+m[3] || 0) * 60 + (+m[4] || 0) : 0; };
+async function allVideos(accountId) {
+  const acc = readVault().accounts.find((a) => a.id === accountId), n0 = (x) => (x == null ? null : Number(x)); if (!acc) throw new Error('That account is no longer connected.'); const out = [];
+  if (acc.platform === 'youtube') {
+    const up = (await yt(acc, '/channels?part=contentDetails&mine=true')).items?.[0]?.contentDetails?.relatedPlaylists?.uploads; let page = ''; if (!up) return [];
+    for (let i = 0; i < 2; i++) { const pl = await yt(acc, `/playlistItems?part=contentDetails&maxResults=50&playlistId=${encodeURIComponent(up)}${page ? '&pageToken=' + encodeURIComponent(page) : ''}`), ids = (pl.items || []).map((x) => x.contentDetails?.videoId).filter(Boolean); if (!ids.length) break; const v = await yt(acc, `/videos?part=snippet,statistics,contentDetails,status&id=${ids.map(encodeURIComponent).join(',')}`);
+      for (const x of v.items || []) if ((x.status?.privacyStatus || 'public') === 'public' && !/live|upcoming/.test(x.snippet?.liveBroadcastContent || '')) out.push({ id: x.id, t: Date.parse(x.snippet?.publishedAt), views: Number(x.statistics?.viewCount) || 0, likes: n0(x.statistics?.likeCount), comments: n0(x.statistics?.commentCount), secs: isoSecs(x.contentDetails?.duration), title: x.snippet?.title || '', url: 'https://youtu.be/' + x.id }); page = pl.nextPageToken; if (!page) break; }
+  } else if (acc.platform === 'tiktok') {
+    let cursor; for (let i = 0; i < 5; i++) { const j = await tt(acc, '/v2/video/list/?fields=id,title,video_description,create_time,duration,view_count,like_count,comment_count,share_url', { method: 'POST', body: { max_count: 20, ...(cursor ? { cursor } : {}) } });
+      for (const v of j.videos || []) out.push({ id: String(v.id), t: (v.create_time || 0) * 1000, views: Number(v.view_count) || 0, likes: n0(v.like_count), comments: n0(v.comment_count), secs: Number(v.duration) || 0, title: v.title || v.video_description || '', url: v.share_url || '' }); if (!j.has_more || !j.cursor || j.cursor === cursor) break; cursor = j.cursor; }
+  } else throw new Error('Only YouTube and TikTok tell this app how your videos did.'); return out.filter((x) => Number.isFinite(x.t) && x.t > 0);
+}
+
 // how one posted video is doing (YouTube only), next to your usual: views, likes and comments from the account's own stats
 async function videoStats(accountId, result) {
   const acc = readVault().accounts.find((a) => a.id === accountId);
@@ -633,4 +647,4 @@ async function videoStats(accountId, result) {
   return out;
 }
 
-module.exports = { videoStats, recentVideos, verifyPost, status, saveKeys, signIn, cancelSignIn, signOut, renameAccount, tools, TIKTOK_REDIRECT, META_REDIRECT, videoFile };
+module.exports = { videoStats, recentVideos, allVideos, verifyPost, status, saveKeys, signIn, cancelSignIn, signOut, renameAccount, tools, TIKTOK_REDIRECT, META_REDIRECT, videoFile };
