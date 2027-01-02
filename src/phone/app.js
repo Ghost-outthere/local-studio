@@ -110,12 +110,13 @@ function onEvent(e) {
     if (l && e.kind === 'progress') { l.progress = e.progress; if (e.about) l.about = e.about; drawMaking(); }
     Talk.event(e, l);
     if (e.kind === 'error' && !(e.chatId === P.chatId && atBottom())) toast(e.message || 'The model reported an error.', 'err'); // in the open chat it shows at the end
-    if (['done', 'stopped'].includes(e.kind)) { if (!known) { delete live[e.chatId]; drawMaking(); P.state.running = P.state.running.filter((x) => x !== e.chatId); } if (waitsIn(e.chatId).some((m) => !m.problem)) setTimeout(refresh, 400); } // the next message that waits there
+    if (['done', 'stopped'].includes(e.kind)) { if (!known) { for (const [k, r] of helpNow) if (r.chatId === e.chatId) helpNow.delete(k); delete live[e.chatId]; drawMaking(); P.state.running = P.state.running.filter((x) => x !== e.chatId); } if (waitsIn(e.chatId).some((m) => !m.problem)) setTimeout(refresh, 400); } // the next message that waits there
     if (['assistant', 'tool'].includes(e.kind) && l?.progress && P.tab === 'gallery') P.galFresh?.(); // a new picture shows in the open Gallery by itself
     if (['assistant', 'tool'].includes(e.kind) && l) { l.content = ''; l.thinking = ''; l.status = ''; l.progress = null; }
     if (e.chatId !== P.chatId) return;
     if (['start', 'done', 'stopped', 'assistant', 'tool'].includes(e.kind)) openChat(P.chatId, true); else drawSoon();
   } else if (e.type === 'programs') { if (e.chatId === P.chatId && P.chat) { P.chat.programs = e.list; drawGoal(); } }
+  else if (e.type === 'helper') helperNews(e);
   else if (e.type === 'clip') { clipLive?.(e); if (!e.busy && e.kind === 'make' && e.result) { if (P.tab === 'gallery') P.galFresh?.(); if (P.tab !== 'clips' && e.result.ok) toast('Your clip is ready. It is in the Gallery.'); } else if (!e.busy && e.kind === 'batch') { if (P.tab === 'gallery') P.galFresh?.(); if (P.tab !== 'clips' && e.result?.ok) toast(`${e.result.made.length} clip${e.result.made.length === 1 ? ' is' : 's are'} ready. They wait in the Post queue.`); } else if (!e.busy && e.kind === 'moments' && P.tab !== 'clips' && e.result?.ok) toast('The best moments are ready in the Clip editor.'); }
   else if (e.type === 'short') { shortLive?.(e); if (!e.busy && e.kind !== 'speak' && e.result && !e.result.stopped) { if (P.tab === 'gallery') P.galFresh?.(); if (P.tab !== 'shorts') toast(e.result.ok ? { write: 'The script of your short is ready.', draw: 'The pictures of your short are ready.', make: 'Your short is ready. It is in the Gallery.' }[e.kind] : e.result.error, e.result.ok ? '' : 'err'); } }
   else if (e.type === 'cast') castChanged(e.list);
@@ -782,6 +783,7 @@ const branchOff = (id, msgId) => attempt(async () => { const from = P.moves, r =
 const branchLine = (b) => h('div', { class: 'branched', dataset: { branched: b.id } }, h('span', {}, `Branched from “${b.title}”`), b.id && !P.away ? h('button', { class: 'btn sm', onclick: () => openChat(b.id) }, 'Original') : null);
 function bubble(m) {
   if (m.role === 'user') return h('div', { class: 'msg user' }, m.goal ? h('div', { class: 'muted' }, icon('target', 13), ' Goal', m.recipe?.length ? ` with “${m.recipe.join('”, “')}”` : '') : null, m.answered?.length ? h('div', { class: 'goalsaid' }, m.answered.map((a) => h('div', {}, h('span', {}, a.ask), ' ', h('b', {}, a.say)))) : null, m.source ? sourcePic(m.source) : null, m.content, m.pictures ? h('div', { class: 'muted' }, `${m.pictures} picture${m.pictures === 1 ? '' : 's'}`) : null, m.files?.length ? h('div', { class: 'muted' }, m.files.join(', ')) : null);
+  if (m.role === 'tool' && m.helper?.id) { const d = helperDone(m); return m.media?.length ? h('div', {}, d, mediaEl(m.media)) : d; }
   if (m.role === 'tool') { const d = h('details', { class: 'msg tool' }, h('summary', {}, `Used ${String(m.name || 'a tool').replace(/__/g, ' › ').replace(/_/g, ' ')}${m.did ? `: ${m.did}` : ''}`), h('pre', {}, m.content), m.helper?.calls.length ? [h('div', { class: 'muted' }, `What ${m.helper.name} did:`), h('ol', { class: 'helpercalls', dataset: { helperCalls: '1' } }, m.helper.calls.map((c) => h('li', { class: c.status === 'done' ? '' : 'bad' }, `${c.name.replace(/__/g, ' › ').replace(/_/g, ' ')} ${c.what || ''}`)))] : null); return m.media?.length ? h('div', {}, d, mediaEl(m.media)) : d; }
   if (m.role === 'error') return h('div', { class: 'msg err' }, m.content, h('div', { class: 'row' }, m.last && (!m.last.making || m.last.again) ? h('button', { class: 'btn sm', dataset: { again: '1' }, onclick: () => attempt(() => call('regenerate', { chatId: P.chatId })) }, 'Try again') : null, P.away ? null : h('button', { class: 'btn sm', dataset: { doctor: '1' }, onclick: () => phoneDoctor(P.chatId) }, 'Check this chat')));
   return h('div', { class: 'msg' }, m.auto ? h('div', { class: 'muted', dataset: { autoWhy: '1' }, style: { fontSize: '12.5px' } }, `${P.models.find((x) => x.name === m.model)?.display || m.model} · ${m.auto}`) : null, m.content ? h('div', { html: md(m.content) }) : null, m.content && canSpeak ? h('button', { class: 'icon-btn say', dataset: { readAloud: '1' }, 'aria-label': 'Read aloud', onclick: (e) => readAloud(m.content, e.currentTarget) }, icon('speaker', 16)) : null, m.content && m.id && !P.away ? h('button', { class: 'icon-btn say', dataset: { branchHere: m.id }, 'aria-label': 'Branch: go on from here in a copy of the chat', onclick: () => branchOff(P.chatId, m.id) }, icon('branch', 16)) : null, m.media?.length ? mediaEl(m.media) : m.made?.length ? h('div', { class: 'muted' }, `Made a ${m.made[0]}. Open it on your PC.`) : null, m.warning ? h('div', { class: 'err', dataset: { warning: '1' } }, m.warning) : null);
@@ -855,13 +857,50 @@ async function openChat(id, keep, find) {
   main.append(...waitsIn(id).map((m) => waitRow(m)));
   const g = going.get(id); if (g && ![...chat.messages, ...P.out].some((m) => m.id === g.id)) main.append(goingRow(g));
   if (chat.fresh && !waitsIn(id).length) main.append(h('div', { class: 'muted', dataset: { freshNote: '1' } }, P.away ? 'A new chat. What you write waits on this phone and is sent when your PC is back.' : 'A new chat. Write something to begin.'));
-  main.append(h('div', { id: 'live' }));
+  main.append(h('div', { id: 'helperplace' }), h('div', { id: 'live' })); if (!running) for (const r of helpersOf(id)) helpNow.delete(r.id); drawHelpers(); if (running && !off) askHelpers(id); // the end of one may have been missed while the phone slept
+ 
   const hit = P.find ? markHits(main, P.find) : null;
   composer(running);
   if (typing) { $('#say').focus({ preventScroll: true }); $('#say').setSelectionRange(...typing); } // the keyboard stays open
   drawTabs();
   drawLive(stick);
   if (hit) hit.scrollIntoView({ block: 'center' });
+}
+// ---------------- helpers, step by step ----------------
+// While one works, a line stands at the end of the chat that says what it does. Unfolded it shows each step (renderer/helpersteps.js)
+const helpNow = new Map(), helpBox = new Map(), helpOpen = new Set(); let helpT = 0, helpAsked = 0; // id -> what the PC said last, its drop-down, whether it is unfolded
+const helpersOf = (chatId) => [...helpNow.values()].filter((r) => r.chatId === chatId);
+function helperNews(e) {
+  if (e.state !== 'work') { helpNow.delete(e.id); helpBox.delete(e.id); } else helpNow.set(e.id, { ...helpNow.get(e.id), id: e.id, chatId: e.chatId, name: e.name, kind: e.kind, state: e.state, n: e.count, now: { ...(helpNow.get(e.id)?.now?.since === e.now?.since ? { text: helpNow.get(e.id).now?.text } : {}), ...e.now }, began: e.began, t: e.t });
+  if (e.chatId !== P.chatId) return; drawHelpers(); drawSoon();
+  if (e.state === 'work' && helpOpen.has(e.id) && !helpT) helpT = setTimeout(() => { helpT = 0; askHelpers(P.chatId); }, 500); // the steps themselves only while somebody looks at them
+}
+async function askHelpers(id) {
+  const no = ++helpAsked; let l; try { l = await call('helpers', { chatId: id }); } catch { return; } if (no !== helpAsked || P.chatId !== id) return;
+  for (const r of helpersOf(id)) if (!l.some((x) => x.id === r.id)) helpNow.delete(r.id);
+  for (const r of l) helpNow.set(r.id, r); drawHelpers(); drawSoon();
+}
+function drawHelpers() {
+  const at = $('#helperplace'); if (!at) return; const l = P.away ? [] : helpersOf(P.chatId), stick = P.stuck;
+  for (const r of l) {
+    let b = helpBox.get(r.id);
+    if (!b) { const line = h('span', { class: 'grow' }, h('b', {}), h('span', { class: 'helpnow' })), view = HelperSteps.view(), el = h('details', { class: 'helpdrop', dataset: { helperDrop: r.id }, open: helpOpen.has(r.id) }, h('summary', {}, icon(r.kind === 'model' ? 'cpu' : 'users', 16), line, icon('down', 16)), h('div', { class: 'helptask' }), view.el);
+      el.addEventListener('toggle', () => { el.open ? helpOpen.add(r.id) : helpOpen.delete(r.id); if (el.open) askHelpers(r.chatId); }); helpBox.set(r.id, b = { el, line, view }); }
+    b.line.firstChild.textContent = `${r.name} is at work`; b.line.lastChild.textContent = [r.n ? `Step ${r.n}` : '', HelperSteps.now(r)].filter(Boolean).join(' · ');
+    if (r.steps) { const t = b.el.querySelector('.helptask'); if (r.task && t.textContent !== r.task) t.textContent = r.task; b.view.show(r); }
+    if (b.el.parentNode !== at) at.append(b.el);
+  }
+  for (const k of [...at.children]) if (!l.some((r) => r.id === k.dataset.helperDrop)) k.remove();
+  if (stick) toBottom();
+}
+// one that is finished stands in the chat where it worked. Its steps come from the PC when it is unfolded; without the PC there is the short list
+function helperDone(m) {
+  const r = m.helper, view = HelperSteps.view(), body = h('div'), d = h('details', { class: 'msg tool helpdrop', dataset: { helperDone: r.id } }, h('summary', {}, icon(r.kind === 'model' ? 'cpu' : 'users', 16), h('span', { class: 'grow' }, h('b', {}, r.name), h('span', { class: 'helpnow' }, [HelperSteps.STATE[r.state || (m.status === 'error' ? 'failed' : 'done')], HelperSteps.sum(r)].filter(Boolean).join(' · '))), icon('down', 16)), body);
+  const fill = async () => {
+    if (d._filled) return; d._filled = true; const short = HelperSteps.kept(r); view.show({ ...short, kind: r.kind, report: String(m.content || '').replace(/^(?:Report|Answer) from [^\n]*\n\n/, '') }); body.append(view.el);
+    if (!P.away) try { const x = await call('helperRun', { chatId: P.chatId, id: r.id }); if (d.isConnected) { if (x.task) view.el.before(h('div', { class: 'helptask' }, x.task)); view.show(x); } } catch {}
+  };
+  d.addEventListener('toggle', () => { d.open ? helpOpen.add(r.id) : helpOpen.delete(r.id); if (d.open) fill(); }); if (helpOpen.has(r.id)) { d.open = true; fill(); } return d;
 }
 // ---------------- a goal ----------------
 const goalOpen = {}, progOpen = {}; // chatId -> whether its plan, its list of programs is unfolded
@@ -899,7 +938,7 @@ function drawLive(stick = P.stuck || atBottom()) {
     ...l.notices.map((t) => h('div', { class: 'muted' }, t)),
     l.content ? h('div', { class: 'msg', html: md(l.content) }) : null,
     l.progress ? progressEl(l.progress) : null,
-    asks.length || (l.progress && !l.status) ? null : h('div', { class: 'waiting' }, l.status || (l.content ? 'Writing…' : l.thinking ? 'Thinking…' : 'Waiting for the model…')));
+    asks.length || (l.progress && !l.status) || helpersOf(P.chatId).length ? null : h('div', { class: 'waiting' }, l.status || (l.content ? 'Writing…' : l.thinking ? 'Thinking…' : 'Waiting for the model…')));
   box.append(...asks.map((a) => askCard(a)));
   P.stuck = stick; if (stick) toBottom();
 }

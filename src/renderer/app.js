@@ -422,6 +422,7 @@ async function openPalette() {
   add('Action', 'Search inside chats', 'Focus the sidebar search box', () => $('#chatSearch').focus());
   add('Action', 'Find in this chat', 'Ctrl+F', () => { if (S.view !== 'chat') return toast('Open a chat first.'); openFind(); });
   add('Action', 'In the background', 'Ctrl+Shift+B: what is at work right now, beside the chat', () => Dock.show('bg'));
+  add('Action', 'What the helpers do', 'Each step of a researcher, coder or reviewer, beside the chat', () => Dock.show('helpers'));
   add('Action', 'Browser beside the chat', 'Open a website in the side panel', () => Dock.show('web'));
   add('Action', 'Customize the menu', 'Choose which side menu items show, and their order', () => customizeNav());
   add('Action', 'Toggle light / dark theme', '', async () => { S.settings = await api('settings:set', { patch: { theme: S.settings.theme === 'dark' ? 'light' : 'dark' } }); applyTheme(); });

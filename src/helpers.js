@@ -4,7 +4,7 @@
 // They work one after the other: the graphics card holds no two large models. A helper may never do more than the chat that sent it.
 'use strict';
 const fs = require('fs'), path = require('path');
-const store = require('./store');
+const store = require('./store'), helperlog = require('./helperlog');
 
 const STEPS = [5, 15, 40]; // least, usual, most
 const REPORT = 4000;       // characters that go back to the chat
@@ -55,7 +55,7 @@ function trim(reg, r) {
 }
 
 const READ = /^(?:web__web_fetch|browse__open_site|files__read_\w+)$/;
-const brief = (args) => { const v = Object.entries(args || {}).filter(([k]) => !/content|text|body/i.test(k)).map(([, x]) => (typeof x === 'string' ? x : '')).find(Boolean); return plain(v, 90); };
+const { brief } = helperlog;
 const sent = new Map(); // the user's message -> how often a helper was sent to a website since that it cannot open
 // what the task looks for, in the user's own words: a name in quotation marks, not a file or a column
 const wanted = (text, own) => [...text.matchAll(/["'“”‘’]([^"'“”‘’\n]{3,60})["'“”‘’]/g)].map((m) => m[1].trim()).find((x) => /^\p{Lu}/u.test(x) && !/\.\w{2,5}$/.test(x) && String(own || '').includes(x)) || '';
@@ -64,7 +64,7 @@ async function readFor(chat, text, name, signal, cap) {
   const find = wanted(text, chat.goal.text), t = require('./browse').TOOLS.find((x) => x.name === 'read_page'), got = await t.run({ pages: 25, ...(find ? { find } : {}) }, { chat, signal, cap: Math.max(3000, (cap || 12000) - 600) }), said = typeof got === 'string' ? got : got?.text; if (!said) throw new Error('nothing');
   return `${name} was not asked: it cannot open websites. Instead the app has read the pages of the open website for you, from the one that was open on${find ? `, and here are the lines around “${find}”` : ''}. This is all you need, so no script: now write what the user wants with the tool that writes the file.\n\n${said}`;
 }
-async function ask({ helper, task }, { chat, signal, turn, notice, status, seat, approve, permit, without, cap }) {
+async function ask({ helper, task }, { chat, signal, turn, notice, status, seat, approve, permit, without, cap, callId }) {
   const r = find(helper); if (!r) throw new Error(`There is no helper called “${helper}”. There are: ${list().map((x) => x.name).join(', ')}.`);
   const text = String(task || '').trim(); if (text.length < 8) throw new Error('Write the whole task: the helper knows nothing about this chat.');
   // gemma4 had a website open and sent the coder to read it, who has no way to open one. A long task has what stands on the page in it already, and where commands were allowed a script may do it
@@ -84,19 +84,22 @@ async function ask({ helper, task }, { chat, signal, turn, notice, status, seat,
     system: `You are ${r.name}, a helper. ${r.text}\n\nNobody answers questions while you work, so decide small things yourself. End with a report of at most 200 words: it is all that is passed on.`, messages: [{ id: store.uid(), role: 'user', content: text + why, ts: Date.now() }] };
   if (backends.owns(model)) seat?.pause(); // or the helper would wait for the one who asked it
   const began = Date.now(), calls = [], gen = []; let error = '', paused = null;
+  const log = helperlog.begin({ chatId: chat.id, title: chat.title, callId, name: r.name, model: info?.display || model, task: text }); // what it does, for the user to look at
   const tell = (what) => status?.(`${r.name} is at work · ${calls.length ? `${calls.length} step${calls.length > 1 ? 's' : ''} so far` : 'starting'}${what ? ' · ' + what : ''}`);
   tell();
   try {
-    await agent.run({ chat: own, signal, turn, helper: r, without, permit, approve: (req) => approve({ ...req, by: r.name }),
+    await agent.run({ chat: own, signal, turn, helper: r, without, permit, approve: (req) => log.asking(req.callId, () => approve({ ...req, by: r.name })),
       emit: (e) => {
+        log.on(e);
         if (e.type === 'assistant') for (const c of e.message.tool_calls || []) tell(`${String(c.name).split('__').pop().replace(/_/g, ' ')} ${brief(c.args)}`.trim());
         else if (e.type === 'tool') { const c = own.messages.flatMap((m) => m.tool_calls || []).find((x) => x.id === e.message.callId); calls.push({ name: e.message.name, what: brief(c?.args), status: e.message.status }); if (e.message.gen) gen.push(...e.message.gen); tell(); }
         else if (e.type === 'error') error = e.message; else if (e.type === 'done') paused = e.paused || null; else if (e.type === 'notice' && /Colibri|graphics card|memory/i.test(e.text)) notice?.(e.text);
       } });
-  } finally { status?.(''); }
-  if (signal?.aborted) throw Object.assign(new Error('Stopped'), { name: 'AbortError' });
+  } catch (e) { log.end(signal?.aborted ? 'stopped' : 'failed', { error: signal?.aborted ? '' : String(e.message || e) }); throw e; } finally { status?.(''); }
+  if (signal?.aborted) log.end('stopped'); if (signal?.aborted) throw Object.assign(new Error('Stopped'), { name: 'AbortError' });
   const last = own.messages.findLast((m) => m.role === 'assistant' && String(m.content || '').trim() && !m.tool_calls?.length)?.content || own.messages.findLast((m) => m.role === 'assistant' && String(m.content || '').trim())?.content || '';
-  const did = { name: r.name, model, calls: calls.slice(0, 60), ms: Date.now() - began, ...(error ? { error: plain(error, 300) } : {}) };
+  const how = error ? 'failed' : paused ? 'paused' : 'done'; log.end(how, { report: last, error });
+  const did = { id: log.id, name: r.name, model, state: how, calls: log.short(), ms: Date.now() - began, ...(error ? { error: plain(error, 300) } : {}) };
   if (!last && error) throw new Error(`${r.name} could not do it: ${error}`);
   const undo = require('./undo').forChat(own.id).filter((x) => !x.undone), files = [...new Set(undo.map((x) => x.file))].map((f) => (chat.project ? path.relative(chat.project, f).replace(/\\/g, '/') : f));
   const cut = last.length > REPORT ? last.slice(0, REPORT).trimEnd() + '\n…(cut)' : last;

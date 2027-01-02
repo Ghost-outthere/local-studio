@@ -15,7 +15,7 @@ let C = {}; // refs to the current chat view's elements
 const S = {
   moves: 0, models: [], modelsErr: null, chats: [], settings: {}, connectors: [], skills: [], library: [], libProg: {},
   view: 'chat', chatId: null, chat: null,
-  running: new Set(), live: {}, drafts: keptDrafts(), held: {}, approvals: [], attach: [], files: [], search: '', pulls: {},
+  running: new Set(), live: {}, helper: {}, drafts: keptDrafts(), held: {}, approvals: [], attach: [], files: [], search: '', pulls: {},
 };
 
 // ComfyUI video presets show up in the picker as "models"; picking one turns the chat into a video chat.
@@ -164,6 +164,7 @@ async function openChat(id) {
   renderChat();
   renderSidebar();
   renderNav();
+  Dock.drawHelpers();
   return true;
 }
 // opens a chat that something has just made. from: S.moves when that began. If another page or chat was opened since then, it only goes into the list
@@ -998,7 +999,8 @@ function toolCard(tc, res, live, active) {
     h('div', { class: 'lbl' }, 'Arguments'), h('pre', {}, JSON.stringify(tc.args || {}, null, 2)));
   if (res) d.append(h('div', { class: 'lbl' }, 'Result'), h('pre', {}, res.content || '(empty)'));
   if (res?.shot && res.images?.length) d.append(h('div', { class: 'lbl' }, 'What it looked like'), h('div', { class: 'shots', dataset: { shots: String(res.images.length) } }, res.images.map((b, i) => h('img', { src: 'data:image/jpeg;base64,' + b, alt: i ? 'As on a phone' : 'As on a wide screen', loading: 'lazy' }))));
-  if (res?.helper?.calls?.length) d.append(h('div', { class: 'lbl' }, `What ${res.helper.name} did, in ${Math.max(1, Math.round(res.helper.ms / 1000))} s`), h('ol', { class: 'helpercalls', dataset: { helperCalls: '1' } }, res.helper.calls.map((c) => h('li', { class: c.status === 'done' ? '' : 'bad' }, prettyTool(c.name), c.what ? h('span', { class: 'faint' }, ' ' + c.what) : null))));
+  if (res?.helper?.calls?.length) { const v = HelperSteps.view(); v.show(HelperSteps.kept(res.helper)); d.append(h('div', { class: 'lbl' }, `What ${res.helper.name} did, in ${Math.max(1, Math.round(res.helper.ms / 1000))} s`), v.el); }
+  if (res?.helper) d.append(h('div', { class: 'row', style: { margin: '4px 12px 10px' } }, h('button', { class: 'btn sm', dataset: { helperSteps: res.helper.id || res.id }, onclick: () => Dock.show('helpers', res.helper.id || res.id, S.chat.id) }, icon('sideright', 13), 'See it in the side panel')));
   const undoRow = res?.undo || res?.undoGroup ? (() => {
     const same = (S.chat?.messages || []).filter((m) => m.role === 'tool' && (m.undo || m.undoGroup) && m.turn && m.turn === res.turn);
     const total = same.reduce((n, m) => n + (m.undoCount || 1), 0);
@@ -1122,7 +1124,7 @@ function buildLive() {
   const think = h('div');
   const prose = h('div', { class: 'prose' });
   const notes = h('div', { style: { display: 'grid', gap: '6px' } });
-  const typing = h('div', { class: 'typing' }, h('span', { class: 'dots' }, h('i'), h('i'), h('i')), h('span', { class: 't' }));
+  const typing = h('div', { class: 'typing' }, h('span', { class: 'dots' }, h('i'), h('i'), h('i')), h('span', { class: 't' }), h('button', { class: 'btn sm', dataset: { helperWatch: '1' }, hidden: true, onclick: () => { const p = S.helper[C.of]; Dock.show('helpers', p?.id, C.of); } }, 'See each step'));
   const prog = h('div');
   el.append(who, notes, think, prose, prog, typing);
   return { el, prog, who, think, prose, notes, typing, tl: $('.t', typing), thinkOpen: false, lastHtml: '' };
@@ -1147,6 +1149,7 @@ function updateLive() {
   const waitingApproval = S.approvals.some((a) => a.chatId === C.of);
   V.typing.style.display = (L.content || L.progress) && !L.status && !waitingApproval ? 'none' : '';
   V.tl.textContent = waitingApproval ? 'Waiting for your approval…' : L.status ? L.status :L.callId && !L.content ? 'Running tool…' : L.thinking ? 'Thinking…' : secs >= 3 ? `Waiting for ${m ? m.display : 'the model'}${secs >= 8 ? ' (large models take a while to load)' : ''}… ${secs}s` : 'Thinking…';
+  $('button', V.typing).hidden = !S.helper[C.of] || Dock.isOpen() && Dock.tab() === 'helpers';
   if (C.stick) toBottom();
 }
 setInterval(() => { if (C.live) updateLive(); }, 1000);

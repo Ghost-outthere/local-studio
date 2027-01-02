@@ -485,7 +485,7 @@ const BUILTIN = {
         name: 'delegate_task', risk: 'act', when: helping,
         description: 'Give a self-contained task to another local model (a helper agent) and get its answer back. It gets only the words you write: it cannot see this conversation, or the pictures and files in it, so give it all the context it needs. The helper has no tools. Use list_models to see the model names. Use it when the user asks for another model or a second opinion, not for what you can answer yourself.',
         parameters: { type: 'object', properties: { model: { type: 'string', description: 'Its name, exactly as list_models gives it' }, task: { type: 'string', description: 'The full task, with all needed context' }, role: { type: 'string', description: 'Optional role for the helper, e.g. "You are a careful code reviewer."' } }, required: ['model', 'task'] },
-        run: async ({ model, task, role }, { signal, chat, numCtx, notice, seat }) => {
+        run: async ({ model, task, role }, { signal, chat, numCtx, notice, seat, callId }) => {
           const ollama = require('./ollama'), backends = require('./backends');
           if (!model || !task) throw new Error('Both model and task are required.');
           const list = await chatModels(), good = list.filter((m) => !tooBig(m)).map((m) => m.name), all = [...good, ...list.filter(tooBig).map((m) => m.name)];
@@ -496,12 +496,16 @@ const BUILTIN = {
           const it = list.find((m) => m.name === pick), bare = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9]/g, '');
           if (tooBig(it) && !(chat?.messages || []).some((m) => m.role === 'user' && bare(m.content).includes(bare(base(pick))))) throw new Error(`“${pick}” is too big to run well on this PC (${it.sizeGB} GB), and the user did not ask for it. Do the task yourself, or choose another one: ${good.slice(0, 20).join(', ')}.`);
           const st = store.getSettings();
-          const body = { model: pick, stream: false, messages: [...(role ? [{ role: 'system', content: String(role) }] : []), { role: 'user', content: String(task) }], options: { temperature: st.temperature, ...(backends.owns(pick) ? {} : { num_ctx: (pick === chat?.model && numCtx) || Math.min(it.ctx || 1e9, Math.max(8192, Math.ceil(String(task).length / 3) + 4096)) }) }, keep_alive: st.keepAlive || '10m' }; // room for this task, not for the longest chat: that alone can take more memory than the model
+          const body = { model: pick, messages: [...(role ? [{ role: 'system', content: String(role) }] : []), { role: 'user', content: String(task) }], options: { temperature: st.temperature, ...(backends.owns(pick) ? {} : { num_ctx: (pick === chat?.model && numCtx) || Math.min(it.ctx || 1e9, Math.max(8192, Math.ceil(String(task).length / 3) + 4096)) }) }, keep_alive: st.keepAlive || '10m' }; // room for this task, not for the longest chat: that alone can take more memory than the model
           if (!backends.owns(pick) || backends.info(pick)?.thinking) body.think = false;
           let text = '';
           if (backends.owns(pick)) seat?.pause(); // or the helper would wait for the one who asked it
-          for await (const part of ollama.chat(body, signal)) { if (part.notice) notice?.(part.notice); if (part.message?.content) text += part.message.content; }
-          return `Answer from ${pick}:\n\n${text.trim() || '(the helper returned nothing)'}`;
+          const log = require('./helperlog').begin({ chatId: chat?.id, title: chat?.title, callId, name: it.display || pick, model: pick, task: [role, task].filter(Boolean).join('\n\n'), kind: 'model' }), began = Date.now(); // the user can watch it write
+          try {
+            for await (const part of ollama.chat(body, signal)) { if (part.fresh) text = ''; if (part.notice) notice?.(part.notice); if (part.message?.content) text += part.message.content; log.on({ type: 'delta', fresh: part.fresh, thinking: part.message?.thinking, content: part.message?.content }); if (part.notice) log.on({ type: 'notice', text: part.notice }); if (part.status !== undefined) log.on({ type: 'status', text: part.status }); }
+          } catch (e) { log.end(signal?.aborted ? 'stopped' : 'failed', { error: signal?.aborted ? '' : String(e.message || e) }); throw e; }
+          log.end('done', { report: text.trim() });
+          return { text: `Answer from ${pick}:\n\n${text.trim() || '(the helper returned nothing)'}`, helper: { id: log.id, kind: 'model', name: it.display || pick, model: pick, state: 'done', calls: [], ms: Date.now() - began } };
         },
       },
       {

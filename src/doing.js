@@ -11,11 +11,12 @@ module.exports = (d) => {
     const out = [], add = (kind, id, title, sub, more = {}) => out.push({ key: kind + ':' + id, kind, id, title: one(title), sub: one(sub, 140), pct: null, eta: 0, ...more });
     const chats = d.chats(), by = new Map(chats.map((c) => [c.id, c])), running = new Set(d.running()), lists = d.lists().filter((l) => l.state === 'work'), listed = new Set(lists.map((l) => l.chatId).filter(Boolean));
     const making = card.making, waits = card.waiting || [], drawing = new Set([making, ...waits].filter(Boolean).map((x) => x.chatId));
-    for (const l of lists) add('list', l.id, l.name, l.now ? `Item: ${l.now}` : 'List', { pct: l.of ? pctOf((l.done / l.of) * 100) : null, eta: l.rest ? Math.round(l.rest / 1000) : 0, go: { view: 'goals' } });
+    const helps = new Map((d.helpers?.() || []).map((r) => [r.chatId, { id: r.id, name: r.name, n: r.n }])); // who works for a chat right now
+    for (const l of lists) add('list', l.id, l.name, l.now ? `Item: ${l.now}` : 'List', { pct: l.of ? pctOf((l.done / l.of) * 100) : null, eta: l.rest ? Math.round(l.rest / 1000) : 0, go: { view: 'goals' }, ...(helps.has(l.chatId) ? { helper: helps.get(l.chatId) } : {}) });
     for (const c of chats) {
-      const a = c.aim, goal = a && a.state === 'working', on = running.has(c.id); if (!goal && !on || listed.has(c.id)) continue;
-      if (goal) add('chat', c.id, c.title, a.of ? `Goal, step ${Math.min(a.of, a.done + 1)} of ${a.of}${a.now ? ': ' + a.now : ''}` : 'Goal, writing its plan', { pct: a.of ? pctOf((a.done / a.of) * 100) : null, goal: true, go: { chat: c.id } });
-      else if (!drawing.has(c.id)) add('chat', c.id, c.title, c.scheduleId ? 'Scheduled task' : 'Writing a reply', { go: { chat: c.id } });
+      const a = c.aim, goal = a && a.state === 'working', on = running.has(c.id); if (!goal && !on || listed.has(c.id)) continue; const hp = helps.get(c.id), by = hp ? { helper: hp } : {};
+      if (goal) add('chat', c.id, c.title, a.of ? `Goal, step ${Math.min(a.of, a.done + 1)} of ${a.of}${a.now ? ': ' + a.now : ''}` : 'Goal, writing its plan', { pct: a.of ? pctOf((a.done / a.of) * 100) : null, goal: true, go: { chat: c.id }, ...by });
+      else if (!drawing.has(c.id)) add('chat', c.id, c.title, c.scheduleId ? 'Scheduled task' : hp ? `${hp.name} is at work for it, step ${Math.max(1, hp.n)}` : 'Writing a reply', { go: { chat: c.id }, ...by });
     }
     const where = (x) => (x.chatId === 'short' ? { view: 'shorts' } : x.chatId === 'music' ? { view: 'music' } : by.has(x.chatId) ? { chat: x.chatId } : null);
     if (making) add('picture', making.chatId || 'x', making.about || 'A picture', making.stage || 'Getting ready', { pct: pctOf(making.pct || 0), eta: making.eta || 0, go: where(making) });

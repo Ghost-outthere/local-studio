@@ -934,7 +934,7 @@ handle('chats:update', ({ id, patch }) => {
   send('chats:changed');
   return c;
 });
-handle('chats:delete', ({ id }) => { runs.get(id)?.ac.abort(); goalrun.rest(id); programs.forget(id); browse.close(id); galleryMod.keep(store.getChat(id)); store.deleteChat(id); allowed.delete(id); send('chats:changed', { deleted: id }); });
+handle('chats:delete', ({ id }) => { runs.get(id)?.ac.abort(); goalrun.rest(id); programs.forget(id); browse.close(id); helperlog.forget(id); galleryMod.keep(store.getChat(id)); store.deleteChat(id); allowed.delete(id); send('chats:changed', { deleted: id }); });
 // deleted chats: kept for 30 days, then removed for good
 handle('chats:deleted', () => store.listDeleted());
 handle('chats:putBack', ({ id }) => { const c = store.putBack(id); if (!c) throw new Error('That chat is no longer in Recently deleted.'); galleryMod.meta(true); send('chats:changed'); return { id: c.id, title: c.title }; });
@@ -1186,6 +1186,12 @@ for (const [name, fn] of Object.entries(goalrun.calls)) handle(name, fn);
 // websites in a window of the app, see browse.js
 const browse = require('./browse');
 browse.init({ log, changed: (chatId) => send('browse:changed', { chatId }), icon: () => appIcon(), tor: async () => (store.getSettings().torEnabled ? tools.torRule() : '') });
+// what the helpers do, step by step (helperlog.js): for the panel at the side and for the phone
+const helperlog = require('./helperlog');
+helperlog.init({ changed: (p) => send('helper:event', p) });
+const chatById = (id) => { try { return id ? store.getChat(String(id)) : null; } catch { return null; } };
+handle('helper:runs', ({ chatId, only } = {}) => helperlog.list({ chat: chatById(chatId), only: !!only }));
+handle('helper:run', ({ chatId, id }) => helperlog.get(String(id || ''), chatById(chatId)));
 // ---- the panel at the side: what goes on in the background (doing.js) and the user's own browser (dock.js) ----
 const dock = require('./dock');
 dock.init({ win: () => win, send, log, tor: async () => (store.getSettings().torEnabled ? tools.torRule() : ''), external: (u) => { if (/^(https?|mailto):/i.test(u) && !process.env.LS_TEST) shell.openExternal(u); } });
@@ -1194,6 +1200,7 @@ const doing = require('./doing')({
   chats: () => store.listChats(), running: () => [...runs.keys()], lists: () => require('./goallist').list(), clips: () => clips.state(), shorts: () => shorts.state().job, music: () => music.state().job,
   jobs: () => jobs.list(), programs: () => programs.running(), sites: () => browse.list(), libraries: () => rag.working(), pulls: () => [...pullAt].map(([name, p]) => ({ name, ...p })), update: () => updater.getState(),
   posts: () => postqueue.list(), tasks: () => scheduler.list(), more: () => { const j = facts.state().job, n = jots.state(), c = filmcheck.state().now, tb = thumbs.state().job, ww = works.working(), db = dub.working(); return [...(db ? [{ kind: 'dub', id: 'dub', title: 'A video in a second language', sub: db.stage, more: { pct: db.pct, go: { view: 'dub' } } }] : []), ...(ww ? [{ kind: 'works', id: 'works', title: 'Sorting your videos by topic', sub: ww.stage, more: { go: { view: 'works' } } }] : []), ...(tb ? [{ kind: 'thumbs', id: 'thumb', title: tb.kind === 'draw' ? 'A picture for a thumbnail' : 'Ideas for a thumbnail', sub: tb.stage, more: { pct: tb.pct, go: { view: 'thumbs' } } }] : []), ...(c ? [{ kind: 'check', id: c.key, title: 'Checking: ' + c.name, sub: c.stage, more: { pct: c.pct, go: { view: c.key.startsWith('v:') ? 'videos' : 'gallery' } } }] : []), ...(j ? [{ kind: 'facts', id: j.id, title: 'Fact check: ' + j.name, sub: j.stage, more: { pct: j.pct, eta: j.eta, go: { view: 'facts' } } }] : []), ...(n ? [{ kind: 'jots', id: n.id, title: 'Writing out a voice note', sub: n.left ? `${n.left} more wait` : '', more: { pct: n.pct, go: { view: 'jots' } } }] : [])]; },
+  helpers: () => helperlog.working(),
   held: () => ({ posts: !!store.getSettings().queuePaused, tasks: !!store.getSettings().tasksPaused }), lately: (n) => activity.list(n), card: () => gpu.status(),
 });
 handle('doing:state', () => doing.state());

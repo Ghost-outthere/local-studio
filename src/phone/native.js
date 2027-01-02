@@ -186,7 +186,7 @@ function galleryViewer(g0, after, list) {
 
 // ---------------- text size ----------------
 const SIZES = [['0.9', 'Small'], ['1', 'Normal'], ['1.15', 'Large'], ['1.35', 'Largest']];
-const applyText = () => document.documentElement.style.setProperty('--text', SIZES.some(([v]) => v === localStorage.getItem('ls-text')) ? localStorage.getItem('ls-text') : '1');
+const applyText = () => document.documentElement.style.setProperty('--textsize', SIZES.some(([v]) => v === localStorage.getItem('ls-text')) ? localStorage.getItem('ls-text') : '1');
 applyText();
 function textSizeCard() {
   const row = h('div', { class: 'row wrap' }), draw = () => clear(row).append(...SIZES.map(([v, l]) => h('button', { class: 'btn sm' + ((localStorage.getItem('ls-text') || '1') === v ? ' primary' : ''), dataset: { textSize: v }, onclick: () => { localStorage.setItem('ls-text', v); applyText(); draw(); } }, l)));

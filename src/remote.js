@@ -88,16 +88,19 @@ function message(m) {
     id: m.id, role: m.role, ts: m.ts, model: m.model, name: m.name,
     content: m.role === 'tool' ? clip(m.content, 1500) : m.content || '',
     thinking: m.thinking ? clip(m.thinking, 4000) : undefined, stopped: m.stopped || undefined, paused: m.paused || undefined, warning: m.warning || undefined,
-    calls: m.tool_calls?.map((t) => t.name), did: m.did || undefined,
+    status: m.helper ? m.status : undefined, calls: m.tool_calls?.map((t) => t.name), did: m.did || undefined,
     pictures: m.images?.length || undefined,
     files: m.files?.map((f) => f.name), goal: m.goal || undefined, answered: m.brief?.answers?.map((a) => ({ ask: clip(a.ask, 300), say: clip(a.say, 600) })), recipe: m.recipe?.map((r) => r.name),
-    helper: m.helper ? { name: m.helper.name, ms: m.helper.ms, calls: (m.helper.calls || []).map((x) => ({ name: x.name, what: clip(x.what, 90), status: x.status })) } : undefined,
+    helper: m.helper ? { id: m.helper.id || m.id, name: m.helper.name, kind: m.helper.kind, state: m.helper.state, ms: m.helper.ms, calls: (m.helper.calls || []).map((x) => ({ name: x.name, what: clip(x.what, 90), status: x.status, ms: x.ms, say: x.say ? clip(x.say, 240) : undefined, out: x.out ? clip(x.out, 200) : undefined })) } : undefined,
     auto: m.auto || undefined,
     made: m.gen?.map((g) => g.kind || 'picture'),
     source: m.source ? path.basename(String(m.source)) : undefined, making: m.imageRequest ? true : undefined, again: m.ask ? true : undefined,
     media: m.gen?.filter((g) => g && g.file).slice(0, 8).map((g) => ({ file: path.basename(String(g.file)), kind: g.kind === 'video' ? 'video' : 'image', prompt: clip(g.prompt, 200), w: g.width, h: g.height, ...told(g) })),
   };
 }
+// what a helper does, step by step (helperlog.js), in shorter pieces than on the PC
+const runOf = (r) => (!r ? null : { ...r, title: undefined, chatId: r.chatId, task: clip(r.task, 1500), report: r.report === undefined ? undefined : clip(r.report, 3000), error: clip(r.error, 300), now: r.now && { ...r.now, text: r.now.text ? r.now.text.slice(-500) : undefined },
+  steps: r.steps?.slice(-100).map((s) => ({ ...s, text: s.text ? clip(s.text, 1500) : undefined, out: s.out ? clip(s.out, 1200) : undefined, args: s.args && Object.fromEntries(Object.entries(s.args).map(([k, v]) => [k, typeof v === 'string' ? clip(v, 400) : v])) })) });
 const shellBlocked = () => !deps.settings().remoteShell;
 const without = () => (shellBlocked() ? ['shell'] : []);
 function approvals() {
@@ -308,6 +311,9 @@ const routes = {
   goalChangeBack: async ({ chatId, id, force }) => deps.call('changes:back', { chatId: chatOf(chatId).id, id: need(id, 'The file'), force: force === true }),
   goalUndo: async ({ chatId }) => { const r = await deps.call('goal:undo', { chatId: chatOf(chatId).id }); return { restored: r.restored, skipped: r.skipped.length, why: clip(r.skipped[0]?.error || '', 200) }; },
   programStop: async ({ chatId, n }) => { const p = require('./programs').list(chatOf(chatId).id).find((x) => x.n === Number(n)); if (!p) throw new Refused(404, 'That program is not on the list any more.'); return deps.call('program:stop', { id: p.id }); },
+  // the helpers of one chat: those at work with their steps, and one whole when it is unfolded
+  helpers: async ({ chatId }) => (await deps.call('helper:runs', { chatId: chatOf(chatId).id, only: true })).filter((x) => x.state === 'work').slice(0, 4).map(runOf),
+  helperRun: async ({ chatId, id }) => { const x = runOf(await deps.call('helper:run', { chatId: chatOf(chatId).id, id: need(id, 'The helper') })); if (!x) throw new Refused(404, 'Its steps are not there any more.'); return x; },
   programOutput: async ({ chatId, n }) => { const p = require('./programs').list(chatOf(chatId).id).find((x) => x.n === Number(n)); if (!p) throw new Refused(404, 'That program is not on the list any more.'); const o = await deps.call('program:output', { id: p.id }); return { n: p.n, name: p.name, command: clip(p.command, 400), text: o.text.slice(-6000) }; },
   chatPin: async ({ id, pinned }) => { chatOf(id); await deps.call('chats:update', { id, patch: { pinned: !!pinned } }); return { pinned: !!pinned }; },
   chatModel: async ({ id, model }) => {
@@ -781,7 +787,8 @@ function event(channel, p) {
     if (l && (p.type === 'assistant' || p.type === 'tool')) { l.content = ''; l.thinking = ''; l.status = ''; l.progress = null; }
     if (p.type === 'done' || p.type === 'stopped') live.delete(id);
     out = { type: 'chat', chatId: id, kind: p.type, ...(p.type === 'goal' ? { goal: goalOf(deps.chat(id)) } : {}), content: p.content, thinking: p.thinking, fresh: p.fresh, text: p.text, paused: p.paused, ...(p.type === 'progress' ? { progress: { pct: p.pct, eta: p.eta, stage: p.stage }, about: p.about ? clip(p.about, 120) : undefined } : {}), message: p.type === 'error' ? p.message : undefined };
-  } else if (channel === 'tool:request' || channel === 'tool:done') out = { type: 'approvals' };
+  } else if (channel === 'helper:event') out = { type: 'helper', chatId: p.chatId, id: p.id, name: p.name, kind: p.kind, state: p.state, count: p.n, t: p.t, began: p.began, now: p.now };
+  else if (channel === 'tool:request' || channel === 'tool:done') out = { type: 'approvals' };
   else if (channel === 'chats:changed') out = { type: 'chats', deleted: p?.deleted };
   else if (channel === 'queue:changed') out = { type: 'queue' };
   else if (channel === 'schedules:changed') out = { type: 'tasks' };
@@ -796,7 +803,7 @@ function event(channel, p) {
 // ---------------- http ----------------
 const PAGES = {
   '/': ['phone/index.html', 'text/html'], '/app.js': ['phone/app.js', 'text/javascript'], '/style.css': ['phone/style.css', 'text/css'],
-  '/util.js': ['renderer/util.js', 'text/javascript'], '/kept.js': ['phone/kept.js', 'text/javascript'], '/asking.js': ['renderer/asking.js', 'text/javascript'], '/filmcheck.js': ['renderer/filmcheck.js', 'text/javascript'], '/archive.js': ['renderer/archive.js', 'text/javascript'], '/works.js': ['renderer/works.js', 'text/javascript'], '/thumbmaker.js': ['renderer/thumbmaker.js', 'text/javascript'], '/goals.js': ['renderer/goals.js', 'text/javascript'], '/changes.js': ['renderer/changes.js', 'text/javascript'], '/goalboard.js': ['renderer/goalboard.js', 'text/javascript'], '/bigjob.js': ['renderer/bigjob.js', 'text/javascript'], '/away.js': ['phone/away.js', 'text/javascript'], '/native.js': ['phone/native.js', 'text/javascript'], '/talk.js': ['phone/talk.js', 'text/javascript'], '/share.js': ['phone/share.js', 'text/javascript'], '/clipedit.js': ['renderer/clipedit.js', 'text/javascript'], '/shortmaker.js': ['renderer/shortmaker.js', 'text/javascript'], '/songs.js': ['renderer/songs.js', 'text/javascript'], '/jots.js': ['renderer/jots.js', 'text/javascript'], '/voicenote.js': ['phone/voicenote.js', 'text/javascript'], '/factcheck.js': ['renderer/factcheck.js', 'text/javascript'], '/videoboard.js': ['renderer/videoboard.js', 'text/javascript'], '/castname.js': ['renderer/castname.js', 'text/javascript'], '/cast.js': ['renderer/cast.js', 'text/javascript'], '/change.js': ['renderer/change.js', 'text/javascript'], '/paint.js': ['renderer/paint.js', 'text/javascript'], '/create.css': ['renderer/create.css', 'text/css'], '/sw.js': ['phone/sw.js', 'text/javascript'],
+  '/util.js': ['renderer/util.js', 'text/javascript'], '/kept.js': ['phone/kept.js', 'text/javascript'], '/asking.js': ['renderer/asking.js', 'text/javascript'], '/helpersteps.js': ['renderer/helpersteps.js', 'text/javascript'], '/filmcheck.js': ['renderer/filmcheck.js', 'text/javascript'], '/archive.js': ['renderer/archive.js', 'text/javascript'], '/works.js': ['renderer/works.js', 'text/javascript'], '/thumbmaker.js': ['renderer/thumbmaker.js', 'text/javascript'], '/goals.js': ['renderer/goals.js', 'text/javascript'], '/changes.js': ['renderer/changes.js', 'text/javascript'], '/goalboard.js': ['renderer/goalboard.js', 'text/javascript'], '/bigjob.js': ['renderer/bigjob.js', 'text/javascript'], '/away.js': ['phone/away.js', 'text/javascript'], '/native.js': ['phone/native.js', 'text/javascript'], '/talk.js': ['phone/talk.js', 'text/javascript'], '/share.js': ['phone/share.js', 'text/javascript'], '/clipedit.js': ['renderer/clipedit.js', 'text/javascript'], '/shortmaker.js': ['renderer/shortmaker.js', 'text/javascript'], '/songs.js': ['renderer/songs.js', 'text/javascript'], '/jots.js': ['renderer/jots.js', 'text/javascript'], '/voicenote.js': ['phone/voicenote.js', 'text/javascript'], '/factcheck.js': ['renderer/factcheck.js', 'text/javascript'], '/videoboard.js': ['renderer/videoboard.js', 'text/javascript'], '/castname.js': ['renderer/castname.js', 'text/javascript'], '/cast.js': ['renderer/cast.js', 'text/javascript'], '/change.js': ['renderer/change.js', 'text/javascript'], '/paint.js': ['renderer/paint.js', 'text/javascript'], '/create.css': ['renderer/create.css', 'text/css'], '/sw.js': ['phone/sw.js', 'text/javascript'],
 };
 // All files of the page carry one edition number, and its worker (phone/sw.js) keeps that set on the phone: so the page also opens
 // while this PC is off, and never with files of two versions mixed.

@@ -1,6 +1,6 @@
 :root { color-scheme: dark; --bg: #1f1e1b; --panel: #262521; --panel2: #2e2d28; --border: #3b3a34; --text: #ece9e1; --muted: #a09b8e; --accent: #d97757; --danger: #e5634d; --ok: #7bbf7b; --warn: #e0b14d; --code: #171613; }
 * { box-sizing: border-box; }
-html { font-size: calc(16px * var(--text, 1)); }
+html { font-size: calc(16px * var(--textsize, 1)); } /* a name of its own: as --text it took the colour away */
 html, body { height: 100%; margin: 0; }
 body { display: flex; flex-direction: column; height: 100dvh; background: var(--bg); color: var(--text); font: 1rem/1.5 system-ui, "Segoe UI", sans-serif; }
 button, input, select, textarea { font: inherit; color: inherit; }
@@ -46,6 +46,9 @@ input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--accent); }
 .code-h { font-size: 0.75rem; color: var(--muted); } .code-h button { display: none; }
 .tbl { overflow-x: auto; } td, th { border: 1px solid var(--border); padding: 4px 8px; }
 .waiting { color: var(--muted); font-size: 0.875rem; }
+.helpdrop { border: 1px solid var(--border); border-radius: 12px; background: var(--panel); margin-bottom: 10px; } .helpdrop > summary { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 8px 12px; list-style: none; cursor: pointer; } .helpdrop > summary::-webkit-details-marker { display: none; } .helpdrop > summary > .ico { flex: none; color: var(--muted); } .helpdrop > summary > .ico:last-child { transition: transform .15s; } .helpdrop[open] > summary > .ico:last-child { transform: rotate(180deg); } .helpdrop > summary .grow { flex: 1; min-width: 0; } .helpdrop > summary b { display: block; font-weight: 600; color: var(--text); font-size: 0.9375rem; }
+.helpdrop:not(.msg) { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); } .helpdrop:not(.msg) > summary > .ico:first-child { color: var(--accent); } .helpnow { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; color: var(--muted); font-size: 0.8125rem; line-height: 1.4; }
+.helptask { margin: 0 12px 8px; padding-bottom: 8px; border-bottom: 1px solid var(--border); color: var(--muted); font-size: 0.8125rem; white-space: pre-wrap; max-height: 7.5em; overflow: auto; } .helptask:empty { display: none; } .helpdrop .hsteps { margin: 4px 0 0; padding: 0 12px 12px; font-size: 0.875rem; color: var(--text); } .helpdrop .hsteps .hbody summary { padding-top: 1px; padding-bottom: 6px; margin-bottom: -6px; } .helpdrop .hon, .helpdrop .hsecs, .helpdrop .hnot, .helpdrop .htail { font-size: 0.8125rem; }
 .ask { border-color: var(--warn); }
 .ask pre { white-space: pre-wrap; max-height: 180px; overflow: auto; background: var(--code); border-radius: 8px; padding: 8px; font-size: 0.75rem; }
 .asks { display: grid; gap: 4px; margin: 8px 0; font-size: 0.8125rem; } .asks pre { margin: 0 0 6px; overflow-wrap: anywhere; } .asks img { display: block; max-width: 60%; max-height: 160px; border-radius: 6px; margin-bottom: 6px; }

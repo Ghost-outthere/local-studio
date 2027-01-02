@@ -21,7 +21,7 @@ async function helpersModal() {
       h('label', { class: 'goalrow' }, write, h('span', {}, h('span', {}, 'May change files'), h('span', { class: 'hint' }, 'Otherwise it only reads them. It never may do more than the chat that sent it.')))),
     buttons: [{ label: 'Cancel' }, { label: 'Save', primary: true, onclick: async () => { try { await api('helpers:save', { id: r.id, name: name.value, use: use.value, text: text.value, model: model.value, write: write.checked, tools: [...has], steps: Number(steps.value) }); } catch (e) { toast(cleanErr(e), 'err'); return false; } draw(); } }] });
   };
-  modal({ title: 'Helpers', wide: true, body: h('div', { class: 'goalform' }, h('p', { class: 'muted', style: { margin: 0 } }, 'A helper takes over one part of the work with its own instructions, tools and model, and comes back with a short report. That keeps your chat short. A chat that works on a goal uses them by itself. In any other chat, ask for one by name: “Ask the reviewer to check index.html”.'), box), buttons: [{ label: 'Done', primary: true }] });
+  modal({ title: 'Helpers', wide: true, body: h('div', { class: 'goalform' }, h('p', { class: 'muted', style: { margin: 0 } }, 'A helper takes over one part of the work with its own instructions, tools and model, and comes back with a short report. That keeps your chat short. A chat that works on a goal uses them by itself. In any other chat, ask for one by name: “Ask the reviewer to check index.html”. While one works, you can follow each step in the panel on the right, under Helpers.'), box), buttons: [{ label: 'Done', primary: true }] });
   await draw();
 }
 

@@ -1,13 +1,13 @@
-/* The panel at the right side of the window: what goes on in the background, and a browser of your own beside the chat. */
+/* The panel at the right side of the window: what goes on in the background, what the helpers do step by step, and a browser of your own beside the chat. */
 'use strict';
 Object.assign(ICONS, {
   sideright: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>', pulse: 'M3 12h4l3 8 4-16 3 8h4', left: 'M19 12H5M11 6l-6 6 6 6', forward: 'M5 12h14M13 6l6 6-6 6',
   out: 'M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5',
 });
 const Dock = (() => {
-  const KEY = 'ls-dock', WIDE = { bg: 350, web: 560 }, NARROWEST = 300, CHAT = 360; // CHAT: what stays for the middle
+  const KEY = 'ls-dock', WIDE = { bg: 350, helpers: 390, web: 560 }, TABS = Object.keys(WIDE), NARROWEST = 300, CHAT = 360; // CHAT: what stays for the middle
   let st = {}; try { st = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch {}
-  let open = !!st.open, tab = st.tab === 'web' ? 'web' : 'bg', w = { ...WIDE, ...(st.w || {}) }, sites = Array.isArray(st.sites) ? st.sites.filter((s) => s && /^https?:/.test(s.url)).slice(0, 10) : [];
+  let open = !!st.open, tab = TABS.includes(st.tab) ? st.tab : 'bg', w = { ...WIDE, ...(st.w || {}) }, sites = Array.isArray(st.sites) ? st.sites.filter((s) => s && /^https?:/.test(s.url)).slice(0, 10) : [];
   let browser = { tabs: [], front: '' }, covered = false, token = 0, timer = 0, shown = '', busy = 0, started = false;
   const side = $('#dock'), bar = $('#dockResizer'), rail = $('#dockRail');
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ open, tab, w, sites })); } catch {} };
@@ -58,7 +58,7 @@ const Dock = (() => {
     return h('div', { class: 'drow' + (x.waits ? ' waits' : '') + (x.warn ? ' warn' : ''), dataset: { dockRow: x.key } }, icon(KINDS[x.kind] || 'bolt', 16),
       h('div', { class: 'grow' }, x.go ? h('button', { class: 'dgo', title: 'Open: ' + x.title, onclick: () => goTo(x.go) }, words) : words,
         x.pct !== null ? h('div', { class: 'bar' }, h('i', { style: { width: x.pct + '%' } })) : null,
-        h('div', { class: 'dacts' }, x.kind === 'program' && x.url ? act('Look at it', () => Dock.visit(x.url, true), 'visit') : null, x.kind === 'site' ? act(x.shown ? 'Hide' : 'Show', () => api('browse:show', { chatId: x.id, on: !x.shown }), 'show') : null, stop ? act(stop[0], stop[1], 'stop') : null)));
+        h('div', { class: 'dacts' }, x.kind === 'program' && x.url ? act('Look at it', () => Dock.visit(x.url, true), 'visit') : null, x.kind === 'site' ? act(x.shown ? 'Hide' : 'Show', () => api('browse:show', { chatId: x.id, on: !x.shown }), 'show') : null, x.helper ? act('See each step', () => show('helpers', x.helper.id, x.id), 'steps') : null, stop ? act(stop[0], stop[1], 'stop') : null)));
   }
   const pane = h('div', { class: 'dockpane', dataset: { dockPane: 'bg' } });
   async function draw() {
@@ -82,12 +82,51 @@ const Dock = (() => {
   }
   const soon = debounce(() => { if (open && tab === 'bg') draw(); else count(); }, 350);
 
+  // ---------- helpers, step by step ----------
+  const PILL = { work: 'acc', done: 'ok', paused: 'warn', failed: 'err', stopped: 'warn' }, MANY = 12;
+  const helpList = h('div', { class: 'hruns' }), helpNone = h('div', { class: 'hnone' }), helpPane = h('div', { class: 'dockpane', dataset: { dockPane: 'helpers' } }, helpNone, helpList,
+    h('div', { class: 'dacts hfoot' }, h('button', { class: 'btn sm', dataset: { helperSetup: '1' }, onclick: () => helpersModal() }, icon('users', 13), 'Your helpers')));
+  const cards = new Map(), unfolded = new Map(), whole = new Map(), working = new Map(); let asked = null, pinned = null, helpBusy = 0, helpAgain = false; // unfolded: what the user opened or closed. whole: finished ones, which do not change any more. asked: the one that was to be shown, pinned: it stays in the list although it is older
+  const isOpen = (r, first) => unfolded.get(r.id) ?? (r.state === 'work' || first);
+  function helpCard(r) {
+    const view = HelperSteps.view(), line = h('div', { class: 'dsub', dataset: { helperLine: '1' } }), pill = h('span', { class: 'pill' }), time = h('span', { class: 'hsecs' }), from = h('div', { class: 'dacts' }), task = h('details', { class: 'htask' }, h('summary', {}, 'Its task'), h('div', { class: 'hmore htext' }));
+    const head = h('button', { class: 'hhead', 'aria-expanded': 'false', onclick: () => { unfolded.set(r.id, body.hidden); drawHelpers(); } }, icon(r.kind === 'model' ? 'cpu' : 'users', 16), h('span', { class: 'grow' }, h('span', { class: 'htitle' }, h('b', { class: 'one' }, r.name), pill, time), line), icon('down', 14)), body = h('div', { class: 'hcard-in', hidden: true }, task, from, view.el);
+    return { el: h('section', { class: 'hcard', dataset: { helperRun: r.id } }, head, body), set(x, on) {
+      const el = this.el; el.dataset.state = x.state; pill.className = 'pill ' + PILL[x.state]; pill.textContent = HelperSteps.STATE[x.state]; head.setAttribute('aria-expanded', String(on)); body.hidden = !on; el.classList.toggle('on', on);
+      const here = S.view === 'chat' && S.chatId === x.chatId; time.textContent = x.state === 'work' ? HelperSteps.span(Date.now() - x.began) : ''; line.textContent = x.state === 'work' ? [x.n ? `Step ${x.n}` : '', HelperSteps.now(x)].filter(Boolean).join(' · ') : [HelperSteps.sum(x), here ? '' : x.title ? `“${x.title}”` : '', ago(x.ended)].filter(Boolean).join(' · ');
+      const ask = x.now?.what === 'ask', key = [here, ask].join(); if (from._key !== key) { from._key = key; clear(from); if (ask) from.append(h('div', { class: 'hask' }, here ? 'It waits for your OK. Answer in the chat.' : 'It waits for your OK in its chat.')); if (!here && S.chats.some((c) => c.id === x.chatId)) from.append(h('button', { class: 'btn sm', dataset: { helperChat: '1' }, onclick: () => openChat(x.chatId) }, icon('chat', 13), 'Open its chat')); }
+      if (on && x.steps) { const t = task.lastChild; if (t.textContent !== (x.task || '')) t.textContent = x.task || ''; task.hidden = !x.task; view.show(x); }
+    } };
+  }
+  async function drawHelpers() {
+    if (!open || tab !== 'helpers') return; if (helpBusy) { helpAgain = true; return; } helpBusy = 1;
+    try {
+      const chatId = S.chatId || undefined; let l = await api('helper:runs', { chatId });
+      const old = l.slice(MANY).filter((r) => r.state === 'work' || r.id === pinned?.id); l = [...l.slice(0, MANY), ...old]; if (pinned && !l.some((r) => r.id === pinned.id)) { const x = await api('helper:run', pinned); if (x) l.push(x); else pinned = null; }
+      const first = !l.some((r) => r.state === 'work' || unfolded.get(r.id)) && l[0]?.id;
+      for (const r of l) if (r.steps && r.state !== 'work') whole.set(r.id, r);
+      for (const r of l) if (!r.steps && isOpen(r, r.id === first) && !whole.has(r.id)) { const x = await api('helper:run', { id: r.id, chatId: r.chatId }); if (x && x.state !== 'work') whole.set(r.id, x); }
+      if (!open || tab !== 'helpers') return;
+      const end = helpPane.scrollHeight - helpPane.scrollTop - helpPane.clientHeight < 60, at = l.some((r) => r.state === 'work'), keep = new Set(l.map((r) => r.id));
+      for (const [id, c] of cards) if (!keep.has(id)) { c.el.remove(); cards.delete(id); whole.delete(id); }
+      l.forEach((r, i) => { let c = cards.get(r.id); if (!c) cards.set(r.id, c = helpCard(r)); c.set({ ...(whole.get(r.id) || r), ...(r.steps ? r : {}), t: r.t }, isOpen(r, r.id === first)); if (helpList.children[i] !== c.el) helpList.insertBefore(c.el, helpList.children[i] || null); });
+      helpNone.hidden = l.length > 0; if (!l.length && !helpNone.childElementCount) helpNone.append(h('b', {}, 'No helper has worked yet'), h('div', { class: 'muted' }, 'A helper takes over one part of a job with tools of its own. Here you see each step while it works: what it looks for, which files it reads and changes, and what comes back.'), h('div', { class: 'muted' }, 'A chat that works on a goal uses helpers by itself. In any other chat, ask for one by name: “Ask the researcher to find out …”.'));
+      if (asked) { const c = cards.get(asked.id); asked = null; c?.el.scrollIntoView({ block: 'start' }); } else if (at && end && helpPane.scrollTop > 0) helpPane.scrollTop = helpPane.scrollHeight; // whoever reads at the end goes along with the work
+    } catch (e) { if (!/closed/i.test(String(e))) console.warn(e); } finally { helpBusy = 0; if (helpAgain) { helpAgain = false; drawHelpers(); } }
+  }
+  function helperNews(p) { // each step of a helper, see src/helperlog.js
+    if (p.state === 'work') { working.set(p.id, p); S.helper[p.chatId] = p; } else { working.delete(p.id); if (S.helper[p.chatId]?.id === p.id) delete S.helper[p.chatId]; }
+    const n = working.size; helpDot.hidden = !n; helpDot.textContent = String(n || ''); helpBtn.title = n ? `${[...working.values()].map((x) => x.name).join(' and ')} at work: see each step` : 'What the helpers do, step by step'; for (const b of sels) if (b.dataset.dockSel === 'helpers') b.classList.toggle('busy', n > 0);
+    if (open && tab === 'helpers') drawHelpers(); if (open && tab === 'bg' && p.state !== 'work') soon(); if (C.of === p.chatId) scheduleLive();
+  }
+
   // ---------- the strip that stands there while the panel is closed ----------
   const dot = h('i', { class: 'dockdot', hidden: true });
   function badge(n) { dot.hidden = !n; dot.textContent = n > 9 ? '9+' : String(n || ''); bgBtn.title = n ? `${n} thing${n === 1 ? '' : 's'} at work in the background (Ctrl+Shift+B)` : 'In the background (Ctrl+Shift+B)'; }
   const count = () => api('doing:count').then(badge).catch(() => {});
   const bgBtn = h('button', { class: 'icon-btn', dataset: { dockOpen: 'bg' }, 'aria-label': 'Show what goes on in the background', onclick: () => show('bg') }, icon('pulse', 17), dot);
-  rail.append(bgBtn, h('button', { class: 'icon-btn', dataset: { dockOpen: 'web' }, title: 'Browser beside the chat', 'aria-label': 'Open the browser beside the chat', onclick: () => show('web') }, icon('globe', 17)));
+  const helpDot = h('i', { class: 'dockdot', hidden: true }), helpBtn = h('button', { class: 'icon-btn', dataset: { dockOpen: 'helpers' }, title: 'What the helpers do, step by step', 'aria-label': 'Show what the helpers do, step by step', onclick: () => show('helpers') }, icon('users', 17), helpDot);
+  rail.append(bgBtn, helpBtn, h('button', { class: 'icon-btn', dataset: { dockOpen: 'web' }, title: 'Browser beside the chat', 'aria-label': 'Open the browser beside the chat', onclick: () => show('web') }, icon('globe', 17)));
 
   // ---------- browser ----------
   const at = () => browser.tabs.find((t) => t.id === browser.front);
@@ -138,16 +177,16 @@ const Dock = (() => {
   }
 
   // ---------- the panel ----------
-  const pick = (id, ic, label) => h('button', { class: 'docksel', role: 'tab', dataset: { dockSel: id }, onclick: () => show(id) }, icon(ic, 15), label), sels = [pick('bg', 'pulse', 'In the background'), pick('web', 'globe', 'Browser')];
+  const pick = (id, ic, label) => h('button', { class: 'docksel', role: 'tab', dataset: { dockSel: id }, onclick: () => show(id) }, icon(ic, 15), label), sels = [pick('bg', 'pulse', 'Background'), pick('helpers', 'users', 'Helpers'), pick('web', 'globe', 'Browser')];
   const shut = h('button', { class: 'icon-btn', id: 'dockClose', title: 'Close this panel (Ctrl+Shift+B)', 'aria-label': 'Close this panel', onclick: () => close() }, icon('sideright', 17));
-  side.append(h('div', { class: 'dockhead', role: 'tablist' }, sels, h('span', { class: 'spacer' }), shut), pane, webPane);
+  side.append(h('div', { class: 'dockhead', role: 'tablist' }, sels, h('span', { class: 'spacer' }), shut), pane, helpPane, webPane);
   function apply() {
     for (const b of sels) { const on = b.dataset.dockSel === tab; b.classList.toggle('on', on); b.setAttribute('aria-selected', String(on)); }
-    pane.hidden = tab !== 'bg'; webPane.hidden = tab !== 'web'; layout(); clearInterval(timer);
-    if (open && tab === 'bg') { shown = ''; draw(); } if (open && tab === 'web') drawWeb();
-    timer = setInterval(() => { if (document.hidden) return; if (open && tab === 'bg') draw(); else count(); }, open && tab === 'bg' ? 2500 : 6000); look();
+    pane.hidden = tab !== 'bg'; helpPane.hidden = tab !== 'helpers'; webPane.hidden = tab !== 'web'; layout(); clearInterval(timer);
+    if (open && tab === 'bg') { shown = ''; draw(); } if (open && tab === 'helpers') drawHelpers(); if (open && tab === 'web') drawWeb();
+    timer = setInterval(() => { if (document.hidden) return; if (open && tab === 'bg') draw(); else count(); if (open && tab === 'helpers') drawHelpers(); }, open && tab !== 'web' ? 2500 : 6000); look();
   }
-  function show(which) { open = true; if (which) tab = which; save(); apply(); if (tab === 'web' && !at()?.url) line.focus(); }
+  function show(which, run, chatId) { open = true; if (which) tab = which; if (run) { asked = pinned = { id: run, chatId }; unfolded.set(run, true); } save(); apply(); if (tab === 'web' && !at()?.url) line.focus(); }
   function close() { open = false; save(); apply(); count(); }
   const visit = (url, inTab) => { show('web'); return ask(inTab && at()?.url ? 'open' : 'visit', inTab && at()?.url ? { url } : { text: url }); };
 
@@ -169,7 +208,8 @@ const Dock = (() => {
     window.ls.on('dock:changed', took);
     window.ls.on('dock:key', ({ key }) => { if (key === 'panel') toggle(); else if (key === 'address') { show('web'); line.focus(); line.select(); } else if (key === 'new') { show('web'); fresh(); } });
     for (const e of ['chat:event', 'chats:changed', 'gpu:changed', 'program:changed', 'browse:changed', 'library:progress', 'clips:event', 'shorts:event', 'music:event', 'models:pull', 'schedules:changed', 'queue:changed', 'tool:request', 'tool:done', 'goals:changed', 'update:state']) window.ls.on(e, () => soon());
+    window.ls.on('helper:event', helperNews); window.ls.on('chats:changed', (p) => { if (p?.deleted) drawHelpers(); }); api('helper:runs', {}).then((l) => l.filter((r) => r.state === 'work').forEach(helperNews)).catch(() => {});
     api('dock:state').then(took).catch(() => {}); apply(); count();
   }
-  return { start, show, close, toggle, visit, draw, fresh, isOpen: () => open, tab: () => tab, _look: look, _browser: () => browser };
+  return { start, show, close, toggle, visit, draw, drawHelpers, fresh, isOpen: () => open, tab: () => tab, _look: look, _browser: () => browser };
 })();
